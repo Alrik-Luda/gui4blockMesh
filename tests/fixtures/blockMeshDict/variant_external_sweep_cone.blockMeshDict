@@ -1,0 +1,74 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     | Website:  https://openfoam.org
+    \\  /    A nd           | Version:  14
+     \\/     M anipulation  |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      blockMeshDict;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+// Variant: swept faces on a triSurface cone (needs cone.obj). Adapted from the
+// OpenFOAM-14 'sweep' tutorial. The surface is used only for the projected edges.
+vertices
+(
+    (-1 0 0) (0 -1 0) (1 0 0) (0 1 0)
+    (0 -2 2) (2 0 2) (0 2 2) (-2 0 2)
+);
+
+blocks
+(
+    hex (1 0 4 5 2 3 7 6) cone (9 10 11) simpleGrading (1 1 1)
+);
+
+geometry
+{
+    cone
+    {
+        type    triSurface;
+        file    "cone.obj";
+    }
+}
+
+edges
+(
+    arc 0 1 90 (0 0 1)
+    arc 1 2 90 (0 0 1)
+    arc 2 3 90 (0 0 1)
+    arc 3 0 90 (0 0 1)
+
+    arc 4 5 90 (0 0 1)
+    arc 5 6 90 (0 0 1)
+    arc 6 7 90 (0 0 1)
+    arc 7 4 90 (0 0 1)
+
+    project 0 4 (cone)
+    project 1 5 (cone)
+    project 2 6 (cone)
+    project 3 7 (cone)
+);
+
+faces
+(
+    sweep (0 1 5 4) 1
+    sweep (1 2 6 5) 1
+    sweep (2 3 7 6) 1
+    sweep (3 0 4 7) 1
+);
+
+defaultPatch
+{
+    name walls;
+    type wall;
+}
+
+boundary
+();
+
+// ************************************************************************* //

@@ -1,0 +1,188 @@
+//! The Wavefront OBJ reader, reading what OpenFOAM 14's `triSurface::readOBJ` reads: `v`
+//! points, `g` groups and `f` faces. A face with more than three corners is cut into a fan
+//! of triangles around its first corner, as OpenFOAM cuts it. Everything else in the file
+//! (normals, texture coordinates, materials, lines) is skipped.
+
+use glam::DVec3;
+
+use crate::surface_file::{SurfaceFile, SurfaceFileError, SurfaceFormat, parse_coordinate};
+use crate::tri_surface::TriSurface;
+
+/// Reads the content of an OBJ file.
+///
+/// # Errors
+/// [`SurfaceFileError::Malformed`] for a point without three finite coordinates, a face
+/// corner that is not a point of the file, or a file without faces.
+pub fn read_obj(bytes: &[u8]) -> Result<SurfaceFile, SurfaceFileError> {
+    let malformed = |line: usize, message: String| SurfaceFileError::Malformed {
+        line: Some(line),
+        message,
+    };
+    let mut points: Vec<DVec3> = Vec::new();
+    let mut triangles: Vec<[u32; 3]> = Vec::new();
+    let mut region_names: Vec<String> = Vec::new();
+    let mut has_relative_corners = false;
+    let mut has_lines = false;
+    let mut farthest_corner: Option<(usize, usize)> = None;
+    let mut n_lines = 0;
+    for (index, raw) in bytes.split(|b| *b == b'\n').enumerate() {
+        let line_number = index + 1;
+        n_lines = line_number;
+        let text = String::from_utf8_lossy(raw);
+        let content = text.split('#').next().unwrap_or_default();
+        let mut tokens = content.split_ascii_whitespace();
+        match tokens.next() {
+            Some("v") => {
+                let mut coordinate = || match tokens.next() {
+                    Some(token) => parse_coordinate(token, line_number),
+                    None => Err(malformed(
+                        line_number,
+                        "a point needs three coordinates".to_string(),
+                    )),
+                };
+                points.push(DVec3::new(coordinate()?, coordinate()?, coordinate()?));
+            }
+            Some("g") => {
+                let name = tokens.next().unwrap_or_default().to_string();
+                if !region_names.contains(&name) {
+                    region_names.push(name);
+                }
+            }
+            Some("f") => {
+                let mut corners: Vec<u32> = Vec::with_capacity(4);
+                for token in tokens {
+                    let label = token.split('/').next().unwrap_or_default();
+                    let number: i64 = label.parse().map_err(|_| {
+                        malformed(line_number, format!("`{token}` is not a face corner"))
+                    })?;
+                    let corner = if number < 0 {
+                        has_relative_corners = true;
+                        points.len() as i64 + number
+                    } else {
+                        number - 1
+                    };
+                    let corner = usize::try_from(corner)
+                        .ok()
+                        .filter(|c| *c <= u32::MAX as usize)
+                        .ok_or_else(|| {
+                            malformed(line_number, format!("there is no point {number}"))
+                        })?;
+                    if farthest_corner.is_none_or(|(_, farthest)| corner > farthest) {
+                        farthest_corner = Some((line_number, corner));
+                    }
+                    corners.push(corner as u32);
+                }
+                for k in 1..corners.len().saturating_sub(1) {
+                    triangles.push([corners[0], corners[k], corners[k + 1]]);
+                }
+            }
+            Some("l") => has_lines = true,
+            _ => {}
+        }
+    }
+    if let Some((line, corner)) = farthest_corner.filter(|(_, c)| *c >= points.len()) {
+        return Err(malformed(
+            line,
+            format!(
+                "there is no point {}: the file has {}",
+                corner + 1,
+                points.len()
+            ),
+        ));
+    }
+    if triangles.is_empty() {
+        let message = if has_lines {
+            "the file has lines but no faces: it describes a curve, not a surface"
+        } else {
+            "the file has no faces"
+        };
+        return Err(malformed(n_lines, message.to_string()));
+    }
+    let mut notes = Vec::new();
+    if has_relative_corners {
+        notes.push(
+            "The file counts some face corners back from the last point (negative numbers), \
+             which OpenFOAM 14 does not read."
+                .to_string(),
+        );
+    }
+    Ok(SurfaceFile {
+        surface: TriSurface::new(points, triangles).unwrap_or_default(),
+        format: SurfaceFormat::Obj,
+        region_names,
+        notes,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn points_groups_and_faces_are_read_and_the_rest_is_skipped() {
+        let text = "# a square and a triangle\n\
+                    mtllib scene.mtl\n\
+                    v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0 1.0\nv 0 0 1\n\
+                    vn 0 0 1\nvt 0.5 0.5\n\
+                    g floor\nf 1/1/1 2/1/1 3/1/1 4/1/1\n\
+                    g wall\nusemtl brick\nf 1//1 2//1 5//1  # trailing comment\n";
+        let read = read_obj(text.as_bytes()).unwrap();
+        assert_eq!(read.format, SurfaceFormat::Obj);
+        assert_eq!(read.region_names, ["floor", "wall"]);
+        assert_eq!(read.surface.points().len(), 5);
+        assert_eq!(
+            read.surface.triangles(),
+            [[0, 1, 2], [0, 2, 3], [0, 1, 4]],
+            "the square is a fan around its first corner"
+        );
+        assert!(read.notes.is_empty());
+    }
+
+    #[test]
+    fn corners_counted_back_from_the_last_point_are_read_with_a_note() {
+        let text = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf -3 -2 -1\n";
+        let read = read_obj(text.as_bytes()).unwrap();
+        assert_eq!(read.surface.triangles(), [[0, 1, 2]]);
+        assert!(read.notes[0].contains("OpenFOAM 14 does not read"));
+    }
+
+    #[test]
+    fn a_face_may_come_before_its_points_but_must_name_points_of_the_file() {
+        let early = "f 1 2 3\nv 0 0 0\nv 1 0 0\nv 0 1 0\n";
+        assert_eq!(read_obj(early.as_bytes()).unwrap().surface.n_triangles(), 1);
+        let missing = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\nf 2 3 7\n";
+        assert_eq!(
+            read_obj(missing.as_bytes()).unwrap_err().to_string(),
+            "line 5: there is no point 7: the file has 3"
+        );
+        let zero = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 0 1 2\n";
+        assert_eq!(
+            read_obj(zero.as_bytes()).unwrap_err().to_string(),
+            "line 4: there is no point 0"
+        );
+    }
+
+    #[test]
+    fn a_curve_file_and_an_empty_file_say_what_is_missing() {
+        let curve = "v 0 0 0\nv 1 0 0\nl 1 2\n";
+        assert!(
+            read_obj(curve.as_bytes())
+                .unwrap_err()
+                .to_string()
+                .contains("a curve, not a surface")
+        );
+        assert!(
+            read_obj(b"# nothing\n")
+                .unwrap_err()
+                .to_string()
+                .contains("no faces")
+        );
+        let short = "v 0 0\n";
+        assert!(
+            read_obj(short.as_bytes())
+                .unwrap_err()
+                .to_string()
+                .contains("three coordinates")
+        );
+    }
+}

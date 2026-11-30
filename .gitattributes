@@ -1,0 +1,6 @@
+# LF everywhere, also in Windows checkouts: tests compare dictionary text exactly.
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.stl binary
+*.stlb binary

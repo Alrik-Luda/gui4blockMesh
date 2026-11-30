@@ -1,0 +1,601 @@
+//! Evaluator for `#calc "expression"` and the openfoam.com `#eval` (also written `${{ ... }}`):
+//! C-style expressions over scalars, vectors and booleans.
+//!
+//! Supported, from loosest to tightest binding:
+//!
+//! * `c ? a : b`; `||`; `&&`; `== !=`; `< <= > >=`; `+ -`;
+//!   `* / %` with `&` (inner product of two vectors) and `^` (cross product of two vectors);
+//!   unary `- + !`; component access `v.x()`, `v.y()`, `v.z()` and `v[0]`.
+//! * Numbers, parentheses, `true`, `false`, the constants `pi` and `e` (also spelled `pi()`,
+//!   `M_PI`, `M_E`, `constant::mathematical::pi`), `vector(x, y, z)` and the functions listed
+//!   in [`call_function`]. A leading `std::` or `Foam::` on a name is ignored.
+//!
+//! `^` is the cross product, as in OpenFOAM, never exponentiation (use `pow`).
+
+/// Maximum nesting of parentheses and function calls.
+const MAX_DEPTH: usize = 64;
+
+/// The value of an expression.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ExprValue {
+    /// A number.
+    Scalar(f64),
+    /// Three numbers, from `vector(x, y, z)` or a point variable.
+    Vector([f64; 3]),
+    /// The result of a comparison or a logical operator.
+    Bool(bool),
+}
+
+impl ExprValue {
+    /// The value as a number; `true` and `false` count as 1 and 0.
+    fn scalar(self, what: &str) -> Result<f64, String> {
+        match self {
+            Self::Scalar(s) => Ok(s),
+            Self::Bool(b) => Ok(if b { 1.0 } else { 0.0 }),
+            Self::Vector(_) => Err(format!("{what} needs a number, not a vector")),
+        }
+    }
+
+    /// The value as a condition: a boolean, or a number that is not zero.
+    fn truth(self) -> Result<bool, String> {
+        match self {
+            Self::Bool(b) => Ok(b),
+            Self::Scalar(s) => Ok(s != 0.0),
+            Self::Vector(_) => Err("a vector cannot be a condition".to_string()),
+        }
+    }
+
+    /// True if every number in it is finite.
+    fn is_finite(self) -> bool {
+        match self {
+            Self::Scalar(s) => s.is_finite(),
+            Self::Vector(v) => v.iter().all(|c| c.is_finite()),
+            Self::Bool(_) => true,
+        }
+    }
+}
+
+/// Evaluates `expression` to a finite scalar, vector or boolean.
+///
+/// # Errors
+/// Returns a message for syntax errors, unknown names, wrong argument counts or types, and
+/// non-finite results.
+pub(crate) fn evaluate(expression: &str) -> Result<ExprValue, String> {
+    let mut parser = ExprParser {
+        chars: expression.chars().collect(),
+        position: 0,
+    };
+    let value = parser.parse_conditional(0)?;
+    parser.skip_whitespace();
+    if parser.position != parser.chars.len() {
+        return Err(format!("unexpected `{}`", parser.chars[parser.position]));
+    }
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err("result is not a finite number".to_string())
+    }
+}
+
+/// Applies `+ - * / % & ^` to two values.
+fn apply_binary(op: &str, lhs: ExprValue, rhs: ExprValue) -> Result<ExprValue, String> {
+    use ExprValue::{Scalar, Vector};
+    let componentwise = |a: [f64; 3], b: [f64; 3], f: fn(f64, f64) -> f64| {
+        Vector([f(a[0], b[0]), f(a[1], b[1]), f(a[2], b[2])])
+    };
+    match (op, lhs, rhs) {
+        ("+", Vector(a), Vector(b)) => Ok(componentwise(a, b, |x, y| x + y)),
+        ("-", Vector(a), Vector(b)) => Ok(componentwise(a, b, |x, y| x - y)),
+        ("*", Vector(a), s) | ("*", s, Vector(a)) if !matches!(s, Vector(_)) => {
+            let s = s.scalar("`*`")?;
+            Ok(Vector(a.map(|c| c * s)))
+        }
+        ("/", Vector(a), s) if !matches!(s, Vector(_)) => {
+            let s = s.scalar("`/`")?;
+            if s == 0.0 {
+                return Err("division by zero".to_string());
+            }
+            Ok(Vector(a.map(|c| c / s)))
+        }
+        ("&", Vector(a), Vector(b)) => Ok(Scalar(a[0] * b[0] + a[1] * b[1] + a[2] * b[2])),
+        ("^", Vector(a), Vector(b)) => Ok(Vector([
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ])),
+        ("&" | "^", _, _) => Err(format!(
+            "`{op}` needs two vectors{}",
+            if op == "^" {
+                " (it is the cross product; use pow() for powers)"
+            } else {
+                ""
+            }
+        )),
+        (_, Vector(_), _) | (_, _, Vector(_)) => {
+            Err(format!("`{op}` does not apply to these vector operands"))
+        }
+        _ => {
+            let (a, b) = (lhs.scalar(op)?, rhs.scalar(op)?);
+            match op {
+                "+" => Ok(Scalar(a + b)),
+                "-" => Ok(Scalar(a - b)),
+                "*" => Ok(Scalar(a * b)),
+                "/" if b == 0.0 => Err("division by zero".to_string()),
+                "/" => Ok(Scalar(a / b)),
+                "%" if b == 0.0 => Err("division by zero".to_string()),
+                "%" => Ok(Scalar(a % b)),
+                _ => Err(format!("unknown operator `{op}`")),
+            }
+        }
+    }
+}
+
+/// Applies `== != < <= > >=` to two values; vectors compare only for (in)equality.
+fn compare(op: &str, lhs: ExprValue, rhs: ExprValue) -> Result<ExprValue, String> {
+    if let (ExprValue::Vector(a), ExprValue::Vector(b)) = (lhs, rhs) {
+        return match op {
+            "==" => Ok(ExprValue::Bool(a == b)),
+            "!=" => Ok(ExprValue::Bool(a != b)),
+            _ => Err(format!("`{op}` does not compare vectors")),
+        };
+    }
+    let (a, b) = (lhs.scalar(op)?, rhs.scalar(op)?);
+    Ok(ExprValue::Bool(match op {
+        "==" => a == b,
+        "!=" => a != b,
+        "<" => a < b,
+        "<=" => a <= b,
+        ">" => a > b,
+        _ => a >= b,
+    }))
+}
+
+struct ExprParser {
+    chars: Vec<char>,
+    position: usize,
+}
+
+impl ExprParser {
+    fn skip_whitespace(&mut self) {
+        while self
+            .chars
+            .get(self.position)
+            .is_some_and(|c| c.is_whitespace())
+        {
+            self.position += 1;
+        }
+    }
+
+    fn peek(&mut self) -> Option<char> {
+        self.skip_whitespace();
+        self.chars.get(self.position).copied()
+    }
+
+    /// Consumes the first of `operators` that comes next and returns it.
+    fn take_operator(&mut self, operators: &[&'static str]) -> Option<&'static str> {
+        self.skip_whitespace();
+        let found = operators.iter().copied().find(|op| {
+            op.chars()
+                .enumerate()
+                .all(|(k, c)| self.chars.get(self.position + k) == Some(&c))
+        })?;
+        self.position += found.chars().count();
+        Some(found)
+    }
+
+    fn parse_conditional(&mut self, depth: usize) -> Result<ExprValue, String> {
+        let condition = self.parse_or(depth)?;
+        if self.peek() != Some('?') {
+            return Ok(condition);
+        }
+        self.position += 1;
+        let if_true = self.parse_conditional(depth + 1)?;
+        self.expect(':')?;
+        let if_false = self.parse_conditional(depth + 1)?;
+        Ok(if condition.truth()? {
+            if_true
+        } else {
+            if_false
+        })
+    }
+
+    fn parse_or(&mut self, depth: usize) -> Result<ExprValue, String> {
+        let mut value = self.parse_and(depth)?;
+        while self.take_operator(&["||"]).is_some() {
+            let rhs = self.parse_and(depth)?;
+            value = ExprValue::Bool(value.truth()? || rhs.truth()?);
+        }
+        Ok(value)
+    }
+
+    fn parse_and(&mut self, depth: usize) -> Result<ExprValue, String> {
+        let mut value = self.parse_equality(depth)?;
+        while self.take_operator(&["&&"]).is_some() {
+            let rhs = self.parse_equality(depth)?;
+            value = ExprValue::Bool(value.truth()? && rhs.truth()?);
+        }
+        Ok(value)
+    }
+
+    fn parse_equality(&mut self, depth: usize) -> Result<ExprValue, String> {
+        let mut value = self.parse_comparison(depth)?;
+        while let Some(op) = self.take_operator(&["==", "!="]) {
+            let rhs = self.parse_comparison(depth)?;
+            value = compare(op, value, rhs)?;
+        }
+        Ok(value)
+    }
+
+    fn parse_comparison(&mut self, depth: usize) -> Result<ExprValue, String> {
+        let mut value = self.parse_sum(depth)?;
+        while let Some(op) = self.take_operator(&["<=", ">=", "<", ">"]) {
+            let rhs = self.parse_sum(depth)?;
+            value = compare(op, value, rhs)?;
+        }
+        Ok(value)
+    }
+
+    fn parse_sum(&mut self, depth: usize) -> Result<ExprValue, String> {
+        let mut value = self.parse_product(depth)?;
+        while let Some(op) = self.take_operator(&["+", "-"]) {
+            let rhs = self.parse_product(depth)?;
+            value = apply_binary(op, value, rhs)?;
+        }
+        Ok(value)
+    }
+
+    fn parse_product(&mut self, depth: usize) -> Result<ExprValue, String> {
+        let mut value = self.parse_unary(depth)?;
+        loop {
+            // `&&` belongs to the logical level, so a lone `&` is checked for explicitly.
+            self.skip_whitespace();
+            let is_logical_and = self.chars.get(self.position) == Some(&'&')
+                && self.chars.get(self.position + 1) == Some(&'&');
+            if is_logical_and {
+                break;
+            }
+            let Some(op) = self.take_operator(&["*", "/", "%", "&", "^"]) else {
+                break;
+            };
+            let rhs = self.parse_unary(depth)?;
+            value = apply_binary(op, value, rhs)?;
+        }
+        Ok(value)
+    }
+
+    fn parse_unary(&mut self, depth: usize) -> Result<ExprValue, String> {
+        if depth > MAX_DEPTH {
+            return Err("expression nested too deeply".to_string());
+        }
+        match self.peek() {
+            Some('-') => {
+                self.position += 1;
+                match self.parse_unary(depth + 1)? {
+                    ExprValue::Vector(v) => Ok(ExprValue::Vector(v.map(|c| -c))),
+                    other => Ok(ExprValue::Scalar(-other.scalar("`-`")?)),
+                }
+            }
+            Some('+') => {
+                self.position += 1;
+                self.parse_unary(depth + 1)
+            }
+            Some('!') if self.chars.get(self.position + 1) != Some(&'=') => {
+                self.position += 1;
+                Ok(ExprValue::Bool(!self.parse_unary(depth + 1)?.truth()?))
+            }
+            _ => self.parse_postfix(depth),
+        }
+    }
+
+    /// A primary followed by component access: `.x()`, `.y()`, `.z()` or `[i]`.
+    fn parse_postfix(&mut self, depth: usize) -> Result<ExprValue, String> {
+        let mut value = self.parse_primary(depth)?;
+        loop {
+            let index = match self.peek() {
+                Some('.') => {
+                    self.position += 1;
+                    let component = match self.peek() {
+                        Some('x') => 0,
+                        Some('y') => 1,
+                        Some('z') => 2,
+                        _ => return Err("expected `.x()`, `.y()` or `.z()`".to_string()),
+                    };
+                    self.position += 1;
+                    self.expect('(')?;
+                    self.expect(')')?;
+                    component
+                }
+                Some('[') => {
+                    self.position += 1;
+                    let index = self.parse_conditional(depth + 1)?.scalar("an index")?;
+                    self.expect(']')?;
+                    if !(0.0..3.0).contains(&index) || index.fract() != 0.0 {
+                        return Err(format!("index {index} is not 0, 1 or 2"));
+                    }
+                    index as usize
+                }
+                _ => return Ok(value),
+            };
+            value = match value {
+                ExprValue::Vector(v) => ExprValue::Scalar(v[index]),
+                _ => return Err("only a vector has components".to_string()),
+            };
+        }
+    }
+
+    fn parse_primary(&mut self, depth: usize) -> Result<ExprValue, String> {
+        match self.peek() {
+            Some('(') => {
+                self.position += 1;
+                let value = self.parse_conditional(depth + 1)?;
+                self.expect(')')?;
+                Ok(value)
+            }
+            Some(c) if c.is_ascii_digit() || c == '.' => self.parse_number(),
+            Some(c) if c.is_alphabetic() || c == '_' => self.parse_name(depth),
+            Some(c) => Err(format!("unexpected `{c}`")),
+            None => Err("unexpected end of expression".to_string()),
+        }
+    }
+
+    fn expect(&mut self, wanted: char) -> Result<(), String> {
+        if self.peek() == Some(wanted) {
+            self.position += 1;
+            Ok(())
+        } else {
+            Err(format!("expected `{wanted}`"))
+        }
+    }
+
+    fn parse_number(&mut self) -> Result<ExprValue, String> {
+        let start = self.position;
+        while self
+            .chars
+            .get(self.position)
+            .is_some_and(|c| c.is_ascii_digit() || *c == '.')
+        {
+            self.position += 1;
+        }
+        if matches!(self.chars.get(self.position), Some('e' | 'E')) {
+            let mut look = self.position + 1;
+            if matches!(self.chars.get(look), Some('+' | '-')) {
+                look += 1;
+            }
+            if self.chars.get(look).is_some_and(|c| c.is_ascii_digit()) {
+                self.position = look;
+                while self
+                    .chars
+                    .get(self.position)
+                    .is_some_and(|c| c.is_ascii_digit())
+                {
+                    self.position += 1;
+                }
+            }
+        }
+        let text: String = self.chars[start..self.position].iter().collect();
+        text.parse::<f64>()
+            .map(ExprValue::Scalar)
+            .map_err(|_| format!("invalid number `{text}`"))
+    }
+
+    fn parse_name(&mut self, depth: usize) -> Result<ExprValue, String> {
+        let start = self.position;
+        while self
+            .chars
+            .get(self.position)
+            .is_some_and(|c| c.is_alphanumeric() || *c == '_' || *c == ':')
+        {
+            self.position += 1;
+        }
+        let raw: String = self.chars[start..self.position].iter().collect();
+        let name = raw
+            .strip_prefix("std::")
+            .or_else(|| raw.strip_prefix("Foam::"))
+            .unwrap_or(&raw);
+        if self.peek() == Some('(') {
+            self.position += 1;
+            let mut args = Vec::new();
+            if self.peek() != Some(')') {
+                loop {
+                    args.push(self.parse_conditional(depth + 1)?);
+                    if self.peek() == Some(',') {
+                        self.position += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            self.expect(')')?;
+            call_function(name, &args)
+        } else {
+            match name {
+                "pi" | "M_PI" | "constant::mathematical::pi" | "mathematical::pi" => {
+                    Ok(ExprValue::Scalar(std::f64::consts::PI))
+                }
+                "e" | "M_E" | "constant::mathematical::e" | "mathematical::e" => {
+                    Ok(ExprValue::Scalar(std::f64::consts::E))
+                }
+                "true" => Ok(ExprValue::Bool(true)),
+                "false" => Ok(ExprValue::Bool(false)),
+                _ => Err(format!("unknown name `{raw}`")),
+            }
+        }
+    }
+}
+
+/// Calls a supported function:
+///
+/// * no argument: `pi()`, and `degToRad()` / `radToDeg()` (the conversion factors);
+/// * one number: `sqrt sqr cbrt exp log log10 sin cos tan asin acos atan sinh cosh tanh fabs
+///   abs floor ceil round sign posPart negPart degToRad radToDeg`, and the casts `scalar(x)` and
+///   `label(x)`;
+/// * a number or a vector: `mag magSqr`; a vector: `normalised` (also `hat`);
+/// * two numbers: `pow atan2 fmod hypot min max`; three numbers: `vector`.
+fn call_function(name: &str, args: &[ExprValue]) -> Result<ExprValue, String> {
+    use ExprValue::{Scalar, Vector};
+    let one = |f: fn(f64) -> f64| match args {
+        [a] => Ok(Scalar(f(a.scalar(&format!("`{name}`"))?))),
+        _ => Err(format!("`{name}` takes 1 argument")),
+    };
+    let two = |f: fn(f64, f64) -> f64| match args {
+        [a, b] => Ok(Scalar(f(
+            a.scalar(&format!("`{name}`"))?,
+            b.scalar(&format!("`{name}`"))?,
+        ))),
+        _ => Err(format!("`{name}` takes 2 arguments")),
+    };
+    let length = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    match (name, args) {
+        ("pi", []) => Ok(Scalar(std::f64::consts::PI)),
+        ("degToRad", []) => Ok(Scalar(std::f64::consts::PI / 180.0)),
+        ("radToDeg", []) => Ok(Scalar(180.0 / std::f64::consts::PI)),
+        ("vector", [x, y, z]) => Ok(Vector([
+            x.scalar("`vector`")?,
+            y.scalar("`vector`")?,
+            z.scalar("`vector`")?,
+        ])),
+        ("vector", _) => Err("`vector` takes 3 arguments".to_string()),
+        ("mag" | "fabs" | "abs", [Vector(v)]) => Ok(Scalar(length(*v))),
+        ("magSqr", [Vector(v)]) => Ok(Scalar(length(*v).powi(2))),
+        ("normalised" | "hat", [Vector(v)]) => {
+            let l = length(*v);
+            if l == 0.0 {
+                Err("a zero vector cannot be normalised".to_string())
+            } else {
+                Ok(Vector(v.map(|c| c / l)))
+            }
+        }
+        ("sqrt", _) => one(f64::sqrt),
+        ("sqr", _) => one(|a| a * a),
+        ("cbrt", _) => one(f64::cbrt),
+        ("exp", _) => one(f64::exp),
+        ("log", _) => one(f64::ln),
+        ("log10", _) => one(f64::log10),
+        ("sin", _) => one(f64::sin),
+        ("cos", _) => one(f64::cos),
+        ("tan", _) => one(f64::tan),
+        ("asin", _) => one(f64::asin),
+        ("acos", _) => one(f64::acos),
+        ("atan", _) => one(f64::atan),
+        ("sinh", _) => one(f64::sinh),
+        ("cosh", _) => one(f64::cosh),
+        ("tanh", _) => one(f64::tanh),
+        ("fabs" | "abs" | "mag", _) => one(f64::abs),
+        ("magSqr", _) => one(|a| a * a),
+        ("sign", _) => one(|a| if a < 0.0 { -1.0 } else { 1.0 }),
+        ("posPart", _) => one(|a| a.max(0.0)),
+        ("negPart", _) => one(|a| a.min(0.0)),
+        ("floor", _) => one(f64::floor),
+        ("ceil", _) => one(f64::ceil),
+        ("round", _) => one(f64::round),
+        ("degToRad", _) => one(f64::to_radians),
+        ("radToDeg", _) => one(f64::to_degrees),
+        ("pow", _) => two(f64::powf),
+        ("atan2", _) => two(f64::atan2),
+        ("fmod", _) => two(|a, b| a % b),
+        ("hypot", _) => two(f64::hypot),
+        ("min", _) => two(f64::min),
+        ("max", _) => two(f64::max),
+        ("scalar" | "double" | "float", _) => one(|a| a),
+        ("label" | "int", _) => one(f64::trunc),
+        _ => Err(format!("unknown function `{name}`")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ExprValue, evaluate};
+
+    /// The scalar an expression evaluates to.
+    fn number(expression: &str) -> f64 {
+        match evaluate(expression) {
+            Ok(ExprValue::Scalar(s)) => s,
+            other => panic!("`{expression}` gave {other:?}"),
+        }
+    }
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-12
+    }
+
+    #[test]
+    fn arithmetic_respects_precedence_and_parentheses() {
+        assert!(close(number("1 + 2 * 3"), 7.0));
+        assert!(close(number("(1 + 2) * 3"), 9.0));
+        assert!(close(number("-2 * -3"), 6.0));
+        assert!(close(number("10 / 4 - 0.5"), 2.0));
+        assert!(close(number("7 % 3 + 1"), 2.0));
+    }
+
+    #[test]
+    fn exponents_in_numbers_are_read() {
+        assert!(close(number("1e-3 * 2E2"), 0.2));
+    }
+
+    #[test]
+    fn functions_and_constants_work() {
+        assert!(close(number("sqrt(16) + pow(2, 3)"), 12.0));
+        assert!(close(number("sin(pi / 2)"), 1.0));
+        assert!(close(number("degToRad(180)"), std::f64::consts::PI));
+        assert!(close(number("180*degToRad()"), std::f64::consts::PI));
+        assert!(close(number("radToDeg()*pi()"), 180.0));
+        assert!(close(number("std::max(1, 4)"), 4.0));
+        assert!(close(number("2*pi()"), std::f64::consts::TAU));
+        assert!(close(number("sign(-3) + sign(0) + magSqr(3)"), 9.0));
+        assert!(close(
+            number("constant::mathematical::pi"),
+            std::f64::consts::PI
+        ));
+    }
+
+    #[test]
+    fn conditions_choose_between_values() {
+        assert!(close(number("2 > 1 ? 5 : 6"), 5.0));
+        assert!(close(number("1 >= 2 || false ? 5 : 6"), 6.0));
+        assert!(close(number("true && 3 != 3 ? 1 : 0"), 0.0));
+        assert!(close(number("!(1 < 2) ? 1 : 2"), 2.0));
+        assert!(close(number("0 ? 1 : 2 ? 3 : 4"), 3.0), "right-associative");
+        assert_eq!(evaluate("1 == 1"), Ok(ExprValue::Bool(true)));
+    }
+
+    #[test]
+    fn vectors_add_scale_and_multiply() {
+        assert_eq!(
+            evaluate("2*vector(1, 0, 0) + vector(0, 1, 0)/2"),
+            Ok(ExprValue::Vector([2.0, 0.5, 0.0]))
+        );
+        assert_eq!(
+            evaluate("vector(1, 0, 0) ^ vector(0, 1, 0)"),
+            Ok(ExprValue::Vector([0.0, 0.0, 1.0]))
+        );
+        assert!(close(number("vector(1, 2, 3) & vector(1, 1, 1)"), 6.0));
+        assert!(close(number("mag(vector(3, 4, 0))"), 5.0));
+        assert!(close(
+            number("vector(1, 2, 3).y() + vector(1, 2, 3)[2]"),
+            5.0
+        ));
+        assert!(close(number("mag(normalised(vector(0, 0, -9)))"), 1.0));
+        assert_eq!(
+            evaluate("-vector(1, 2, 3)"),
+            Ok(ExprValue::Vector([-1.0, -2.0, -3.0]))
+        );
+    }
+
+    #[test]
+    fn errors_are_reported_not_panicked() {
+        assert!(evaluate("1 / 0").is_err());
+        assert!(evaluate("1 % 0").is_err());
+        assert!(evaluate("1 +").is_err());
+        assert!(evaluate("foo").is_err());
+        assert!(evaluate("sqrt(1, 2)").is_err());
+        assert!(evaluate("sqrt(-1)").is_err(), "NaN is rejected");
+        assert!(evaluate("2 ^ 3").is_err(), "^ is the cross product");
+        assert!(evaluate("vector(1, 2)").is_err());
+        assert!(evaluate("vector(1, 2, 3) * vector(1, 2, 3)").is_err());
+        assert!(evaluate("vector(1, 2, 3)[3]").is_err());
+        assert!(evaluate("sin(vector(1, 2, 3))").is_err());
+        assert!(evaluate("vector(1, 2, 3) ? 1 : 0").is_err());
+        assert!(evaluate(&format!("{}1{}", "(".repeat(500), ")".repeat(500))).is_err());
+        assert!(evaluate(&"-".repeat(500)).is_err());
+    }
+}

@@ -1,0 +1,18 @@
+[package]
+name = "mesh_model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+geometry = { path = "../geometry" }
+glam = { workspace = true, features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+ron = "0.10"
+
+[lints]
+workspace = true

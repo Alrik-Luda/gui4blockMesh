@@ -1,0 +1,51 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     | Website:  https://openfoam.org
+    \\  /    A nd           | Version:  14
+     \\/     M anipulation  |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      blockMeshDict;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+// Variant: legacy syntax - 'patches' list (deprecated), old-style plain
+// density 'nx ny nz' without brackets. May warn or be rejected by OpenFOAM 14.
+convertToMeters 0.001;
+
+vertices
+(
+    (0 0 0) (10 0 0) (10 10 0) (0 10 0)
+    (0 0 10) (10 0 10) (10 10 10) (0 10 10)
+);
+
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) 10 10 10 simpleGrading (1 1 1)
+);
+
+patches
+(
+    patch inlet
+    (
+        (0 4 7 3)
+    )
+    patch outlet
+    (
+        (1 2 6 5)
+    )
+    wall walls
+    (
+        (0 1 5 4)
+        (3 7 6 2)
+        (0 3 2 1)
+        (4 5 6 7)
+    )
+);
+
+// ************************************************************************* //

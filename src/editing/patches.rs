@@ -1,0 +1,865 @@
+//! The commands of the patch tool and the patch editor: assigning faces to
+//! a patch (moving them out of the one they were in), unassigning them, creating, editing,
+//! renaming and deleting patches.
+//!
+//! Faces come as selection keys (their sorted distinct points) and are looked up in the
+//! model. Internal faces (between two blocks) are never assigned: blockMesh would reject
+//! them. A face belongs to at most one patch; a face in none goes to the default patch.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use mesh_model::{
+    BlockMeshModel, CoupleTransform, FaceId, MappedCoupling, ModelCommand, NonConformalCouple,
+    Patch, PatchType, Settings, VertexId,
+};
+
+use crate::selection::element_key;
+use dialects::openfoam14::{WORD_RULES, is_valid_word};
+
+/// The name blockMesh gives the faces in no patch when the dictionary has no `defaultPatch`.
+pub const BLOCKMESH_DEFAULT_PATCH: &str = "defaultFaces";
+
+/// Where faces go.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PatchTarget {
+    /// A patch that exists, by name.
+    Existing(String),
+    /// A new patch with this name, type and groups (its faces are the assigned ones).
+    New {
+        /// Its name.
+        name: String,
+        /// Its type.
+        patch_type: PatchType,
+        /// Its groups.
+        groups: Vec<String>,
+    },
+}
+
+/// What an assignment or unassignment will do, for its note.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PatchChange {
+    /// The commands, as one undoable step.
+    pub commands: Vec<ModelCommand>,
+    /// Faces now in the target patch (or out of every patch).
+    pub n_changed: usize,
+    /// Faces taken out of another patch, by that patch's name.
+    pub moved_from: BTreeMap<String, usize>,
+    /// Internal faces left out.
+    pub n_internal: usize,
+    /// Faces that were already where they were sent.
+    pub n_unchanged: usize,
+}
+
+/// The model faces of `keys` (selection keys), each with whether it is internal (used by two
+/// blocks). Keys with no face in the model are skipped.
+pub fn faces_of_keys(model: &BlockMeshModel, keys: &[Vec<VertexId>]) -> Vec<(FaceId, bool)> {
+    let wanted: BTreeSet<Vec<VertexId>> = keys.iter().map(|k| element_key(k)).collect();
+    model
+        .iter_faces()
+        .filter(|(_, face)| wanted.contains(&element_key(&face.vertices)))
+        .map(|(id, _)| (id, model.find_blocks_using_face(id).len() >= 2))
+        .collect()
+}
+
+/// The patch a face is in, if any.
+fn patch_of(model: &BlockMeshModel, face: FaceId) -> Option<&Patch> {
+    model.iter_patches().find(|p| p.faces.contains(&face))
+}
+
+/// The name of the patch the faces in no patch go to: the dictionary's `defaultPatch`, or
+/// blockMesh's own `defaultFaces`.
+pub fn default_patch_name(model: &BlockMeshModel) -> String {
+    model
+        .settings()
+        .default_patch
+        .as_ref()
+        .map_or_else(|| BLOCKMESH_DEFAULT_PATCH.to_string(), |p| p.name.clone())
+}
+
+/// Why `name` cannot name a new or renamed patch, if it cannot: empty, not one word, or
+/// taken by another patch (`except` is the patch being renamed).
+pub fn patch_name_problem(
+    model: &BlockMeshModel,
+    name: &str,
+    except: Option<&str>,
+) -> Option<String> {
+    if name.is_empty() {
+        return Some("A patch needs a name.".to_string());
+    }
+    if !is_valid_word(name) {
+        return Some(format!("\"{name}\" is not a single word ({WORD_RULES})."));
+    }
+    if Some(name) != except && model.patch(name).is_some() {
+        return Some(format!("A patch named {name} exists already."));
+    }
+    None
+}
+
+/// The commands that put `faces` into `target`: each face leaves the patch it was in, and
+/// internal faces are left out. A new patch is added at the end of the patch order, so the
+/// colours of the others stay. Errors for a bad new name or a missing patch.
+pub fn commands_to_assign(
+    model: &BlockMeshModel,
+    faces: &[(FaceId, bool)],
+    target: &PatchTarget,
+) -> Result<PatchChange, String> {
+    let target_name = match target {
+        PatchTarget::Existing(name) => {
+            if model.patch(name).is_none() {
+                return Err(format!("There is no patch named {name}."));
+            }
+            name.clone()
+        }
+        PatchTarget::New { name, .. } => {
+            if let Some(problem) = patch_name_problem(model, name, None) {
+                return Err(problem);
+            }
+            name.clone()
+        }
+    };
+    let mut change = PatchChange::default();
+    let mut taken_out: BTreeMap<String, BTreeSet<FaceId>> = BTreeMap::new();
+    let mut joining: Vec<FaceId> = Vec::new();
+    for (face, is_internal) in faces {
+        if *is_internal {
+            change.n_internal += 1;
+            continue;
+        }
+        match patch_of(model, *face) {
+            Some(patch) if patch.name == target_name => change.n_unchanged += 1,
+            Some(patch) => {
+                taken_out
+                    .entry(patch.name.clone())
+                    .or_default()
+                    .insert(*face);
+                joining.push(*face);
+            }
+            None => joining.push(*face),
+        }
+    }
+    for (name, faces) in &taken_out {
+        let mut patch = model.patch(name).expect("found above").clone();
+        patch.faces.retain(|f| !faces.contains(f));
+        change.commands.push(ModelCommand::set_patch(patch));
+        change.moved_from.insert(name.clone(), faces.len());
+    }
+    change.n_changed = joining.len();
+    match target {
+        PatchTarget::Existing(name) => {
+            if !joining.is_empty() {
+                let mut patch = model.patch(name).expect("checked above").clone();
+                patch.faces.extend(joining);
+                change.commands.push(ModelCommand::set_patch(patch));
+            }
+        }
+        PatchTarget::New {
+            name,
+            patch_type,
+            groups,
+        } => {
+            change.commands.push(ModelCommand::add_patch(Patch {
+                name: name.clone(),
+                patch_type: patch_type.clone(),
+                faces: joining,
+                groups: groups.clone(),
+            }));
+            let mut settings = model.settings().clone();
+            ensure_in_order(model, &mut settings);
+            settings.patch_order.push(name.clone());
+            change.commands.push(ModelCommand::set_settings(settings));
+        }
+    }
+    Ok(change)
+}
+
+/// Writes the current order of all patches into `settings`, so a patch added at the end
+/// stays there instead of being sorted in by name.
+fn ensure_in_order(model: &BlockMeshModel, settings: &mut Settings) {
+    let mut names: Vec<String> = model.iter_patches().map(|p| p.name.clone()).collect();
+    let order = &settings.patch_order;
+    names.sort_by_key(|name| {
+        (
+            order.iter().position(|o| o == name).unwrap_or(usize::MAX),
+            name.clone(),
+        )
+    });
+    settings.patch_order = names;
+}
+
+/// The commands that take `faces` out of their patches, so they go to the default patch.
+/// Faces in no patch are counted as unchanged; internal faces are in no patch anyway.
+pub fn commands_to_unassign(model: &BlockMeshModel, faces: &[(FaceId, bool)]) -> PatchChange {
+    let mut change = PatchChange::default();
+    let mut taken_out: BTreeMap<String, BTreeSet<FaceId>> = BTreeMap::new();
+    for (face, _) in faces {
+        match patch_of(model, *face) {
+            Some(patch) => {
+                taken_out
+                    .entry(patch.name.clone())
+                    .or_default()
+                    .insert(*face);
+            }
+            None => change.n_unchanged += 1,
+        }
+    }
+    for (name, faces) in &taken_out {
+        let mut patch = model.patch(name).expect("found above").clone();
+        patch.faces.retain(|f| !faces.contains(f));
+        change.commands.push(ModelCommand::set_patch(patch));
+        change.moved_from.insert(name.clone(), faces.len());
+        change.n_changed += faces.len();
+    }
+    change
+}
+
+/// What editing a patch does: the commands (one undo step) and notes on what changed
+/// besides the patch itself.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PatchEdit {
+    /// The commands.
+    pub commands: Vec<ModelCommand>,
+    /// Notes for the user: partners coupled or uncoupled, entries dropped.
+    pub notes: Vec<String>,
+}
+
+/// The commands that give patch `old_name` the name, type and groups given (its faces stay).
+///
+/// A new name is carried into the patch order, the entries kept for the patch, the
+/// degenerate faces, `mergePatchPairs`, the non-conformal couples and every patch of this
+/// mesh that names it as its neighbour. With `does_couple_partner` the partner the new type names gets
+/// the matching type ([`PatchType::partner_type`]: the same type naming this patch, with the
+/// inverse transform), and a former partner that named this patch is uncoupled: it becomes
+/// `patch` while this one stays coupled, else this patch's new type. A patch whose type word
+/// changes loses the entries kept as written for it (they belonged to the old type).
+///
+/// # Errors
+/// A missing patch, an unusable name, or a partner that does not exist.
+pub fn commands_to_edit_patch(
+    model: &BlockMeshModel,
+    old_name: &str,
+    new_name: &str,
+    patch_type: PatchType,
+    groups: Vec<String>,
+    does_couple_partner: bool,
+) -> Result<PatchEdit, String> {
+    let Some(old) = model.patch(old_name) else {
+        return Err(format!("There is no patch named {old_name}."));
+    };
+    if let Some(problem) = patch_name_problem(model, new_name, Some(old_name)) {
+        return Err(problem);
+    }
+    let mut notes = Vec::new();
+    // The other patches that change, by name, in their final state.
+    let mut others: BTreeMap<String, Patch> = BTreeMap::new();
+    if new_name != old_name {
+        for other in model.iter_patches().filter(|p| p.name != old_name) {
+            if other.patch_type.neighbour_region().is_none()
+                && other.patch_type.neighbour_patch() == Some(old_name)
+            {
+                let mut renamed = other.clone();
+                renamed.patch_type = other.patch_type.with_neighbour_patch(new_name);
+                others.insert(other.name.clone(), renamed);
+            }
+        }
+    }
+    let new_partner = patch_type
+        .neighbour_patch()
+        .filter(|_| patch_type.neighbour_region().is_none())
+        .map(str::to_string);
+    if does_couple_partner {
+        let old_partner = old
+            .patch_type
+            .neighbour_patch()
+            .filter(|_| old.patch_type.neighbour_region().is_none());
+        if let Some(old_partner) = old_partner
+            && Some(old_partner) != new_partner.as_deref()
+            && old_partner != old_name
+            && let Some(current) = others
+                .get(old_partner)
+                .cloned()
+                .or_else(|| model.patch(old_partner).cloned())
+            && matches!(current.patch_type.neighbour_patch(), Some(n) if n == old_name || n == new_name)
+        {
+            let mut uncoupled = current;
+            uncoupled.patch_type = if patch_type.is_coupled() {
+                PatchType::Patch
+            } else {
+                patch_type.clone()
+            };
+            notes.push(format!(
+                "{} is no longer coupled with {new_name}: it is now type {}.",
+                uncoupled.name,
+                uncoupled.patch_type.type_word()
+            ));
+            others.insert(uncoupled.name.clone(), uncoupled);
+        }
+        if let Some(partner) = &new_partner
+            && partner != new_name
+        {
+            let Some(current) = others
+                .get(partner)
+                .cloned()
+                .or_else(|| model.patch(partner).cloned())
+            else {
+                return Err(format!("There is no patch named {partner} to couple with."));
+            };
+            let wanted = patch_type
+                .partner_type(new_name)
+                .expect("a type naming a partner in this mesh has a partner type");
+            if current.patch_type != wanted {
+                let mut coupled = current;
+                coupled.patch_type = wanted;
+                notes.push(format!(
+                    "{partner} is coupled back: type {}, neighbour {new_name}{}.",
+                    coupled.patch_type.type_word(),
+                    if coupled.patch_type.transform().is_some_and(|t| {
+                        matches!(
+                            t,
+                            CoupleTransform::Rotational { .. }
+                                | CoupleTransform::Translational { .. }
+                        )
+                    }) {
+                        ", the inverse transform"
+                    } else {
+                        ""
+                    }
+                ));
+                others.insert(partner.clone(), coupled);
+            }
+        }
+    }
+    let edited = Patch {
+        name: new_name.to_string(),
+        patch_type,
+        faces: old.faces.clone(),
+        groups,
+    };
+
+    let mut settings = model.settings().clone();
+    let mut is_settings_changed = false;
+    // Entries kept as written belong to the type they were read with.
+    let mut drop_stale_entries = |name: &str, before: &PatchType, after: &PatchType| {
+        if before.type_word() != after.type_word()
+            && let Some(entries) = settings.patch_passthrough.remove(name)
+        {
+            notes.push(format!(
+                "{name} lost {} kept from the file for type {} ({}).",
+                if entries.len() == 1 {
+                    "the entry"
+                } else {
+                    "the entries"
+                },
+                before.type_word(),
+                entries
+                    .iter()
+                    .map(|e| e.split_whitespace().next().unwrap_or(""))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+            is_settings_changed = true;
+        }
+    };
+    drop_stale_entries(old_name, &old.patch_type, &edited.patch_type);
+    for other in others.values() {
+        if let Some(before) = model.patch(&other.name) {
+            drop_stale_entries(&other.name, &before.patch_type, &other.patch_type);
+        }
+    }
+
+    let mut commands = Vec::new();
+    if new_name == old_name {
+        commands.push(ModelCommand::set_patch(edited));
+    } else {
+        commands.push(ModelCommand::RemovePatch {
+            name: old_name.to_string(),
+        });
+        commands.push(ModelCommand::add_patch(edited));
+        ensure_in_order(model, &mut settings);
+        for name in &mut settings.patch_order {
+            if name == old_name {
+                *name = new_name.to_string();
+            }
+        }
+        if let Some(entries) = settings.patch_passthrough.remove(old_name) {
+            settings
+                .patch_passthrough
+                .insert(new_name.to_string(), entries);
+        }
+        if let Some(faces) = settings.patch_degenerate_faces.remove(old_name) {
+            settings
+                .patch_degenerate_faces
+                .insert(new_name.to_string(), faces);
+        }
+        for (master, slave) in &mut settings.merge_patch_pairs {
+            for name in [master, slave] {
+                if name == old_name {
+                    *name = new_name.to_string();
+                }
+            }
+        }
+        for couple in &mut settings.non_conformal.couples {
+            for name in [&mut couple.owner_patch, &mut couple.neighbour_patch] {
+                if name == old_name {
+                    *name = new_name.to_string();
+                }
+            }
+        }
+        is_settings_changed = true;
+    }
+    commands.extend(others.into_values().map(ModelCommand::set_patch));
+    if is_settings_changed {
+        commands.push(ModelCommand::set_settings(settings));
+    }
+    Ok(PatchEdit { commands, notes })
+}
+
+/// What a coincident patch pair from Split becomes in OpenFOAM 14.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PairKind {
+    /// `patch` on both sides, not coupled: to be coupled later, for example non-conformally
+    /// with createNonConformalCouples after blockMesh.
+    #[default]
+    Uncoupled,
+    /// `cyclic` naming each other, with `transformType none`: the sides stay connected for
+    /// the flow, and jump conditions (a fan, a porous baffle) can be set on them.
+    Cyclic,
+    /// `mappedWall` naming each other: a baffle whose two walls exchange values, as a
+    /// thermal baffle.
+    MappedWalls,
+    /// `wall` on both sides: a thin solid baffle.
+    Walls,
+    /// `patch` on both sides and a non-conformal couple of the two in
+    /// `createNonConformalCouplesDict`: createNonConformalCouples couples them after
+    /// blockMesh, even once their cells no longer match.
+    NonConformal,
+}
+
+impl PairKind {
+    /// All kinds, in the order of the dropdown.
+    pub const ALL: [PairKind; 5] = [
+        PairKind::Uncoupled,
+        PairKind::Cyclic,
+        PairKind::NonConformal,
+        PairKind::MappedWalls,
+        PairKind::Walls,
+    ];
+
+    /// The name in the dropdown.
+    pub fn label(self) -> &'static str {
+        match self {
+            PairKind::Uncoupled => "Uncoupled (patch)",
+            PairKind::Cyclic => "Coupled (cyclic)",
+            PairKind::MappedWalls => "Baffle, coupled walls (mappedWall)",
+            PairKind::Walls => "Baffle, plain walls (wall)",
+            PairKind::NonConformal => "Non-conformal couple (after blockMesh)",
+        }
+    }
+
+    /// What it is for, for the hover text.
+    pub fn hint(self) -> &'static str {
+        match self {
+            PairKind::Uncoupled => {
+                "Two plain patches: couple them later, for example non-conformally with createNonConformalCouples after blockMesh."
+            }
+            PairKind::Cyclic => {
+                "A cyclic pair without transform: the flow passes as if the sides were connected, and jump conditions (fan, porous baffle) can be set on it."
+            }
+            PairKind::MappedWalls => {
+                "Two walls that exchange values with each other, for a thermal baffle."
+            }
+            PairKind::Walls => "Two walls: a thin solid baffle.",
+            PairKind::NonConformal => {
+                "Two plain patches coupled by createNonConformalCouples after blockMesh (written to createNonConformalCouplesDict): the cells on the two sides need not match, as for a sliding or rotating interface."
+            }
+        }
+    }
+
+    /// The types of the first and second patch of a pair named `first` and `second`.
+    pub fn patch_types(self, first: &str, second: &str) -> [PatchType; 2] {
+        let pair = |make: &dyn Fn(&str) -> PatchType| [make(second), make(first)];
+        match self {
+            PairKind::Uncoupled | PairKind::NonConformal => [PatchType::Patch, PatchType::Patch],
+            PairKind::Walls => [PatchType::Wall, PatchType::Wall],
+            PairKind::Cyclic => pair(&|partner| PatchType::Cyclic {
+                neighbour_patch: partner.to_string(),
+                transform: CoupleTransform::None,
+            }),
+            PairKind::MappedWalls => pair(&|partner| {
+                PatchType::MappedWall(MappedCoupling {
+                    neighbour_region: None,
+                    neighbour_patch: partner.to_string(),
+                    transform: CoupleTransform::Automatic,
+                })
+            }),
+        }
+    }
+}
+
+/// The commands that delete patch `name`: its faces go to the default patch, and what the
+/// settings keep for it goes too (a `mergePatchPairs` entry naming it stays, and the check
+/// reports it).
+pub fn commands_to_delete_patch(model: &BlockMeshModel, name: &str) -> Vec<ModelCommand> {
+    if model.patch(name).is_none() {
+        return Vec::new();
+    }
+    let mut settings = model.settings().clone();
+    ensure_in_order(model, &mut settings);
+    settings.patch_order.retain(|n| n != name);
+    settings.patch_passthrough.remove(name);
+    settings.patch_degenerate_faces.remove(name);
+    vec![
+        ModelCommand::RemovePatch {
+            name: name.to_string(),
+        },
+        ModelCommand::set_settings(settings),
+    ]
+}
+
+/// The commands that put each patch of `patches` (by name) into `group`; patches in it
+/// already stay as they are.
+pub fn commands_to_add_to_group(
+    model: &BlockMeshModel,
+    patches: &[String],
+    group: &str,
+) -> Vec<ModelCommand> {
+    patches
+        .iter()
+        .filter_map(|name| model.patch(name))
+        .filter(|patch| !patch.groups.iter().any(|g| g == group))
+        .map(|patch| {
+            let mut grouped = patch.clone();
+            grouped.groups.push(group.to_string());
+            ModelCommand::set_patch(grouped)
+        })
+        .collect()
+}
+
+/// The names of the patches the faces are in, each once.
+pub fn patches_of_faces(model: &BlockMeshModel, faces: &[(FaceId, bool)]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for (face, _) in faces {
+        if let Some(patch) = patch_of(model, *face)
+            && !names.contains(&patch.name)
+        {
+            names.push(patch.name.clone());
+        }
+    }
+    names
+}
+
+/// The group names typed in a field: separated by spaces or commas, each once.
+pub fn parse_groups(text: &str) -> Vec<String> {
+    let mut groups: Vec<String> = Vec::new();
+    for word in text
+        .split([' ', ',', ';'])
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+    {
+        if !groups.iter().any(|g| g == word) {
+            groups.push(word.to_string());
+        }
+    }
+    groups
+}
+
+/// The note after an assignment: how many faces went where, how many moved from which
+/// patch, and the internal faces left out.
+pub fn assignment_note(change: &PatchChange, target_name: &str) -> String {
+    let faces = |n: usize| diagnostics::count_text(n, "face", "faces");
+    let mut parts = vec![format!(
+        "{} assigned to {target_name}",
+        faces(change.n_changed)
+    )];
+    for (from, n) in &change.moved_from {
+        parts.push(format!("{} moved from {from}", faces(*n)));
+    }
+    if change.n_unchanged > 0 {
+        parts.push(format!("{} already there", faces(change.n_unchanged)));
+    }
+    if change.n_internal > 0 {
+        parts.push(format!(
+            "{} left out (internal faces cannot be in a patch)",
+            faces(change.n_internal)
+        ));
+    }
+    parts.join("; ") + "."
+}
+
+/// A name for a new non-conformal couple from `wanted`, not yet used by another couple.
+pub fn free_couple_name(model: &BlockMeshModel, wanted: &str) -> String {
+    let couples = &model.settings().non_conformal.couples;
+    super::free_name(wanted, |name| couples.iter().any(|c| c.name == name))
+}
+
+/// Why `couple` cannot be set as the couple at `index` (`None`: a new one), if it cannot.
+pub fn couple_problem(
+    model: &BlockMeshModel,
+    couple: &NonConformalCouple,
+    index: Option<usize>,
+) -> Option<String> {
+    let name = couple.name.trim();
+    if !is_valid_word(name) {
+        return Some(format!("A couple needs a name of one word ({WORD_RULES})."));
+    }
+    let couples = &model.settings().non_conformal.couples;
+    if couples
+        .iter()
+        .enumerate()
+        .any(|(i, c)| Some(i) != index && c.name == name)
+    {
+        return Some(format!("A couple named {name} exists already."));
+    }
+    for side in [&couple.owner_patch, &couple.neighbour_patch] {
+        if side.is_empty() {
+            return Some("Pick both patches of the couple.".to_string());
+        }
+        if model.patch(side).is_none() {
+            return Some(format!("There is no patch named {side}."));
+        }
+    }
+    if couple.owner_patch == couple.neighbour_patch {
+        return Some("A patch cannot be coupled with itself.".to_string());
+    }
+    None
+}
+
+/// The commands that set the couple at `index` to `couple` (`None`: add it), or remove it
+/// (`couple` `None`), as one undo step.
+pub fn commands_to_set_couple(
+    model: &BlockMeshModel,
+    index: Option<usize>,
+    couple: Option<NonConformalCouple>,
+) -> Vec<ModelCommand> {
+    let mut settings = model.settings().clone();
+    let couples = &mut settings.non_conformal.couples;
+    match (index, couple) {
+        (Some(i), Some(couple)) if i < couples.len() => couples[i] = couple,
+        (Some(i), None) if i < couples.len() => {
+            couples.remove(i);
+        }
+        (None, Some(couple)) => couples.push(couple),
+        _ => return Vec::new(),
+    }
+    vec![ModelCommand::set_settings(settings)]
+}
+
+#[cfg(test)]
+mod tests {
+    use dialects::Dialect;
+
+    use super::*;
+
+    /// Two blocks side by side: `inlet` on the left end, `outlet` on the right end.
+    fn two_blocks() -> BlockMeshModel {
+        dialects::openfoam14::OpenFoam14
+            .read(
+                "
+vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1)
+          (2 0 0) (2 1 0) (2 0 1) (2 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) (1 1 1) simpleGrading (1 1 1)
+        hex (1 8 9 2 5 10 11 6) (1 1 1) simpleGrading (1 1 1));
+boundary (
+    inlet { type patch; faces ((0 4 7 3)); }
+    outlet { type patch; faces ((8 9 11 10)); }
+    back { type cyclic; neighbourPatch outlet; faces (); }
+);
+",
+                &foam_dict::NoIncludes,
+            )
+            .unwrap()
+            .model
+    }
+
+    fn key(ids: &[u64]) -> Vec<VertexId> {
+        ids.iter().map(|i| VertexId(*i)).collect()
+    }
+
+    fn apply(model: &mut BlockMeshModel, commands: Vec<ModelCommand>) {
+        mesh_model::History::new()
+            .execute(model, "test", commands)
+            .unwrap();
+    }
+
+    #[test]
+    fn assigning_moves_faces_over_and_leaves_internal_faces_out() {
+        let mut model = two_blocks();
+        let faces = faces_of_keys(
+            &model,
+            &[key(&[0, 4, 7, 3]), key(&[1, 2, 6, 5]), key(&[0, 1, 5, 4])],
+        );
+        assert_eq!(faces.len(), 3);
+        assert_eq!(faces.iter().filter(|(_, internal)| *internal).count(), 1);
+        let change =
+            commands_to_assign(&model, &faces, &PatchTarget::Existing("outlet".into())).unwrap();
+        assert_eq!(change.n_changed, 2);
+        assert_eq!(change.moved_from["inlet"], 1);
+        assert_eq!(change.n_internal, 1);
+        assert_eq!(
+            assignment_note(&change, "outlet"),
+            "2 faces assigned to outlet; 1 face moved from inlet; 1 face left out (internal faces cannot be in a patch)."
+        );
+        apply(&mut model, change.commands);
+        assert!(model.patch("inlet").unwrap().faces.is_empty());
+        assert_eq!(model.patch("outlet").unwrap().faces.len(), 3);
+    }
+
+    #[test]
+    fn a_new_patch_goes_last_with_its_type_and_groups() {
+        let mut model = two_blocks();
+        let faces = faces_of_keys(&model, &[key(&[0, 1, 5, 4])]);
+        let target = PatchTarget::New {
+            name: "floor".into(),
+            patch_type: PatchType::Wall,
+            groups: vec!["walls".into()],
+        };
+        let change = commands_to_assign(&model, &faces, &target).unwrap();
+        apply(&mut model, change.commands);
+        let floor = model.patch("floor").unwrap();
+        assert_eq!(floor.patch_type, PatchType::Wall);
+        assert_eq!(floor.groups, ["walls"]);
+        assert_eq!(model.settings().patch_order.last().unwrap(), "floor");
+        assert_eq!(model.settings().patch_order[..2], ["inlet", "outlet"]);
+        let taken = commands_to_assign(
+            &model,
+            &faces,
+            &PatchTarget::New {
+                name: "inlet".into(),
+                patch_type: PatchType::Patch,
+                groups: Vec::new(),
+            },
+        );
+        assert!(taken.unwrap_err().contains("exists already"));
+        assert!(patch_name_problem(&model, "two words", None).is_some());
+    }
+
+    #[test]
+    fn unassigning_only_counts_faces_that_had_a_patch() {
+        let model = two_blocks();
+        let faces = faces_of_keys(&model, &[key(&[0, 4, 7, 3]), key(&[0, 1, 5, 4])]);
+        let change = commands_to_unassign(&model, &faces);
+        assert_eq!((change.n_changed, change.n_unchanged), (1, 1));
+        assert_eq!(default_patch_name(&model), "defaultFaces");
+    }
+
+    #[test]
+    fn renaming_a_patch_follows_it_everywhere() {
+        let mut model = two_blocks();
+        let edit = commands_to_edit_patch(
+            &model,
+            "outlet",
+            "exit",
+            PatchType::Wall,
+            vec!["g".into()],
+            true,
+        )
+        .unwrap();
+        apply(&mut model, edit.commands);
+        assert!(model.patch("outlet").is_none());
+        let exit = model.patch("exit").unwrap();
+        assert_eq!(
+            (exit.faces.len(), &exit.groups[..]),
+            (1, &["g".to_string()][..])
+        );
+        assert_eq!(
+            model.patch("back").unwrap().patch_type,
+            PatchType::Cyclic {
+                neighbour_patch: "exit".into(),
+                transform: CoupleTransform::Automatic,
+            }
+        );
+        assert_eq!(model.settings().patch_order, ["inlet", "exit", "back"]);
+        let delete = commands_to_delete_patch(&model, "exit");
+        apply(&mut model, delete);
+        assert!(model.patch("exit").is_none());
+        assert_eq!(model.settings().patch_order, ["inlet", "back"]);
+    }
+
+    #[test]
+    fn coupling_one_side_couples_the_other_and_uncoupling_frees_it() {
+        let mut model = two_blocks();
+        let mut settings = model.settings().clone();
+        settings
+            .patch_passthrough
+            .insert("outlet".into(), vec!["method nearest;".into()]);
+        apply(&mut model, vec![ModelCommand::set_settings(settings)]);
+        let shift = CoupleTransform::Translational {
+            separation: Some(glam::DVec3::new(-2.0, 0.0, 0.0)),
+        };
+        let cyclic = PatchType::Cyclic {
+            neighbour_patch: "outlet".into(),
+            transform: shift.clone(),
+        };
+        let edit =
+            commands_to_edit_patch(&model, "inlet", "inlet", cyclic, Vec::new(), true).unwrap();
+        assert_eq!(edit.notes.len(), 2, "{:?}", edit.notes);
+        apply(&mut model, edit.commands);
+        assert_eq!(
+            model.patch("outlet").unwrap().patch_type,
+            PatchType::Cyclic {
+                neighbour_patch: "inlet".into(),
+                transform: shift.inverse(),
+            }
+        );
+        assert!(
+            model.settings().patch_passthrough.is_empty(),
+            "the entry of the old type went"
+        );
+        let issues = dialects::openfoam14::OpenFoam14
+            .check(&model, &dialects::ExportOptions::default())
+            .unwrap();
+        assert!(
+            issues
+                .iter()
+                .all(|i| i.severity != dialects::Severity::Error),
+            "{issues:?}"
+        );
+
+        let renamed =
+            commands_to_edit_patch(&model, "outlet", "exit", PatchType::Wall, Vec::new(), true)
+                .unwrap();
+        apply(&mut model, renamed.commands);
+        assert_eq!(model.patch("inlet").unwrap().patch_type, PatchType::Wall);
+        assert!(matches!(
+            model.patch("back").unwrap().patch_type,
+            PatchType::Cyclic { ref neighbour_patch, .. } if neighbour_patch == "exit"
+        ));
+        let missing = PatchType::Cyclic {
+            neighbour_patch: "nowhere".into(),
+            transform: CoupleTransform::None,
+        };
+        assert!(
+            commands_to_edit_patch(&model, "inlet", "inlet", missing, Vec::new(), true).is_err()
+        );
+    }
+
+    #[test]
+    fn a_pair_kind_gives_both_sides_matching_types() {
+        let [a, b] = PairKind::Cyclic.patch_types("i_a", "i_b");
+        assert_eq!(a.neighbour_patch(), Some("i_b"));
+        assert_eq!(b.neighbour_patch(), Some("i_a"));
+        assert_eq!(a.partner_type("i_a"), Some(b.clone()));
+        let [a, b] = PairKind::MappedWalls.patch_types("i_a", "i_b");
+        assert_eq!((a.type_word(), b.type_word()), ("mappedWall", "mappedWall"));
+    }
+
+    #[test]
+    fn a_group_is_added_once_to_the_patches_of_the_faces() {
+        let mut model = two_blocks();
+        let faces = faces_of_keys(&model, &[key(&[0, 4, 7, 3]), key(&[0, 1, 5, 4])]);
+        let patches = patches_of_faces(&model, &faces);
+        assert_eq!(patches, ["inlet"], "the unassigned face has no patch");
+        let commands = commands_to_add_to_group(&model, &patches, "ends");
+        apply(&mut model, commands);
+        assert_eq!(model.patch("inlet").unwrap().groups, ["ends"]);
+        assert!(commands_to_add_to_group(&model, &patches, "ends").is_empty());
+    }
+
+    #[test]
+    fn groups_are_read_from_spaces_or_commas_once_each() {
+        assert_eq!(
+            parse_groups(" walls, heated walls ;x"),
+            ["walls", "heated", "x"]
+        );
+        assert!(parse_groups("  ").is_empty());
+    }
+}

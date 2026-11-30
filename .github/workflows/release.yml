@@ -1,0 +1,74 @@
+# Builds the release archives when a version tag (v0.1.0) arrives, and attaches them to a
+# draft release. Nothing is public until the draft is published by hand on GitHub.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          # Ubuntu 22.04 for an older C library, so the program runs on older distributions.
+          - os: ubuntu-22.04
+            binary: gui4blockMesh
+            archive: gui4blockMesh-linux-x86_64.tar.gz
+          - os: windows-latest
+            binary: gui4blockMesh.exe
+            archive: gui4blockMesh-windows-x86_64.zip
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check that the tag matches the version in Cargo.toml
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 |
+            jq -r '.packages[] | select(.name == "gui4blockmesh") | .version')
+          [ "v$version" = "$GITHUB_REF_NAME" ] ||
+            { echo "tag $GITHUB_REF_NAME does not match version $version"; exit 1; }
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev
+      - run: cargo build --release --locked
+      - name: Pack the program with its licence and readme
+        run: |
+          mkdir -p package
+          cp "target/release/${{ matrix.binary }}" LICENSE README.md package/
+          cd package
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a "../${{ matrix.archive }}" ./*
+          else
+            tar -czf "../${{ matrix.archive }}" ./*
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.archive }}
+          path: ${{ matrix.archive }}
+          if-no-files-found: error
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: archives
+          merge-multiple: true
+      - name: Create the draft release with checksums and the changelog entry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd archives
+          sha256sum -- * > SHA256SUMS.txt
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="$version" '
+            $0 ~ "^## \\[?" v "\\]?" {take = 1; next}
+            /^## / && take {exit}
+            take' ../CHANGELOG.md > ../notes.md
+          gh release create "$GITHUB_REF_NAME" ./* --draft \
+            --title "gui4blockMesh $version" --notes-file ../notes.md

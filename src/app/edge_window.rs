@@ -1,0 +1,430 @@
+//! The Edit edge window and Edit element.
+//!
+//! Edit edge shows one picked edge: its shape (straight, arc, spline, poly-line, B-spline,
+//! projected; see [`super::edge_shape_fields`]) and, for an edge of blocks, its grading: the
+//! same row as a direction of Edit block (one ratio or segments, presets, cell sizes), the
+//! count shown only (it belongs to the direction: Edit block). Applying sets the shape on
+//! the line and the grading in every block that uses the edge, reversed where a block runs
+//! it the other way (`edge_changes`), as one undo step; "also the matching edges" copies the
+//! shape to the other edges of its direction in the same step. An arrow on the edge shows
+//! which way the grading runs; Flip turns the grading round. An edge in no block has a shape
+//! but no grading.
+//!
+//! When the shape changes outside the window (a handle dragged, an undo) while its fields
+//! are untouched, they follow.
+//!
+//! Edit element (`F2`) opens the editor of what is selected: Edit block for a block, else
+//! Edit face for a face, else Edit edge for an edge.
+
+use glam::DVec3;
+use mesh_model::{LineShape, ModelCommand, VertexId};
+
+use super::ViewportApp;
+use super::block_window::{CountField, DirectionGrading, grading_ui};
+use super::edge_shape_fields::{EdgePlace, ShapeFields};
+use crate::editing::edge_shapes::{
+    command_to_set_shape, commands_to_copy_to_matching, edge_shape, matching_edges,
+    outward_direction,
+};
+use crate::editing::edges::{blocks_on_edge, edge_changes, edge_grading};
+use crate::selection::ElementKind;
+use crate::viewport::camera::CameraState;
+use crate::viewport::screen_position;
+use diagnostics::{Severity, count_text};
+
+/// Width of the edge arrow, in pixels (its dark halo is wider).
+const EDGE_ARROW_WIDTH_PX: f32 = 2.5;
+
+/// The Edit edge window: the edge, its shape and its grading as edited and as they were.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct EdgeWindow {
+    /// The edge's start: the grading runs from here (as the first block using it runs it),
+    /// and the shape is seen from here.
+    pub(super) start: VertexId,
+    /// The edge's end.
+    pub(super) end: VertexId,
+    /// The grading as edited, seen from `start`; `None` for an edge in no block.
+    pub(super) grading: Option<DirectionGrading>,
+    /// The grading when the window opened.
+    opening: Option<DirectionGrading>,
+    /// The first cell of the wall presets, in the display unit.
+    wall_cell: f64,
+    /// The shape as edited.
+    pub(super) shape: ShapeFields,
+    /// The shape in the model the fields were last filled from.
+    shape_shown: LineShape,
+    /// The fields as last filled from the model (untouched since if equal to `shape`).
+    shape_filled: ShapeFields,
+    /// "Also the matching edges": Apply copies the shape to them.
+    pub(super) copies_to_matching: bool,
+}
+
+impl ViewportApp {
+    /// Mesh > Edit element… (`F2`): Edit block for a selected block, else Edit face for a
+    /// selected face, else Edit edge for a selected edge; a note if none is selected.
+    pub(super) fn edit_element(&mut self) {
+        let has = |kind: ElementKind| {
+            !self.selection.explicit(kind).is_empty()
+                || self
+                    .scene
+                    .elements_of(kind)
+                    .iter()
+                    .any(|key| self.selection.contains_all(key))
+        };
+        if has(ElementKind::Block) {
+            self.open_block_window();
+        } else if has(ElementKind::Face) {
+            self.open_face_window();
+        } else if has(ElementKind::Line) {
+            self.open_edge_window();
+        } else {
+            self.notices.post(
+                Severity::Note,
+                "Select a block, a face or an edge to edit (F2).".to_string(),
+            );
+        }
+    }
+
+    /// Where the edge lies for the shape fields: its ends from `start`, and the side a new
+    /// arc bulges to.
+    fn edge_place(&self, start: VertexId, end: VertexId) -> Option<EdgePlace> {
+        let model = &self.document.as_ref()?.model;
+        let (p, q, _) = edge_shape(model, start, end)?;
+        let side = outward_direction(model, start, end).unwrap_or_else(|| self.arc_side(p, q));
+        Some(EdgePlace {
+            start: p,
+            end: q,
+            side,
+        })
+    }
+
+    /// Mesh > Edit edge…: opens the Edit edge window on the one edge selected (picked, or
+    /// else implied by its two points); a note if there is not exactly one.
+    pub(super) fn open_edge_window(&mut self) {
+        let edges = self.selected_edges();
+        let [(a, b)] = edges.as_slice() else {
+            self.notices.post(
+                Severity::Note,
+                format!(
+                    "Select one edge to edit (the line filter helps); {} selected.",
+                    count_text(edges.len(), "edge is", "edges are")
+                ),
+            );
+            return;
+        };
+        let (a, b) = (*a, *b);
+        let Some(document) = &self.document else {
+            return;
+        };
+        let model = &document.model;
+        let (start, end) = match blocks_on_edge(model, a, b).first() {
+            Some(first) if first.is_reversed => (b, a),
+            _ => (a, b),
+        };
+        let grading =
+            edge_grading(model, start, end).map(|(entry, _)| DirectionGrading::of(&[entry]));
+        let (Some(place), Some((_, _, shape))) =
+            (self.edge_place(start, end), edge_shape(model, start, end))
+        else {
+            self.notices.post(
+                Severity::Note,
+                "This pair of points has no edge between them.".to_string(),
+            );
+            return;
+        };
+        let fields = ShapeFields::of(&place, &shape, self.metres_per_unit());
+        self.block_window = None;
+        self.face_window = None;
+        self.edge_window = Some(EdgeWindow {
+            start,
+            end,
+            opening: grading.clone(),
+            grading,
+            wall_cell: 0.0,
+            shape_filled: fields.clone(),
+            shape: fields,
+            shape_shown: shape,
+            copies_to_matching: false,
+        });
+    }
+
+    /// The Edit edge window (see the module). Closes by itself when the edge goes (an
+    /// undo).
+    pub(super) fn show_edge_window(&mut self, ctx: &egui::Context) {
+        let unit = self.unit_label();
+        let factor = self.metres_per_unit();
+        let Some(window) = &self.edge_window else {
+            return;
+        };
+        let (start, end) = (window.start, window.end);
+        let Some(document) = &self.document else {
+            return;
+        };
+        let model = &document.model;
+        let Some((_, _, model_shape)) = edge_shape(model, start, end) else {
+            self.edge_window = None;
+            return;
+        };
+        let Some(place) = self.edge_place(start, end) else {
+            self.edge_window = None;
+            return;
+        };
+        let uses = blocks_on_edge(model, start, end);
+        let cells = edge_grading(model, start, end).map(|(_, cells)| cells);
+        let (Some(p), Some(q)) = (model.vertex(start), model.vertex(end)) else {
+            self.edge_window = None;
+            return;
+        };
+        let length = p.world_position.distance(q.world_position) / factor;
+        let first_block = uses.first().map(|u| u.block);
+        let n_matching = matching_edges(model, start, end).len();
+        let geometry: Vec<String> = model
+            .settings()
+            .geometry
+            .iter()
+            .map(|g| g.name.clone())
+            .collect();
+        let ends_text = format!(
+            "from {} to {}",
+            crate::viewport::scene::point_label(start, p.name.as_deref()),
+            crate::viewport::scene::point_label(end, q.name.as_deref())
+        );
+        let Some(window) = &mut self.edge_window else {
+            return;
+        };
+        // The fields follow a shape changed elsewhere while they are untouched.
+        if model_shape != window.shape_shown {
+            if window.shape == window.shape_filled {
+                window.shape = ShapeFields::of(&place, &model_shape, factor);
+                window.shape_filled = window.shape.clone();
+            }
+            window.shape_shown = model_shape;
+        }
+        let mut problems = Vec::new();
+        let (mut is_open, mut is_applied, mut is_cancelled, mut is_block_asked) =
+            (true, false, false, false);
+        egui::Window::new("Edit edge")
+            .id(egui::Id::new("edit_edge_window"))
+            .open(&mut is_open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new(&ends_text).small().weak())
+                    .on_hover_text("The arrow on the edge shows which way the grading runs");
+                problems.extend(window.shape.show(ui, &place, &geometry, &unit));
+                if n_matching > 0 {
+                    ui.checkbox(
+                        &mut window.copies_to_matching,
+                        format!(
+                            "Also the matching edges ({n_matching}: the others of its direction)"
+                        ),
+                    );
+                }
+                ui.separator();
+                match (&mut window.grading, cells) {
+                    (Some(grading), Some(cells)) => {
+                        problems.extend(grading_ui(
+                            ui,
+                            ("edit_edge", 0),
+                            "edge",
+                            CountField::Shown(cells),
+                            grading,
+                            &mut window.wall_cell,
+                            length,
+                            &unit,
+                        ));
+                        ui.horizontal(|ui| {
+                            if ui
+                                .small_button("Flip")
+                                .on_hover_text("Turn the grading round: it runs from the other end")
+                                .clicked()
+                            {
+                                *grading = grading.reversed();
+                            }
+                            is_block_asked = ui
+                                .small_button("Edit block…")
+                                .on_hover_text("The cell count belongs to the block's direction")
+                                .clicked();
+                        });
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Used by {}; each takes this grading.",
+                                count_text(uses.len(), "block", "blocks")
+                            ))
+                            .small()
+                            .weak(),
+                        );
+                    }
+                    _ => {
+                        ui.label(
+                            egui::RichText::new(
+                                "This edge belongs to no block: grading comes with the blocks it \
+                                 bounds.",
+                            )
+                            .small()
+                            .weak(),
+                        );
+                    }
+                }
+                ui.horizontal(|ui| {
+                    is_applied = ui.button("Apply").clicked();
+                    is_cancelled = ui.button("Cancel").clicked();
+                });
+            });
+        for problem in problems {
+            self.notices.post(Severity::Warning, problem);
+        }
+        if !is_open || is_cancelled {
+            self.edge_window = None;
+            return;
+        }
+        if is_block_asked && let Some(block) = first_block {
+            let vertices = self
+                .document
+                .as_ref()
+                .and_then(|d| d.model.block(block))
+                .map(|b| b.vertices);
+            self.edge_window = None;
+            if let Some(vertices) = vertices {
+                self.open_block_window_on(vertices);
+            }
+            return;
+        }
+        if is_applied {
+            self.apply_edge_window();
+        }
+    }
+
+    /// Sets the edge's shape on its line, its grading in every block using it and, if
+    /// asked, the shape on the matching edges, as one undo step ("Edit edge"); the window
+    /// closes. A shape that cannot be read keeps the window open with a warning.
+    pub(super) fn apply_edge_window(&mut self) {
+        let (Some(window), Some(document)) = (self.edge_window.clone(), &self.document) else {
+            return;
+        };
+        let shape = match window.shape.value() {
+            Ok(shape) => shape,
+            Err(problem) => {
+                self.notices.post(Severity::Warning, problem);
+                return;
+            }
+        };
+        let model = &document.model;
+        let mut commands: Vec<ModelCommand> = Vec::new();
+        let mut scratch = model.clone();
+        if let Some(command) = command_to_set_shape(model, window.start, window.end, &shape) {
+            let _ = command.apply(&mut scratch);
+            commands.push(command);
+        }
+        let mut n_copied = 0;
+        if window.copies_to_matching {
+            let (copies, n) = commands_to_copy_to_matching(&scratch, window.start, window.end);
+            commands.extend(copies);
+            n_copied = n;
+        }
+        let mut n_graded = 0;
+        if let Some(grading) = &window.grading
+            && window.grading != window.opening
+            && let Some(entry) = grading.entry()
+        {
+            let changes = edge_changes(model, window.start, window.end, &entry);
+            n_graded = changes.len();
+            commands.extend(
+                changes
+                    .into_iter()
+                    .map(|(id, block)| ModelCommand::set_block(id, block)),
+            );
+        }
+        self.edge_window = None;
+        if commands.is_empty() {
+            return;
+        }
+        if self.apply_edit("Edit edge", commands) {
+            let mut parts = Vec::new();
+            if n_graded > 0 {
+                let summary = window
+                    .grading
+                    .as_ref()
+                    .map(|g| g.summary())
+                    .unwrap_or_default();
+                let summary = if summary.is_empty() {
+                    "uniform".to_string()
+                } else {
+                    summary
+                };
+                parts.push(format!(
+                    "Edge graded {summary} in {}.",
+                    count_text(n_graded, "block", "blocks")
+                ));
+            }
+            if n_copied > 0 {
+                parts.push(format!(
+                    "Its shape went to {}.",
+                    count_text(n_copied, "matching edge", "matching edges")
+                ));
+            }
+            if !parts.is_empty() {
+                self.notices.post(Severity::Note, parts.join(" "));
+            }
+        }
+    }
+
+    /// Draws the edge the Edit edge window edits: an arrow from its start to its end, with
+    /// the grading as a label (an edge in no block has no label).
+    pub(super) fn draw_edge_direction(
+        &self,
+        painter: &egui::Painter,
+        camera: &CameraState,
+        rect: egui::Rect,
+        ink: egui::Color32,
+    ) {
+        let (Some(window), Some(document)) = (&self.edge_window, &self.document) else {
+            return;
+        };
+        let position = |id: VertexId| document.model.vertex(id).map(|v| v.world_position);
+        let (Some(from), Some(to)) = (position(window.start), position(window.end)) else {
+            return;
+        };
+        let screen = |at: DVec3| screen_position(camera, rect, at);
+        let (Some(start), Some(end)) = (screen(from), screen(to)) else {
+            return;
+        };
+        if start.distance(end) < 4.0 {
+            return;
+        }
+        let scale = self.gizmo_scale();
+        let along = (end - start).normalized();
+        let across = egui::vec2(-along.y, along.x);
+        let tip = end - along * 6.0;
+        let head = [
+            tip - (along * 11.0 - across * 6.0) * scale,
+            tip,
+            tip - (along * 11.0 + across * 6.0) * scale,
+        ];
+        let halo = egui::Color32::from_black_alpha(160);
+        let accent = crate::viewport::scene::SELECTION_COLOUR;
+        for (width, colour) in [
+            (EDGE_ARROW_WIDTH_PX * 2.4 * scale, halo),
+            (EDGE_ARROW_WIDTH_PX * scale, accent),
+        ] {
+            let stroke = egui::Stroke::new(width, colour);
+            painter.line_segment([start + along * 6.0, tip], stroke);
+            painter.line(head.to_vec(), stroke);
+        }
+        let Some(grading) = &window.grading else {
+            return;
+        };
+        let summary = grading.summary();
+        let text = if summary.is_empty() {
+            "uniform".to_string()
+        } else {
+            summary
+        };
+        let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0 * scale), ink);
+        let middle = start + (end - start) * 0.5 + across * 14.0 * scale - galley.size() / 2.0;
+        let place = egui::Rect::from_min_size(middle, galley.size()).expand(3.0);
+        painter.rect_filled(place, 3.0, halo);
+        painter.galley(middle, galley, ink);
+    }
+}

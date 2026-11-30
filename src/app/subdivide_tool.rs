@@ -1,0 +1,357 @@
+//! The Subdivide tool (Mesh > Subdivide, `Ctrl+R`) and Join blocks (Mesh > Join blocks,
+//! `Ctrl+J`).
+//!
+//! With the Subdivide tool on, hovering an edge of a block shows the ring the cut would make
+//! at the cursor's place along the edge; pressing on the edge and dragging along it moves
+//! the ring (`Ctrl` snaps to tenths), and letting go cuts there; a click cuts where the
+//! cursor is. With more than one cut set in the tool's window, the cuts are spread evenly
+//! and the ring shows them all. The window also cuts a picked edge at a typed fraction.
+//! `Esc` (or `Ctrl+R` again) leaves the tool. Each cut is one undo step and selects the new
+//! points, so a transform tool can move the ring at once.
+
+use glam::DVec3;
+use mesh_model::VertexId;
+
+use super::ViewportApp;
+use crate::editing::subdivide::{
+    MIN_CUT_FRACTION, commands_to_join_blocks, commands_to_subdivide, commands_to_subdivide_evenly,
+    plan_subdivision,
+};
+use crate::selection::{ElementKind, MouseTool, Selection, element_key};
+use crate::viewport::camera::CameraState;
+use crate::viewport::panes::PaneId;
+use crate::viewport::scene::{Hovered, SELECTION_COLOUR};
+use crate::viewport::screen_position;
+use diagnostics::{Severity, count_text};
+
+/// Most cuts at once.
+const MAX_CUTS: u32 = 50;
+
+/// The Subdivide tool's state.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SubdivideTool {
+    /// The edge under the cursor (or being dragged along) and the cut's fraction along it
+    /// from its first point.
+    pub(super) target: Option<((VertexId, VertexId), f64)>,
+    /// True while a drag along `target`'s edge runs.
+    pub(super) is_dragging: bool,
+    /// How many cuts, spread evenly when more than one.
+    pub(super) cuts: u32,
+    /// The fraction typed in the window, for a picked edge.
+    pub(super) typed_fraction: f64,
+}
+
+impl Default for SubdivideTool {
+    fn default() -> Self {
+        Self {
+            target: None,
+            is_dragging: false,
+            cuts: 1,
+            typed_fraction: 0.5,
+        }
+    }
+}
+
+/// Where along the screen segment from `a` to `b` the point `p` lies, kept inside the edge.
+fn fraction_along(a: egui::Pos2, b: egui::Pos2, p: egui::Pos2, snaps: bool) -> f64 {
+    let ab = b - a;
+    let length_sq = ab.length_sq().max(f32::EPSILON);
+    let t = f64::from((p - a).dot(ab) / length_sq);
+    let t = if snaps { (t * 10.0).round() / 10.0 } else { t };
+    let margin = if snaps {
+        0.1
+    } else {
+        MIN_CUT_FRACTION.max(0.01)
+    };
+    t.clamp(margin, 1.0 - margin)
+}
+
+impl ViewportApp {
+    /// Mesh > Subdivide (`Ctrl+R`): switches the Subdivide tool on or off.
+    pub(super) fn toggle_subdivide_tool(&mut self) {
+        if self.mouse_tool == MouseTool::Subdivide {
+            self.mouse_tool = MouseTool::Select;
+            return;
+        }
+        self.leave_transform_tools();
+        self.box_drag = None;
+        self.subdivide.target = None;
+        self.subdivide.is_dragging = false;
+        self.mouse_tool = MouseTool::Subdivide;
+    }
+
+    /// The screen points of the edge from `a` to `b` in `pane`.
+    fn edge_on_screen(
+        &self,
+        camera: &CameraState,
+        rect: egui::Rect,
+        (a, b): (VertexId, VertexId),
+    ) -> Option<(egui::Pos2, egui::Pos2)> {
+        let model = &self.document.as_ref()?.model;
+        let screen = |id: VertexId| screen_position(camera, rect, model.vertex(id)?.world_position);
+        Some((screen(a)?, screen(b)?))
+    }
+
+    /// The left button in `pane` with the Subdivide tool (see the module text).
+    pub(super) fn handle_subdivide(
+        &mut self,
+        pane: PaneId,
+        response: &egui::Response,
+        hovered: Option<&Hovered>,
+    ) {
+        let camera = *self.panes.camera(pane);
+        let (pointer, snaps) = response
+            .ctx
+            .input(|i| (i.pointer.hover_pos(), i.modifiers.command));
+        if self.subdivide.is_dragging {
+            if let (Some((edge, _)), Some(p)) = (self.subdivide.target, pointer)
+                && let Some((a, b)) = self.edge_on_screen(&camera, response.rect, edge)
+            {
+                self.subdivide.target = Some((edge, fraction_along(a, b, p, snaps)));
+            }
+            if response.drag_stopped() {
+                self.subdivide.is_dragging = false;
+                self.cut_at_target();
+            }
+            return;
+        }
+        let hovered_edge = match hovered {
+            Some(Hovered::Line(line)) => Some(line.ends),
+            _ => None,
+        };
+        self.subdivide.target = hovered_edge.zip(pointer).and_then(|(edge, p)| {
+            let (a, b) = self.edge_on_screen(&camera, response.rect, edge)?;
+            Some((edge, fraction_along(a, b, p, snaps)))
+        });
+        if response.drag_started_by(egui::PointerButton::Primary) && self.subdivide.target.is_some()
+        {
+            self.subdivide.is_dragging = self.subdivide.cuts == 1;
+        }
+        if response.clicked_by(egui::PointerButton::Primary) && self.subdivide.target.is_some() {
+            self.cut_at_target();
+        }
+    }
+
+    /// Cuts at the tool's target as one undo step.
+    fn cut_at_target(&mut self) {
+        let Some(((a, b), fraction)) = self.subdivide.target.take() else {
+            return;
+        };
+        self.cut_edge(a, b, fraction);
+    }
+
+    /// Cuts the edge from `a` to `b` at `fraction` (or evenly, with more than one cut set)
+    /// as one undo step, selecting the new points.
+    pub(super) fn cut_edge(&mut self, a: VertexId, b: VertexId, fraction: f64) {
+        let Some(document) = &self.document else {
+            return;
+        };
+        let cuts = self.subdivide.cuts.max(1);
+        let result = if cuts == 1 {
+            commands_to_subdivide(&document.model, a, b, fraction)
+        } else {
+            commands_to_subdivide_evenly(&document.model, a, b, cuts)
+        };
+        let subdivision = match result {
+            Ok(subdivision) => subdivision,
+            Err(problem) => {
+                self.notices
+                    .post(Severity::Warning, format!("Not subdivided: {problem}."));
+                return;
+            }
+        };
+        let mut selection = Selection::default();
+        let points: Vec<Vec<VertexId>> = subdivision.new_points.iter().map(|p| vec![*p]).collect();
+        selection.replace_all(ElementKind::Point, &points);
+        if self.apply_edit_selecting("Subdivide", subdivision.commands, selection) {
+            self.notices.post(
+                Severity::Note,
+                format!(
+                    "Subdivided: {} cut, {} new.",
+                    count_text(subdivision.n_blocks, "block", "blocks"),
+                    count_text(subdivision.new_points.len(), "point", "points")
+                ),
+            );
+        }
+    }
+
+    /// Draws the ring the tool would cut at its target, and the fraction beside the cursor.
+    pub(super) fn draw_subdivide_preview(
+        &self,
+        painter: &egui::Painter,
+        camera: &CameraState,
+        rect: egui::Rect,
+    ) {
+        if self.mouse_tool != MouseTool::Subdivide {
+            return;
+        }
+        let (Some(((a, b), fraction)), Some(document)) = (self.subdivide.target, &self.document)
+        else {
+            return;
+        };
+        let model = &document.model;
+        let cuts = self.subdivide.cuts.max(1);
+        let fractions: Vec<f64> = if cuts == 1 {
+            vec![fraction]
+        } else {
+            (1..=cuts)
+                .map(|k| f64::from(k) / f64::from(cuts + 1))
+                .collect()
+        };
+        let screen = |at: DVec3| screen_position(camera, rect, at);
+        let stroke = egui::Stroke::new(2.0 * self.gizmo_scale(), SELECTION_COLOUR);
+        let mut problem = None;
+        for t in &fractions {
+            match plan_subdivision(model, a, b, *t) {
+                Ok(plan) => {
+                    for ring in plan.ring_loops(model) {
+                        let points: Option<Vec<egui::Pos2>> =
+                            ring.iter().map(|p| screen(*p)).collect();
+                        if let Some(mut points) = points {
+                            points.push(points[0]);
+                            painter.add(egui::Shape::line(points, stroke));
+                        }
+                    }
+                }
+                Err(text) => problem = Some(text),
+            }
+        }
+        if let Some(pointer) = self.pointer_in_pane.map(|(_, p)| p) {
+            let text = match problem {
+                Some(problem) => problem,
+                None if cuts == 1 => format!("{:.2}", fraction),
+                None => format!("{cuts} cuts"),
+            };
+            painter.text(
+                pointer + egui::vec2(14.0, -14.0),
+                egui::Align2::LEFT_BOTTOM,
+                text,
+                egui::FontId::proportional(12.0 * self.gizmo_scale()),
+                SELECTION_COLOUR,
+            );
+        }
+    }
+
+    /// The Subdivide tool's window: the number of cuts, a typed fraction for a picked edge,
+    /// and how to use the tool.
+    pub(super) fn show_subdivide_window(&mut self, ctx: &egui::Context) {
+        if self.mouse_tool != MouseTool::Subdivide {
+            return;
+        }
+        let picked: Vec<Vec<VertexId>> = self
+            .selection
+            .explicit(ElementKind::Line)
+            .iter()
+            .cloned()
+            .collect();
+        let picked_edge = match picked.as_slice() {
+            [edge] if edge.len() == 2 => Some((edge[0], edge[1])),
+            _ => None,
+        };
+        let mut is_open = true;
+        let mut cut_picked = false;
+        let tool = &mut self.subdivide;
+        egui::Window::new("Subdivide")
+            .id(egui::Id::new("subdivide_window"))
+            .open(&mut is_open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "Point at an edge of a block: the ring shows where it cuts. Click to \
+                         cut, or press and drag along the edge (Ctrl: tenths) and let go.",
+                    )
+                    .small()
+                    .weak(),
+                );
+                ui.horizontal(|ui| {
+                    ui.label("Cuts");
+                    ui.add(egui::DragValue::new(&mut tool.cuts).range(1..=MAX_CUTS));
+                    if tool.cuts > 1 {
+                        ui.label(egui::RichText::new("evenly spread").small().weak());
+                    }
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("Picked edge at");
+                    ui.add_enabled(
+                        tool.cuts == 1,
+                        egui::DragValue::new(&mut tool.typed_fraction)
+                            .range(MIN_CUT_FRACTION..=1.0 - MIN_CUT_FRACTION)
+                            .speed(0.01)
+                            .max_decimals(3),
+                    );
+                    cut_picked = ui
+                        .add_enabled(picked_edge.is_some(), egui::Button::new("Cut"))
+                        .on_disabled_hover_text("Pick one edge (the line filter helps)")
+                        .clicked();
+                });
+            });
+        if !is_open {
+            self.mouse_tool = MouseTool::Select;
+        }
+        if cut_picked && let Some((a, b)) = picked_edge {
+            let fraction = self.subdivide.typed_fraction;
+            self.cut_edge(a, b, fraction);
+        }
+    }
+
+    /// Mesh > Join blocks (`Ctrl+J`): joins the two picked blocks into one, and with them the
+    /// other pairs the same cut runs through, as one undo step.
+    pub(super) fn join_picked_blocks(&mut self) {
+        let Some(document) = &self.document else {
+            return;
+        };
+        let ids = self.picked_block_ids();
+        let [first, second] = ids.as_slice() else {
+            self.notices.post(
+                Severity::Note,
+                format!(
+                    "Pick the two blocks to join (the block filter helps); {} picked.",
+                    count_text(ids.len(), "block is", "blocks are")
+                ),
+            );
+            return;
+        };
+        let model = &document.model;
+        let joining = match commands_to_join_blocks(model, *first, *second) {
+            Ok(joining) => joining,
+            Err(problem) => {
+                self.notices
+                    .post(Severity::Warning, format!("Not joined: {problem}."));
+                return;
+            }
+        };
+        let keys: Vec<Vec<VertexId>> = joining.blocks.iter().map(|b| element_key(b)).collect();
+        let mut selection = Selection::default();
+        selection.replace_all(ElementKind::Block, &keys);
+        let n_pairs = joining.blocks.len();
+        if self.apply_edit_selecting("Join blocks", joining.commands, selection) {
+            let text = if n_pairs == 1 {
+                "Two blocks joined into one.".to_string()
+            } else {
+                format!(
+                    "Joined across the whole cut: {} into {}.",
+                    count_text(2 * n_pairs, "block", "blocks"),
+                    n_pairs
+                )
+            };
+            self.notices.post(Severity::Note, text);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fraction_follows_the_pointer_and_snaps_to_tenths() {
+        let (a, b) = (egui::pos2(0.0, 0.0), egui::pos2(100.0, 0.0));
+        assert!((fraction_along(a, b, egui::pos2(33.0, 5.0), false) - 0.33).abs() < 1e-6);
+        assert!((fraction_along(a, b, egui::pos2(33.0, 5.0), true) - 0.3).abs() < 1e-9);
+        assert!((fraction_along(a, b, egui::pos2(-50.0, 0.0), false) - 0.01).abs() < 1e-9);
+    }
+}

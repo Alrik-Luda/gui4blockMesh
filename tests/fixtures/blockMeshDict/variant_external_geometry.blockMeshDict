@@ -1,0 +1,127 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     | Website:  https://openfoam.org
+    \\  /    A nd           | Version:  14
+     \\/     M anipulation  |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      blockMeshDict;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+// Variant: geometry that needs external files (curve2.vtk) - not runnable
+// stand-alone. Adapted from OpenFOAM-14 tutorial: two-surface projection, named
+// vertices, projectCurve, extrudedCircle/plate geometry, named block, face
+// reference by (blockName faceIndex) and vertex names in patch faces.
+geometry
+{
+    cylinder
+    {
+        type cylinder;
+        point1 (0 -4 0);
+        point2 (0 4 0);
+        radius 0.7;
+    }
+    cylinder2
+    {
+        type    extrudedCircle;
+        file    "curve2.vtk";
+        radius  0.5;
+    }
+    inletPlane
+    {
+        type    plate;
+        origin  (-4 -50 -50);
+        span    (0 100 100);
+    }
+}
+
+vertices
+(
+    name v0 project (-1 -0.1 -1) (cylinder cylinder2)
+    name v1 project ( 1 -0.1 -1) (cylinder)
+    name v2 project ( 1  0.9 -1) (cylinder)
+    name v3 project (-1  0.9 -1) (cylinder cylinder2)
+    name v4 project (-1 -0.1  1) (cylinder cylinder2)
+    name v5 project ( 1 -0.1  1) (cylinder)
+    name v6 project ( 1  0.9  1) (cylinder)
+    name v7 project (-1  0.9  1) (cylinder cylinder2)
+
+    name v8  project (-4  0 -0.5) (cylinder2 inletPlane)
+    name v9  project (-4  1 -0.5) (cylinder2 inletPlane)
+    name v10 project (-4  0  0.5) (cylinder2 inletPlane)
+    name v11 project (-4  1  0.5) (cylinder2 inletPlane)
+);
+
+blocks
+(
+    hex (v0 v1 v2 v3 v4 v5 v6 v7) (8 8 8) simpleGrading (1 1 1)
+    name sideBlock hex (v0 v3 v9 v8 v4 v7 v11 v10) (8 20 8)
+        simpleGrading (1 1 1)
+);
+
+edges
+(
+    project v0 v1 (cylinder)
+    project v1 v2 (cylinder)
+    project v2 v3 (cylinder)
+    project v1 v5 (cylinder)
+    project v2 v6 (cylinder)
+    project v4 v5 (cylinder)
+    project v5 v6 (cylinder)
+    project v6 v7 (cylinder)
+
+    project v3 v0 (cylinder cylinder2)
+    project v3 v7 (cylinder cylinder2)
+    project v7 v4 (cylinder cylinder2)
+    project v0 v4 (cylinder cylinder2)
+
+    project v8 v10 (cylinder2 inletPlane)
+    project v10 v11 (cylinder2 inletPlane)
+    project v11 v9 (cylinder2 inletPlane)
+    project v9 v8 (cylinder2 inletPlane)
+
+    // projectCurve interpolates radially to keep points at constant radial direction
+    projectCurve v8  v0 (cylinder2)
+    projectCurve v9  v3 (cylinder2)
+    projectCurve v11 v7 (cylinder2)
+    projectCurve v10 v4 (cylinder2)
+);
+
+faces
+(
+    project (v0 v4 v7 v3) cylinder
+    project (v4 v5 v6 v7) cylinder
+    project (v0 v1 v2 v3) cylinder
+    project (v8 v0 v4 v10) cylinder2
+    project (v10 v4 v7 v11) cylinder2
+    project (v11 v7 v3 v9) cylinder2
+    project (v8 v9 v3 v0) cylinder2
+);
+
+defaultPatch
+{
+    name walls;
+    type wall;
+}
+
+boundary
+(
+    side
+    {
+        type    patch;
+        faces   ((sideBlock 0));
+    }
+    inlet
+    {
+        type    patch;
+        faces   ((v8 v10 v11 v9));
+    }
+);
+
+// ************************************************************************* //

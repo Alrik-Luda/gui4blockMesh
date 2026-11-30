@@ -1,0 +1,463 @@
+//! Relations and locks as marked comments.
+//!
+//! blockMesh has no idea what a relation is, and that is fine: the export writes plain
+//! coordinates, and the relations and locks ride along as comments that blockMesh skips
+//! and the reader picks up again, the same trick loose geometry uses. One line each:
+//!
+//! ```text
+//! // gui4blockMesh: relations and locks between edges and points, kept for the GUI
+//! // gui4blockMesh relation along-x (0 1)
+//! // gui4blockMesh relation parallel (0 1) (3 2)
+//! // gui4blockMesh relation fixed-length 0.5 (0 1)
+//! // gui4blockMesh relation tangent flipped (0 1) (1 2)
+//! // gui4blockMesh lock point 4 x y z
+//! // gui4blockMesh lock block (0 1 2 3 4 5 6 7) z turns z
+//! // gui4blockMesh anchor 0 1 4
+//! ```
+//!
+//! After `relation` comes the kind's word ([`RelationKind::word`]), its value when it has
+//! one (in dictionary units, like the coordinates), `flipped` when it holds the other of its
+//! two ways ([`Relation::is_flipped`]), then the elements in the relation's
+//! order, reference first: an edge is its two point labels in brackets, a
+//! point is a bare label. After `lock` comes the element (a
+//! point label, or the labels of an edge, a face or a block's eight corners in brackets),
+//! the coordinates it keeps and, after `turns`, the axes it does not turn about. After
+//! `anchor` come the labels of the points relations may never move. Labels are
+//! the ones the dictionary uses (indices, or names for named points), so the comments stay
+//! true for exactly the file they are in.
+//!
+//! An element that is not written (a loose edge the export leaves out) takes its relations
+//! and locks with it. A comment that names something missing, or a relation that no longer
+//! makes sense, is reported and skipped on reading, never guessed at.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+use mesh_model::relations::measure::fit_problem;
+use mesh_model::{
+    Axis, BlockMeshModel, HEX_EDGE_CORNERS, LineId, LineShape, LockAxes, LockedElement,
+    RelatedElement, Relation, RelationKind, VertexId,
+};
+
+use super::format::number;
+use super::{ExportPlan, LOOSE_GEOMETRY_MARKER, LooseGeometry};
+use crate::{ImportIssue, Severity};
+
+/// The word after the marker that starts a relation comment.
+const RELATION_WORD: &str = "relation";
+/// The word in a relation comment that says it holds the other way round.
+const FLIPPED_WORD: &str = "flipped";
+/// The word after the marker that starts a lock comment.
+const LOCK_WORD: &str = "lock";
+/// The word after the marker that starts the comment naming the anchored points.
+const ANCHOR_WORD: &str = "anchor";
+/// The word in a lock comment before the axes it does not turn about.
+const TURNS_WORD: &str = "turns";
+
+/// The lines that exist again when the written file is read back: curved lines (the
+/// `edges` list keeps them), the edges of written blocks and, when kept, the loose edges
+/// and the sides of loose faces.
+fn lines_read_back(
+    model: &BlockMeshModel,
+    plan: &ExportPlan,
+    loose: Option<&LooseGeometry>,
+) -> BTreeSet<LineId> {
+    let pair = |a: VertexId, b: VertexId| (a.min(b), a.max(b));
+    let mut ends: BTreeSet<(VertexId, VertexId)> = BTreeSet::new();
+    for written in &plan.blocks {
+        if let Some(block) = model.block(written.id) {
+            ends.extend(
+                HEX_EDGE_CORNERS
+                    .iter()
+                    .map(|[i, j]| pair(block.vertices[*i], block.vertices[*j])),
+            );
+        }
+    }
+    if let Some(loose) = loose {
+        ends.extend(loose.edges.iter().map(|(a, b)| pair(*a, *b)));
+        for face in &loose.faces {
+            ends.extend((0..face.len()).map(|i| pair(face[i], face[(i + 1) % face.len()])));
+        }
+    }
+    model
+        .iter_lines()
+        .filter(|(_, line)| {
+            !matches!(line.shape, LineShape::Straight) || ends.contains(&pair(line.start, line.end))
+        })
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// Writes the relations and locks of `model` whose elements are written, under a heading;
+/// nothing without any. `loose` is the loose geometry the export keeps, if it keeps it.
+pub(super) fn write(
+    out: &mut String,
+    model: &BlockMeshModel,
+    plan: &ExportPlan,
+    loose: Option<&LooseGeometry>,
+) {
+    let settings = model.settings();
+    let anchored: Vec<&str> = model
+        .iter_anchored()
+        .map(|(id, _)| plan.label(id))
+        .collect();
+    if settings.relations.is_empty() && settings.locks.is_empty() && anchored.is_empty() {
+        return;
+    }
+    let read_back = lines_read_back(model, plan, loose);
+    let edge_text = |id: &LineId| -> Option<String> {
+        let line = model.line(*id).filter(|_| read_back.contains(id))?;
+        Some(format!(
+            "({} {})",
+            plan.label(line.start),
+            plan.label(line.end)
+        ))
+    };
+    let mut lines = Vec::new();
+    for relation in &settings.relations {
+        let elements: Option<Vec<String>> = relation
+            .elements()
+            .iter()
+            .map(|element| match element {
+                RelatedElement::Point(p) => Some(plan.label(*p).to_string()),
+                RelatedElement::Edge(id) => edge_text(id),
+            })
+            .collect();
+        let Some(elements) = elements else {
+            continue;
+        };
+        let mut words = vec![relation.kind.word()];
+        if relation.kind.has_value() {
+            words.push(number(relation.value / plan.factor));
+        }
+        if relation.is_flipped {
+            words.push(FLIPPED_WORD.to_string());
+        }
+        words.extend(elements);
+        lines.push(format!(
+            "{LOOSE_GEOMETRY_MARKER} {RELATION_WORD} {}",
+            words.join(" ")
+        ));
+    }
+    for (element, axes) in &settings.locks {
+        let reference = match element {
+            LockedElement::Point(id) => Some(plan.label(*id).to_string()),
+            LockedElement::Edge(id) => edge_text(id),
+            LockedElement::Face(id) => model
+                .face(*id)
+                .filter(|face| {
+                    plan.count_blocks_using_loop(&face.vertices) > 0
+                        || loose.is_some_and(|l| l.faces.contains(&face.vertices))
+                })
+                .map(|face| format!("({})", plan.loop_labels(&face.vertices))),
+            LockedElement::Block(id) => plan
+                .blocks
+                .iter()
+                .find(|written| written.id == *id)
+                .and_then(|_| model.block(*id))
+                .map(|block| {
+                    let labels: Vec<&str> = block.vertices.iter().map(|v| plan.label(*v)).collect();
+                    format!("({})", labels.join(" "))
+                }),
+        };
+        let Some(reference) = reference else {
+            continue;
+        };
+        lines.push(format!(
+            "{LOOSE_GEOMETRY_MARKER} {LOCK_WORD} {} {reference} {}",
+            element_word(*element),
+            axes_words(axes)
+        ));
+    }
+    if !anchored.is_empty() {
+        lines.push(format!(
+            "{LOOSE_GEOMETRY_MARKER} {ANCHOR_WORD} {}",
+            anchored.join(" ")
+        ));
+    }
+    if lines.is_empty() {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "{LOOSE_GEOMETRY_MARKER}: relations, locks and anchors between edges and points, kept for the GUI"
+    );
+    for line in lines {
+        let _ = writeln!(out, "{line}");
+    }
+    out.push('\n');
+}
+
+/// The word of a locked element's kind.
+fn element_word(element: LockedElement) -> &'static str {
+    match element {
+        LockedElement::Point(_) => "point",
+        LockedElement::Edge(_) => "edge",
+        LockedElement::Face(_) => "face",
+        LockedElement::Block(_) => "block",
+    }
+}
+
+/// The axes of a lock as the comment writes them: `x y z turns z`.
+fn axes_words(axes: &LockAxes) -> String {
+    let named = |flags: &[bool; 3]| -> Vec<String> {
+        Axis::ALL
+            .iter()
+            .filter(|axis| flags[axis.index()])
+            .map(|axis| axis.label().to_lowercase())
+            .collect()
+    };
+    let mut words = named(&axes.translation);
+    let turns = named(&axes.rotation);
+    if !turns.is_empty() {
+        words.push(TURNS_WORD.to_string());
+        words.extend(turns);
+    }
+    words.join(" ")
+}
+
+/// One piece of a comment line: a word, or the words inside a pair of brackets.
+#[derive(Clone, Debug, PartialEq)]
+enum Token<'a> {
+    Word(&'a str),
+    Group(Vec<&'a str>),
+}
+
+/// Splits the rest of a comment line into words and bracketed groups; `None` if a bracket
+/// is left open or closes nothing.
+fn tokens(text: &str) -> Option<Vec<Token<'_>>> {
+    let mut found = Vec::new();
+    let mut rest = text.trim_start();
+    while !rest.is_empty() {
+        if let Some(inside) = rest.strip_prefix('(') {
+            let close = inside.find(')')?;
+            found.push(Token::Group(inside[..close].split_whitespace().collect()));
+            rest = inside[close + 1..].trim_start();
+        } else {
+            let end = rest
+                .find(|c: char| c.is_whitespace() || c == '(' || c == ')')
+                .unwrap_or(rest.len());
+            if end == 0 {
+                return None;
+            }
+            found.push(Token::Word(&rest[..end]));
+            rest = rest[end..].trim_start();
+        }
+    }
+    Some(found)
+}
+
+/// What the comments of a read dictionary held.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct ReadRelations {
+    /// The relations, in file order.
+    pub(super) relations: Vec<Relation>,
+    /// The locks.
+    pub(super) locks: BTreeMap<LockedElement, LockAxes>,
+    /// The anchored points.
+    pub(super) anchored: BTreeSet<VertexId>,
+}
+
+/// Reads the relation and lock comments of `text` against `model` (everything else of the
+/// dictionary already read): `point` turns a label into a point, `factor` is metres per
+/// dictionary unit. What cannot be read, names something missing or makes no sense is
+/// reported in `issues` and skipped.
+pub(super) fn read(
+    text: &str,
+    model: &BlockMeshModel,
+    point: &dyn Fn(&str) -> Option<VertexId>,
+    factor: f64,
+    issues: &mut Vec<ImportIssue>,
+) -> ReadRelations {
+    let mut read = ReadRelations::default();
+    for line in text.lines() {
+        let Some(rest) = line.trim().strip_prefix(LOOSE_GEOMETRY_MARKER) else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let outcome = if let Some(rest) = rest.strip_prefix(RELATION_WORD) {
+            read_relation(rest, model, point, factor).map(|relation| {
+                read.relations.push(relation);
+            })
+        } else if let Some(rest) = rest.strip_prefix(LOCK_WORD) {
+            read_lock(rest, model, point).map(|(element, axes)| {
+                read.locks.insert(element, axes);
+            })
+        } else if let Some(rest) = rest.strip_prefix(ANCHOR_WORD) {
+            rest.split_whitespace()
+                .map(|label| point(label).ok_or("it names a point that does not exist"))
+                .collect::<Result<Vec<_>, _>>()
+                .map(|points| read.anchored.extend(points))
+                .map_err(str::to_string)
+        } else {
+            continue;
+        };
+        if let Err(reason) = outcome {
+            issues.push(ImportIssue {
+                severity: Severity::Warning,
+                message: format!("`{}` was skipped: {reason}.", line.trim()),
+            });
+        }
+    }
+    read
+}
+
+/// The edge between the two labels of `group`.
+fn edge_of(
+    group: &[&str],
+    model: &BlockMeshModel,
+    point: &dyn Fn(&str) -> Option<VertexId>,
+) -> Result<LineId, String> {
+    let [a, b] = group else {
+        return Err("an edge needs two points".to_string());
+    };
+    let (Some(a), Some(b)) = (point(a), point(b)) else {
+        return Err("it names a point that does not exist".to_string());
+    };
+    model
+        .find_line_between(a, b)
+        .ok_or_else(|| "it names an edge that does not exist".to_string())
+}
+
+/// One relation comment, after the `relation` word.
+fn read_relation(
+    rest: &str,
+    model: &BlockMeshModel,
+    point: &dyn Fn(&str) -> Option<VertexId>,
+    factor: f64,
+) -> Result<Relation, String> {
+    let tokens = tokens(rest).ok_or("it cannot be read")?;
+    let mut tokens = tokens.into_iter();
+    let Some(Token::Word(word)) = tokens.next() else {
+        return Err("it names no kind".to_string());
+    };
+    let kind = RelationKind::from_word(word).ok_or("its kind is unknown")?;
+    let mut relation = Relation::new(kind, Vec::new(), Vec::new());
+    if kind.has_value() {
+        let Some(Token::Word(value)) = tokens.next() else {
+            return Err("its value is missing".to_string());
+        };
+        let value: f64 = value.parse().map_err(|_| "its value is no number")?;
+        relation.value = value * factor;
+    }
+    let mut tokens = tokens.peekable();
+    if tokens.peek() == Some(&Token::Word(FLIPPED_WORD)) {
+        tokens.next();
+        relation.is_flipped = true;
+    }
+    let points_first = matches!(tokens.peek(), Some(Token::Word(_)));
+    for token in tokens {
+        match token {
+            Token::Group(group) => relation.edges.push(edge_of(&group, model, point)?),
+            Token::Word(label) => relation
+                .points
+                .push(point(label).ok_or("it names a point that does not exist")?),
+        }
+    }
+    let relation = relation.with_points_first(points_first);
+    match fit_problem(&relation, model) {
+        Some(problem) => Err(problem),
+        None => Ok(relation),
+    }
+}
+
+/// One lock comment, after the `lock` word.
+fn read_lock(
+    rest: &str,
+    model: &BlockMeshModel,
+    point: &dyn Fn(&str) -> Option<VertexId>,
+) -> Result<(LockedElement, LockAxes), String> {
+    let tokens = tokens(rest).ok_or("it cannot be read")?;
+    let mut tokens = tokens.into_iter();
+    let (Some(Token::Word(kind)), Some(reference)) = (tokens.next(), tokens.next()) else {
+        return Err("it names no element".to_string());
+    };
+    let points = |labels: &[&str]| -> Result<Vec<VertexId>, String> {
+        labels
+            .iter()
+            .map(|label| point(label).ok_or_else(|| "it names a point that does not exist".into()))
+            .collect()
+    };
+    let element = match (kind, reference) {
+        ("point", Token::Word(label)) => {
+            LockedElement::Point(point(label).ok_or("it names a point that does not exist")?)
+        }
+        ("edge", Token::Group(group)) => LockedElement::Edge(edge_of(&group, model, point)?),
+        ("face", Token::Group(group)) => {
+            let mut corners = points(&group)?;
+            corners.dedup();
+            if corners.len() > 1 && corners.first() == corners.last() {
+                corners.pop();
+            }
+            LockedElement::Face(
+                model
+                    .find_face_by_loop(&corners)
+                    .ok_or("it names a face that does not exist")?,
+            )
+        }
+        ("block", Token::Group(group)) => {
+            let corners = points(&group)?;
+            LockedElement::Block(
+                model
+                    .iter_blocks()
+                    .find(|(_, block)| block.vertices.as_slice() == corners.as_slice())
+                    .map(|(id, _)| id)
+                    .ok_or("it names a block that does not exist")?,
+            )
+        }
+        _ => return Err("its element cannot be read".to_string()),
+    };
+    let mut axes = LockAxes::default();
+    let mut is_turning = false;
+    for token in tokens {
+        let Token::Word(word) = token else {
+            return Err("its axes cannot be read".to_string());
+        };
+        if word == TURNS_WORD {
+            is_turning = true;
+            continue;
+        }
+        let axis = match word {
+            "x" => Axis::X,
+            "y" => Axis::Y,
+            "z" => Axis::Z,
+            _ => return Err(format!("`{word}` is no axis")),
+        };
+        if is_turning {
+            axes.rotation[axis.index()] = true;
+        } else {
+            axes.translation[axis.index()] = true;
+        }
+    }
+    let axes = axes.fitted_to(element);
+    if axes.is_free() {
+        return Err("it locks nothing".to_string());
+    }
+    Ok((element, axes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_comment_line_splits_into_words_and_groups() {
+        assert_eq!(
+            tokens("fixed-length 0.5 (0 1) 4").unwrap(),
+            vec![
+                Token::Word("fixed-length"),
+                Token::Word("0.5"),
+                Token::Group(vec!["0", "1"]),
+                Token::Word("4")
+            ]
+        );
+        assert_eq!(tokens("parallel (0 1"), None, "an open bracket");
+        assert_eq!(
+            axes_words(&LockAxes {
+                translation: [true, false, true],
+                rotation: [false, false, true]
+            }),
+            "x z turns z"
+        );
+    }
+}

@@ -1,0 +1,56 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     | Website:  https://openfoam.org
+    \\  /    A nd           | Version:  14
+     \\/     M anipulation  |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      blockMeshDict;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+// Variant: macro expansion. $var, ${var}, #include and #calc.
+// #calc needs a compiler at run time in OpenFOAM; gui4blockMesh evaluates it natively.
+n       10;
+L       2;
+h       #calc "0.5*$L";
+#include "macros_include.dict"
+
+posY
+(
+    (2 1 4)
+    (1 1 0.25)
+);
+
+vertices
+(
+    (0 0 0)
+    ($L 0 0)
+    ($L ${L} 0)
+    (0 ${L} 0)
+    (0 0 $h)
+    ($L 0 $h)
+    ($L ${L} $h)
+    (0 ${L} $h)
+);
+
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) ($n $n ${n} ) simpleGrading (1 $posY 1)
+);
+
+boundary
+(
+    all
+    {
+        type wall;
+        faces ((0 4 7 3) (1 2 6 5) (0 1 5 4) (3 7 6 2) (0 3 2 1) (4 5 6 7));
+    }
+);
+
+// ************************************************************************* //
