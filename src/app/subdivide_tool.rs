@@ -9,6 +9,7 @@
 //! `Esc` (or `Ctrl+R` again) leaves the tool. Each cut is one undo step and selects the new
 //! points, so a transform tool can move the ring at once.
 
+use crate::ui::help::HelpHover;
 use glam::DVec3;
 use mesh_model::VertexId;
 
@@ -22,7 +23,8 @@ use crate::viewport::camera::CameraState;
 use crate::viewport::panes::PaneId;
 use crate::viewport::scene::{Hovered, SELECTION_COLOUR};
 use crate::viewport::screen_position;
-use diagnostics::{Severity, count_text};
+use diagnostics::Severity;
+use text_src::{Message, help, labels, report, status};
 
 /// Most cuts at once.
 const MAX_CUTS: u32 = 50;
@@ -155,22 +157,32 @@ impl ViewportApp {
         let subdivision = match result {
             Ok(subdivision) => subdivision,
             Err(problem) => {
-                self.notices
-                    .post(Severity::Warning, format!("Not subdivided: {problem}."));
+                self.notices.post(
+                    Severity::Warning,
+                    Message::new(report::subdivide::NOT_SUBDIVIDED).with_text("problem", problem),
+                );
                 return;
             }
         };
         let mut selection = Selection::default();
         let points: Vec<Vec<VertexId>> = subdivision.new_points.iter().map(|p| vec![*p]).collect();
         selection.replace_all(ElementKind::Point, &points);
-        if self.apply_edit_selecting("Subdivide", subdivision.commands, selection) {
+        if self.apply_edit_selecting(
+            Message::new(status::step::SUBDIVIDE),
+            subdivision.commands,
+            selection,
+        ) {
             self.notices.post(
                 Severity::Note,
-                format!(
-                    "Subdivided: {} cut, {} new.",
-                    count_text(subdivision.n_blocks, "block", "blocks"),
-                    count_text(subdivision.new_points.len(), "point", "points")
-                ),
+                Message::new(report::subdivide::SUBDIVIDED)
+                    .with_text(
+                        "blocks",
+                        Message::new(report::count::BLOCKS).with("n", subdivision.n_blocks),
+                    )
+                    .with_text(
+                        "points",
+                        Message::new(report::count::POINTS).with("n", subdivision.new_points.len()),
+                    ),
             );
         }
     }
@@ -218,9 +230,9 @@ impl ViewportApp {
         }
         if let Some(pointer) = self.pointer_in_pane.map(|(_, p)| p) {
             let text = match problem {
-                Some(problem) => problem,
+                Some(problem) => problem.resolve(),
                 None if cuts == 1 => format!("{:.2}", fraction),
-                None => format!("{cuts} cuts"),
+                None => Message::new(report::count::CUTS).with("n", cuts).resolve(),
             };
             painter.text(
                 pointer + egui::vec2(14.0, -14.0),
@@ -251,31 +263,33 @@ impl ViewportApp {
         let mut is_open = true;
         let mut cut_picked = false;
         let tool = &mut self.subdivide;
-        egui::Window::new("Subdivide")
+        egui::Window::new(text_src::label(labels::subdivide::SUBDIVIDE))
             .id(egui::Id::new("subdivide_window"))
             .open(&mut is_open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
             .show(ctx, |ui| {
+                crate::ui::help::window_area(ui, text_src::help::subdivide::WINDOW);
                 ui.label(
-                    egui::RichText::new(
-                        "Point at an edge of a block: the ring shows where it cuts. Click to \
-                         cut, or press and drag along the edge (Ctrl: tenths) and let go.",
-                    )
-                    .small()
-                    .weak(),
+                    egui::RichText::new(text_src::label(labels::subdivide::POINT_AT_EDGE_OF_BLOCK))
+                        .small()
+                        .weak(),
                 );
                 ui.horizontal(|ui| {
-                    ui.label("Cuts");
+                    ui.label(text_src::label(labels::subdivide::CUTS));
                     ui.add(egui::DragValue::new(&mut tool.cuts).range(1..=MAX_CUTS));
                     if tool.cuts > 1 {
-                        ui.label(egui::RichText::new("evenly spread").small().weak());
+                        ui.label(
+                            egui::RichText::new(text_src::label(labels::subdivide::EVENLY_SPREAD))
+                                .small()
+                                .weak(),
+                        );
                     }
                 });
                 ui.separator();
                 ui.horizontal(|ui| {
-                    ui.label("Picked edge at");
+                    ui.label(text_src::label(labels::subdivide::PICKED_EDGE_AT));
                     ui.add_enabled(
                         tool.cuts == 1,
                         egui::DragValue::new(&mut tool.typed_fraction)
@@ -284,8 +298,11 @@ impl ViewportApp {
                             .max_decimals(3),
                     );
                     cut_picked = ui
-                        .add_enabled(picked_edge.is_some(), egui::Button::new("Cut"))
-                        .on_disabled_hover_text("Pick one edge (the line filter helps)")
+                        .add_enabled(
+                            picked_edge.is_some(),
+                            egui::Button::new(text_src::label(labels::subdivide::CUT)),
+                        )
+                        .disabled_help(help::subdivide::CUT_NEEDS_EDGE)
                         .clicked();
                 });
             });
@@ -308,9 +325,9 @@ impl ViewportApp {
         let [first, second] = ids.as_slice() else {
             self.notices.post(
                 Severity::Note,
-                format!(
-                    "Pick the two blocks to join (the block filter helps); {} picked.",
-                    count_text(ids.len(), "block is", "blocks are")
+                Message::new(report::subdivide::PICK_TWO_BLOCKS).with_text(
+                    "blocks",
+                    Message::new(report::count::BLOCKS_ARE).with("n", ids.len()),
                 ),
             );
             return;
@@ -319,8 +336,10 @@ impl ViewportApp {
         let joining = match commands_to_join_blocks(model, *first, *second) {
             Ok(joining) => joining,
             Err(problem) => {
-                self.notices
-                    .post(Severity::Warning, format!("Not joined: {problem}."));
+                self.notices.post(
+                    Severity::Warning,
+                    Message::new(report::subdivide::NOT_JOINED).with_text("problem", problem),
+                );
                 return;
             }
         };
@@ -328,17 +347,22 @@ impl ViewportApp {
         let mut selection = Selection::default();
         selection.replace_all(ElementKind::Block, &keys);
         let n_pairs = joining.blocks.len();
-        if self.apply_edit_selecting("Join blocks", joining.commands, selection) {
-            let text = if n_pairs == 1 {
-                "Two blocks joined into one.".to_string()
+        if self.apply_edit_selecting(
+            Message::new(status::step::JOIN_BLOCKS),
+            joining.commands,
+            selection,
+        ) {
+            let message = if n_pairs == 1 {
+                Message::new(report::subdivide::TWO_BLOCKS_JOINED)
             } else {
-                format!(
-                    "Joined across the whole cut: {} into {}.",
-                    count_text(2 * n_pairs, "block", "blocks"),
-                    n_pairs
-                )
+                Message::new(report::subdivide::JOINED_ACROSS_CUT)
+                    .with_text(
+                        "blocks",
+                        Message::new(report::count::BLOCKS).with("n", 2 * n_pairs),
+                    )
+                    .with("n_pairs", n_pairs)
             };
-            self.notices.post(Severity::Note, text);
+            self.notices.post(Severity::Note, message);
         }
     }
 }

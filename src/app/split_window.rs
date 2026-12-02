@@ -8,6 +8,7 @@
 //! is off while Merge coincident points is on (Preferences > Editing), since the next move
 //! would weld the interface shut again.
 
+use crate::ui::help::HelpHover;
 use glam::DVec3;
 
 use super::ViewportApp;
@@ -22,7 +23,8 @@ use crate::selection::{ElementKind, Selection};
 use crate::viewport::camera::CameraState;
 use crate::viewport::scene::SELECTION_COLOUR;
 use crate::viewport::screen_position;
-use diagnostics::{Severity, count_text};
+use diagnostics::Severity;
+use text_src::{Message, help, labels, report, status};
 
 /// The Split window's state.
 #[derive(Clone, Debug, PartialEq)]
@@ -49,9 +51,7 @@ impl ViewportApp {
         if self.merges_coincident_points() {
             self.notices.post(
                 Severity::Note,
-                "Split is off while points that meet are merged automatically: turn off \
-                 \"Merge coincident points\" in Edit > Preferences > Editing first."
-                    .to_string(),
+                Message::new(report::split::MERGING_BLOCKS_SPLIT),
             );
             return;
         }
@@ -91,30 +91,34 @@ impl ViewportApp {
         let name_problem = region_name_problem(&window.name);
         let is_merging = self.merges_coincident_points();
         let (mut is_open, mut is_applied, mut is_cancelled) = (true, false, false);
-        egui::Window::new("Split")
+        egui::Window::new(text_src::label(labels::split::SPLIT))
             .id(egui::Id::new("split_window"))
             .open(&mut is_open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
             .show(ctx, |ui| {
+                crate::ui::help::window_area(ui, text_src::help::split::WINDOW);
                 ui.label(
-                    egui::RichText::new(
-                        "Splits along the plane into two sides that touch without sharing \
-                         points: the faces between them become a patch pair for an interface.",
-                    )
+                    egui::RichText::new(text_src::label(
+                        labels::split::SPLITS_ALONG_PLANE_INTO_TWO,
+                    ))
                     .small()
                     .weak(),
                 );
-                direction_row(ui, "Plane normal", &mut window.direction);
+                direction_row(
+                    ui,
+                    text_src::label(labels::split::PLANE_NORMAL),
+                    &mut window.direction,
+                );
                 ui.horizontal(|ui| {
-                    ui.label("Plane through");
+                    ui.label(text_src::label(labels::split::PLANE_THROUGH));
                     if ui
-                        .add_enabled(pivot.is_some(), egui::Button::new("at the pivot"))
-                        .on_hover_text(
-                            "Or drag the round handle in the view; the square one turns the \
-                             plane",
+                        .add_enabled(
+                            pivot.is_some(),
+                            egui::Button::new(text_src::label(labels::common::AT_PIVOT)),
                         )
+                        .help(help::split::PLANE_HANDLE)
                         .clicked()
                         && let Some(pivot) = pivot
                     {
@@ -123,7 +127,7 @@ impl ViewportApp {
                 });
                 vector_fields(ui, &mut window.point, factor, &unit);
                 ui.horizontal(|ui| {
-                    ui.label("Patches");
+                    ui.label(text_src::label(labels::split::PATCHES));
                     ui.add(egui::TextEdit::singleline(&mut window.name).desired_width(120.0));
                     ui.label(
                         egui::RichText::new(format!("{0}_a, {0}_b", window.name))
@@ -132,41 +136,46 @@ impl ViewportApp {
                     );
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Interface");
+                    ui.label(text_src::label(labels::split::INTERFACE));
                     egui::ComboBox::from_id_salt("split_pair_kind")
                         .selected_text(window.pair.label())
                         .show_ui(ui, |ui| {
                             for kind in PairKind::ALL {
                                 ui.selectable_value(&mut window.pair, kind, kind.label())
-                                    .on_hover_text(kind.hint());
+                                    .help(kind.hint_id());
                             }
                         })
                         .response
-                        .on_hover_text(window.pair.hint());
+                        .help(window.pair.hint_id());
                 });
                 let warning = severity_colour(ui.visuals(), Severity::Warning);
                 let status = if is_merging {
-                    Some("Turn off \"Merge coincident points\" (Preferences) to split.".to_string())
+                    Some(Message::new(report::split::TURN_OFF_MERGING))
                 } else if let Some(problem) = &name_problem {
                     Some(problem.clone())
                 } else if !refused.is_empty() {
-                    Some(format!(
-                        "{} crossed so that the parts would not be hexes (shown in the view).",
-                        count_text(refused.len(), "block is", "blocks are")
+                    Some(Message::new(report::split::BLOCKS_CROSSED).with_text(
+                        "blocks",
+                        Message::new(report::count::BLOCKS_ARE).with("n", refused.len()),
                     ))
                 } else {
                     None
                 };
                 match &status {
                     Some(text) => {
-                        ui.label(egui::RichText::new(text).small().color(warning));
+                        ui.label(egui::RichText::new(text.resolve()).small().color(warning));
                     }
                     None => {
                         ui.label(
-                            egui::RichText::new(format!(
-                                "Cuts {}.",
-                                count_text(plan.blocks.len(), "block", "blocks")
-                            ))
+                            egui::RichText::new(
+                                Message::new(status::window::split::CUTS)
+                                    .with_text(
+                                        "blocks",
+                                        Message::new(report::count::BLOCKS)
+                                            .with("n", plan.blocks.len()),
+                                    )
+                                    .resolve(),
+                            )
                             .small()
                             .weak(),
                         );
@@ -174,9 +183,12 @@ impl ViewportApp {
                 }
                 ui.horizontal(|ui| {
                     is_applied = ui
-                        .add_enabled(status.is_none(), egui::Button::new("Apply"))
+                        .add_enabled(
+                            status.is_none(),
+                            egui::Button::new(text_src::label(labels::common::APPLY)),
+                        )
                         .clicked();
-                    is_cancelled = ui.button("Cancel").clicked();
+                    is_cancelled = ui.button(text_src::label(labels::common::CANCEL)).clicked();
                 });
             });
         if !is_open || is_cancelled {
@@ -212,7 +224,8 @@ impl ViewportApp {
                 let keys = block_keys(model, &problem.blocks);
                 self.notices.post(
                     Severity::Warning,
-                    format!("Not split: {}.", problem.message),
+                    Message::new(report::split::NOT_SPLIT)
+                        .with_text("problem", problem.message.clone()),
                 );
                 if !keys.is_empty() {
                     self.select_explicitly(ElementKind::Block, &keys);
@@ -222,16 +235,20 @@ impl ViewportApp {
         };
         self.split_window = None;
         let selection = Selection::default();
-        if self.apply_edit_selecting("Split", split.commands, selection) {
+        if self.apply_edit_selecting(Message::new(status::step::SPLIT), split.commands, selection) {
             self.notices.post(
                 Severity::Note,
-                format!(
-                    "Split: {} cut; {} and {} with {} each.",
-                    count_text(split.n_cut, "block", "blocks"),
-                    split.patches[0],
-                    split.patches[1],
-                    count_text(split.n_faces, "face", "faces")
-                ),
+                Message::new(report::split::SPLIT_DONE)
+                    .with_text(
+                        "blocks",
+                        Message::new(report::count::BLOCKS).with("n", split.n_cut),
+                    )
+                    .with("first_patch", &split.patches[0])
+                    .with("second_patch", &split.patches[1])
+                    .with_text(
+                        "faces",
+                        Message::new(report::count::FACES).with("n", split.n_faces),
+                    ),
             );
         }
     }

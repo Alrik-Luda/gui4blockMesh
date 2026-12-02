@@ -23,6 +23,7 @@ use crate::includes::{IncludeError, IncludeResolver};
 use crate::lexer::EVAL_DIRECTIVE;
 use crate::parser::parse;
 use crate::value::{Dict, Entry, Value};
+use text_src::{Message, ReportId, report};
 
 /// Maximum depth of nested `#include`s.
 const MAX_INCLUDE_DEPTH: usize = 32;
@@ -53,7 +54,7 @@ pub struct Diagnostic {
     /// Machine-readable kind.
     pub kind: DiagnosticKind,
     /// Message naming the offending variable, directive or file.
-    pub message: String,
+    pub message: Message<ReportId>,
 }
 
 /// The result of resolving a dictionary.
@@ -110,7 +111,7 @@ struct Context<'a> {
 }
 
 impl Context<'_> {
-    fn report(&mut self, kind: DiagnosticKind, message: String) {
+    fn report(&mut self, kind: DiagnosticKind, message: Message<ReportId>) {
         self.diagnostics.push(Diagnostic { kind, message });
     }
 
@@ -145,7 +146,8 @@ impl Context<'_> {
                         }
                         _ => self.report(
                             DiagnosticKind::UndefinedVariable,
-                            format!("`{keyword}` does not name a dictionary"),
+                            Message::new(report::import::macros::NOT_A_DICTIONARY)
+                                .with("keyword", keyword),
                         ),
                     }
                 }
@@ -169,7 +171,7 @@ impl Context<'_> {
                 let Some(path) = args.first().and_then(text_of) else {
                     self.report(
                         DiagnosticKind::IncludeFailed,
-                        format!("{name} needs a file name"),
+                        Message::new(report::import::macros::FILE_NAME_MISSING).with("name", name),
                     );
                     return;
                 };
@@ -179,7 +181,7 @@ impl Context<'_> {
             "#inputMode" => {}
             _ => self.report(
                 DiagnosticKind::UnsupportedDirective,
-                format!("directive `{name}` is not supported and was ignored"),
+                Message::new(report::import::macros::DIRECTIVE_IGNORED).with("name", name),
             ),
         }
     }
@@ -198,12 +200,17 @@ impl Context<'_> {
             Err(IncludeError::NotFound) => {
                 self.report(
                     DiagnosticKind::IncludeNotFound,
-                    format!("`{path}` was not found"),
+                    Message::new(report::import::macros::INCLUDE_NOT_FOUND).with("path", path),
                 );
                 return Vec::new();
             }
             Err(IncludeError::Other(reason)) => {
-                self.report(DiagnosticKind::IncludeFailed, format!("`{path}`: {reason}"));
+                self.report(
+                    DiagnosticKind::IncludeFailed,
+                    Message::new(report::import::macros::INCLUDE_FAILED)
+                        .with("path", path)
+                        .with("reason", reason),
+                );
                 return Vec::new();
             }
         };
@@ -215,7 +222,9 @@ impl Context<'_> {
             Err(error) => {
                 self.report(
                     DiagnosticKind::IncludeFailed,
-                    format!("`{path}` inside a value could not be parsed: {error}"),
+                    Message::new(report::import::macros::INCLUDE_UNPARSABLE)
+                        .with("path", path)
+                        .with_text("reason", error.message()),
                 );
                 Vec::new()
             }
@@ -226,14 +235,14 @@ impl Context<'_> {
         if self.include_stack.iter().any(|p| p == path) {
             self.report(
                 DiagnosticKind::IncludeCycle,
-                format!("`{path}` includes itself"),
+                Message::new(report::import::macros::INCLUDES_ITSELF).with("path", path),
             );
             return;
         }
         if self.include_stack.len() >= MAX_INCLUDE_DEPTH {
             self.report(
                 DiagnosticKind::IncludeTooDeep,
-                format!("`{path}` is nested too deeply"),
+                Message::new(report::import::macros::INCLUDE_TOO_DEEP).with("path", path),
             );
             return;
         }
@@ -243,12 +252,17 @@ impl Context<'_> {
             Err(IncludeError::NotFound) => {
                 self.report(
                     DiagnosticKind::IncludeNotFound,
-                    format!("`{path}` was not found"),
+                    Message::new(report::import::macros::INCLUDE_NOT_FOUND).with("path", path),
                 );
                 return;
             }
             Err(IncludeError::Other(reason)) => {
-                self.report(DiagnosticKind::IncludeFailed, format!("`{path}`: {reason}"));
+                self.report(
+                    DiagnosticKind::IncludeFailed,
+                    Message::new(report::import::macros::INCLUDE_FAILED)
+                        .with("path", path)
+                        .with("reason", reason),
+                );
                 return;
             }
         };
@@ -259,7 +273,12 @@ impl Context<'_> {
                 self.include_stack.pop();
             }
             Err(error) => {
-                self.report(DiagnosticKind::IncludeFailed, format!("`{path}`: {error}"));
+                self.report(
+                    DiagnosticKind::IncludeFailed,
+                    Message::new(report::import::macros::INCLUDE_FAILED)
+                        .with("path", path)
+                        .with_text("reason", error.message()),
+                );
             }
         }
     }
@@ -279,13 +298,12 @@ impl Context<'_> {
                         _ => None,
                     };
                     let Some(expression) = expression else {
-                        let message = if is_eval {
-                            "`#eval` needs its expression in quotes or braces; the form with a \
-                             field size is not supported"
+                        let message = Message::new(if is_eval {
+                            report::import::macros::EVAL_UNQUOTED
                         } else {
-                            "#calc without a quoted expression (code block form) is not supported"
-                        };
-                        self.report(DiagnosticKind::UnsupportedDirective, message.to_string());
+                            report::import::macros::CALC_UNQUOTED
+                        });
+                        self.report(DiagnosticKind::UnsupportedDirective, message);
                         out.push(Value::Word(word.clone()));
                         continue;
                     };
@@ -300,7 +318,10 @@ impl Context<'_> {
                         Err(reason) => {
                             self.report(
                                 DiagnosticKind::CalcFailed,
-                                format!("{word} \"{}\": {reason}", expression.trim()),
+                                Message::new(report::import::macros::CALC_FAILED)
+                                    .with("word", word)
+                                    .with("expression", expression.trim())
+                                    .with_text("reason", reason),
                             );
                             out.push(Value::Word(word.clone()));
                             out.push(values[index].clone());
@@ -319,7 +340,7 @@ impl Context<'_> {
                         _ => {
                             self.report(
                                 DiagnosticKind::UnsupportedDirective,
-                                "`#neg` needs one number after it".to_string(),
+                                Message::new(report::import::macros::NEG_NEEDS_NUMBER),
                             );
                             out.push(Value::Word(word.clone()));
                             out.extend(operand);
@@ -337,7 +358,8 @@ impl Context<'_> {
                         _ => {
                             self.report(
                                 DiagnosticKind::IncludeFailed,
-                                format!("`{word}` without a quoted file name"),
+                                Message::new(report::import::macros::QUOTED_FILE_MISSING)
+                                    .with("word", word),
                             );
                             continue;
                         }
@@ -346,7 +368,7 @@ impl Context<'_> {
                 Value::Word(word) if word.starts_with('#') => {
                     self.report(
                         DiagnosticKind::UnsupportedDirective,
-                        format!("`{word}` is not supported and was left unexpanded"),
+                        Message::new(report::import::macros::UNEXPANDED).with("word", word),
                     );
                     out.push(Value::Word(word.clone()));
                 }
@@ -357,7 +379,7 @@ impl Context<'_> {
                         None => {
                             self.report(
                                 DiagnosticKind::UndefinedVariable,
-                                format!("`{word}` is not defined"),
+                                Message::new(report::import::macros::UNDEFINED).with("word", word),
                             );
                             out.push(Value::Word(word.clone()));
                         }
@@ -471,9 +493,8 @@ impl Context<'_> {
                             if is_reporting {
                                 self.report(
                                     DiagnosticKind::UnsupportedDirective,
-                                    format!(
-                                        "`${name}` has a unit gui4blockMesh does not convert; only `[deg]`, `[rad]` and dimension sets are supported"
-                                    ),
+                                    Message::new(report::import::macros::UNIT_NOT_CONVERTED)
+                                        .with("name", name),
                                 );
                             }
                             out.extend(&chars[i..next]);
@@ -482,14 +503,14 @@ impl Context<'_> {
                 }
                 found => {
                     if is_reporting {
-                        let reason = if found.is_some() {
-                            "is not a single value"
+                        let message = Message::new(if found.is_some() {
+                            report::import::macros::VARIABLE_NOT_SINGLE
                         } else {
-                            "is not defined"
-                        };
+                            report::import::macros::VARIABLE_UNDEFINED
+                        });
                         self.report(
                             DiagnosticKind::UndefinedVariable,
-                            format!("`${name}` {reason}"),
+                            message.with("name", name),
                         );
                     }
                     out.extend(&chars[i..next]);

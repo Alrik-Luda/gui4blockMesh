@@ -7,6 +7,7 @@ use glam::DVec3;
 
 use crate::surface_file::{SurfaceFile, SurfaceFileError, SurfaceFormat, parse_coordinate};
 use crate::tri_surface::TriSurface;
+use text_src::{Message, ReportId, report};
 
 /// Reads the content of an OBJ file.
 ///
@@ -14,7 +15,7 @@ use crate::tri_surface::TriSurface;
 /// [`SurfaceFileError::Malformed`] for a point without three finite coordinates, a face
 /// corner that is not a point of the file, or a file without faces.
 pub fn read_obj(bytes: &[u8]) -> Result<SurfaceFile, SurfaceFileError> {
-    let malformed = |line: usize, message: String| SurfaceFileError::Malformed {
+    let malformed = |line: usize, message: Message<ReportId>| SurfaceFileError::Malformed {
         line: Some(line),
         message,
     };
@@ -37,7 +38,7 @@ pub fn read_obj(bytes: &[u8]) -> Result<SurfaceFile, SurfaceFileError> {
                     Some(token) => parse_coordinate(token, line_number),
                     None => Err(malformed(
                         line_number,
-                        "a point needs three coordinates".to_string(),
+                        Message::new(report::geometry::OBJ_POINT_COORDINATES),
                     )),
                 };
                 points.push(DVec3::new(coordinate()?, coordinate()?, coordinate()?));
@@ -53,7 +54,11 @@ pub fn read_obj(bytes: &[u8]) -> Result<SurfaceFile, SurfaceFileError> {
                 for token in tokens {
                     let label = token.split('/').next().unwrap_or_default();
                     let number: i64 = label.parse().map_err(|_| {
-                        malformed(line_number, format!("`{token}` is not a face corner"))
+                        malformed(
+                            line_number,
+                            Message::new(report::geometry::OBJ_NOT_FACE_CORNER)
+                                .with("token", token),
+                        )
                     })?;
                     let corner = if number < 0 {
                         has_relative_corners = true;
@@ -65,7 +70,10 @@ pub fn read_obj(bytes: &[u8]) -> Result<SurfaceFile, SurfaceFileError> {
                         .ok()
                         .filter(|c| *c <= u32::MAX as usize)
                         .ok_or_else(|| {
-                            malformed(line_number, format!("there is no point {number}"))
+                            malformed(
+                                line_number,
+                                Message::new(report::geometry::OBJ_NO_POINT).with("number", number),
+                            )
                         })?;
                     if farthest_corner.is_none_or(|(_, farthest)| corner > farthest) {
                         farthest_corner = Some((line_number, corner));
@@ -83,28 +91,22 @@ pub fn read_obj(bytes: &[u8]) -> Result<SurfaceFile, SurfaceFileError> {
     if let Some((line, corner)) = farthest_corner.filter(|(_, c)| *c >= points.len()) {
         return Err(malformed(
             line,
-            format!(
-                "there is no point {}: the file has {}",
-                corner + 1,
-                points.len()
-            ),
+            Message::new(report::geometry::OBJ_NO_POINT_OF)
+                .with("corner", corner + 1)
+                .with("n_points", points.len()),
         ));
     }
     if triangles.is_empty() {
-        let message = if has_lines {
-            "the file has lines but no faces: it describes a curve, not a surface"
+        let message = Message::new(if has_lines {
+            report::geometry::OBJ_ONLY_LINES
         } else {
-            "the file has no faces"
-        };
-        return Err(malformed(n_lines, message.to_string()));
+            report::geometry::OBJ_NO_FACES
+        });
+        return Err(malformed(n_lines, message));
     }
     let mut notes = Vec::new();
     if has_relative_corners {
-        notes.push(
-            "The file counts some face corners back from the last point (negative numbers), \
-             which OpenFOAM 14 does not read."
-                .to_string(),
-        );
+        notes.push(Message::new(report::geometry::OBJ_RELATIVE_CORNERS));
     }
     Ok(SurfaceFile {
         surface: TriSurface::new(points, triangles).unwrap_or_default(),
@@ -143,7 +145,11 @@ mod tests {
         let text = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf -3 -2 -1\n";
         let read = read_obj(text.as_bytes()).unwrap();
         assert_eq!(read.surface.triangles(), [[0, 1, 2]]);
-        assert!(read.notes[0].contains("OpenFOAM 14 does not read"));
+        assert!(
+            read.notes[0]
+                .to_string()
+                .contains("OpenFOAM 14 does not read")
+        );
     }
 
     #[test]

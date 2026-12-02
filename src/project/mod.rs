@@ -1,7 +1,7 @@
 //! The dictionary the user has open: reading it from its case, checking it and writing it
 //! back, (in [`geometry`]) the surfaces of its geometry entries, and (in [`session`]) what is
-//! remembered between runs. Saving a GUI project and a recovery prompt are planned; their
-//! storage lives in the `project_storage` crate.
+//! remembered between runs, with the autosave of unexported work and its recovery. Saving a
+//! GUI project is planned; its storage lives in the `project_storage` crate.
 
 pub mod geometry;
 pub mod session;
@@ -17,6 +17,7 @@ use mesh_model::relations::measure::{is_met, model_scale};
 
 use crate::compatibility::translation::plain_path;
 use crate::editing::relations::describe;
+use text_src::{Message, ReportId, report};
 
 /// The last three parts of a path, enough to tell dictionaries apart:
 /// `pitzDaily/system/blockMeshDict`.
@@ -88,16 +89,23 @@ pub enum OpenError {
     },
 }
 
+impl OpenError {
+    /// What went wrong, as a message.
+    pub fn message(&self) -> Message<ReportId> {
+        match self {
+            Self::Read { path, message } => Message::new(report::program::FILE_UNREADABLE)
+                .with("path", path.display())
+                .with("reason", message),
+            Self::Import { path, error } => Message::new(report::program::FILE_NOT_OPENED)
+                .with("path", path.display())
+                .with_text("error", error.message()),
+        }
+    }
+}
+
 impl std::fmt::Display for OpenError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Read { path, message } => {
-                write!(f, "{} could not be read: {message}", path.display())
-            }
-            Self::Import { path, error } => {
-                write!(f, "{} could not be opened: {error}", path.display())
-            }
-        }
+        f.write_str(&self.message().resolve())
     }
 }
 
@@ -108,7 +116,7 @@ impl OpenError {
             Self::Read { .. } => ReportSource::Program,
             Self::Import { .. } => ReportSource::Import,
         };
-        Report::new(Severity::Error, source, self.to_string())
+        Report::new(Severity::Error, source, self.message())
     }
 }
 
@@ -158,7 +166,7 @@ pub fn check_reports(model: &BlockMeshModel) -> Vec<Report> {
         Err(error) => vec![Report::new(
             Severity::Error,
             ReportSource::Check,
-            format!("The model cannot be checked: {error}."),
+            Message::new(report::program::MODEL_UNCHECKED).with("error", error),
         )],
     };
     reports.extend(relation_reports(model));
@@ -181,11 +189,8 @@ fn relation_reports(model: &BlockMeshModel) -> Vec<Report> {
             let report = Report::new(
                 Severity::Warning,
                 ReportSource::Check,
-                format!(
-                    "The relation {} does not hold; the next edit near it solves it, or Solve \
-                     in the Relations window.",
-                    describe(relation, model)
-                ),
+                Message::new(report::program::RELATION_NOT_HELD)
+                    .with("relation", describe(relation, model)),
             );
             match relation.edges.first() {
                 Some(id) => report.about(mesh_model::ElementKey::Line(*id)),
@@ -425,7 +430,8 @@ mod tests {
             opened
                 .reports
                 .iter()
-                .any(|r| r.severity == Severity::Warning && r.message.contains("plain numbers")),
+                .any(|r| r.severity == Severity::Warning
+                    && r.message.to_string().contains("plain numbers")),
             "{:?}",
             opened.reports
         );
@@ -447,7 +453,13 @@ mod tests {
         std::fs::write(&broken, "vertices ((0 0 0)").unwrap();
         let error = open_dictionary(&broken).unwrap_err();
         assert!(matches!(error, OpenError::Import { .. }));
-        assert!(error.to_report().message.contains("could not be opened"));
+        assert!(
+            error
+                .to_report()
+                .message
+                .to_string()
+                .contains("could not be opened")
+        );
     }
 
     #[test]

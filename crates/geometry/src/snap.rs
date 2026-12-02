@@ -15,6 +15,7 @@ use glam::DVec3;
 
 use crate::index::SurfaceIndex;
 use crate::surface::Surface;
+use text_src::labels;
 
 /// What part of a surface a snap landed on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -31,9 +32,9 @@ impl SnapKind {
     /// Words for the user interface.
     pub fn label(self) -> &'static str {
         match self {
-            SnapKind::Vertex => "surface vertex",
-            SnapKind::Edge => "surface edge",
-            SnapKind::Face => "surface",
+            SnapKind::Vertex => text_src::label(labels::geometry::SURFACE_VERTEX),
+            SnapKind::Edge => text_src::label(labels::geometry::SURFACE_EDGE),
+            SnapKind::Face => text_src::label(labels::geometry::SURFACE),
         }
     }
 }

@@ -1,6 +1,6 @@
 # Capabilities
 
-_Last changed: 2026-11-30_
+_Last changed: 2026-12-02_
 
 What gui4blockMesh does today, what is coming and what is not planned. Dictionaries follow
 OpenFOAM 14 (Foundation).
@@ -28,7 +28,8 @@ OpenFOAM 14 (Foundation).
 | Units and significant digits on export | ✅ | |
 | Write macros and variables back (with a variable library) | 🔜 | Exported as plain numbers today |
 | Keep comments of the original file | 🔜 | Dropped on export today, with a warning |
-| Save and reopen unexported work as a project, recovery after a crash | 🔜 | Autosave groundwork exists |
+| Autosave of unexported work, restored on the next opening after a crash | ✅ | |
+| Save and reopen work as a project | 🔜 | |
 | New empty dictionary (File > New, welcome screen) | ✅ | |
 | Read a mesh from `constant/polyMesh` | 🔜 | View only, no editing |
 | ESI OpenFOAM (openfoam.com) dialect | 🔜 | |
@@ -87,7 +88,8 @@ OpenFOAM 14 (Foundation).
 | Preferences, themes with high contrast, units | ✅ |
 | Keymaps: gui4blockMesh, Blender, ParaView, own keys | ✅ |
 | Languages other than English | 🔜 |
-| Toolbar, outliner, built-in help | 🔜 |
+| Built-in help: a tip on every control, a longer hint, the Help window (`F1`), a glossary and an explanation of every report | ✅ |
+| Toolbar, outliner | 🔜 |
 
 ## Not planned
 

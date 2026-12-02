@@ -14,6 +14,7 @@ use glam::{DVec2, DVec3};
 use super::{GizmoEvent, show_turn_arrows};
 use crate::ui::overlay::{OverlayEdge, OverlayLayout, OverlaySide};
 use crate::viewport::camera::{CameraState, StandardView, UpAxis};
+use text_src::labels;
 
 /// Width and height of the cube's square, in points.
 pub const VIEW_CUBE_SIZE_PX: f32 = 84.0;
@@ -186,7 +187,7 @@ fn face_text_mesh(
     // Every name gets the same scale, set by the widest one, so the faces match.
     let widest = painter
         .layout_no_wrap(
-            "Bottom".to_string(),
+            text_src::label(labels::view::BOTTOM).to_string(),
             egui::FontId::proportional(LABEL_FONT_SIZE),
             colour,
         )

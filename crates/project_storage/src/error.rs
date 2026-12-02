@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::path::PathBuf;
+use text_src::{Message, ReportId, report};
 
 /// What can go wrong when reading or writing the store.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,7 +19,7 @@ pub enum StoreError {
         /// The damaged file's original location.
         path: PathBuf,
         /// What is wrong with it.
-        message: String,
+        message: Message<ReportId>,
         /// Where it was moved to, if that worked.
         moved_to: Option<PathBuf>,
     },
@@ -33,31 +34,43 @@ pub enum StoreError {
     },
 }
 
-impl fmt::Display for StoreError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl StoreError {
+    /// What went wrong, as a message.
+    pub fn message(&self) -> Message<ReportId> {
         match self {
-            Self::Io { path, message } => write!(f, "{}: {message}", path.display()),
+            Self::Io { path, message } => Message::new(report::program::STORE_IO)
+                .with("path", path.display())
+                .with("reason", message),
             Self::Corrupt {
                 path,
                 message,
-                moved_to,
-            } => {
-                write!(f, "{} is damaged ({message})", path.display())?;
-                if let Some(to) = moved_to {
-                    write!(f, " and was moved to {}", to.display())?;
-                }
-                Ok(())
-            }
+                moved_to: None,
+            } => Message::new(report::program::STORE_DAMAGED)
+                .with("path", path.display())
+                .with_text("reason", message.clone()),
+            Self::Corrupt {
+                path,
+                message,
+                moved_to: Some(to),
+            } => Message::new(report::program::STORE_DAMAGED_MOVED)
+                .with("path", path.display())
+                .with_text("reason", message.clone())
+                .with("moved_to", to.display()),
             Self::UnsupportedVersion {
                 path,
                 found,
                 supported,
-            } => write!(
-                f,
-                "{} was written by a newer version (format {found}, this build reads up to {supported})",
-                path.display()
-            ),
+            } => Message::new(report::program::STORE_NEWER_VERSION)
+                .with("path", path.display())
+                .with("found", found)
+                .with("supported", supported),
         }
+    }
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message().resolve())
     }
 }
 

@@ -17,6 +17,7 @@ use glam::DVec3;
 use geometry::{Surface, project_edge, project_face, project_point};
 
 use crate::project::geometry::CaseGeometry;
+use text_src::{Message, StatusId, status};
 
 /// Above this many remembered projections the memory starts afresh.
 const MAX_REMEMBERED: usize = 4096;
@@ -103,18 +104,25 @@ impl<'a> ProjectionPreview<'a> {
 
     /// Why there is no preview for a projection onto `names`: the first of them without a
     /// surface, with the reason. `None` if all have one.
-    pub fn missing(&self, names: &[String]) -> Option<String> {
+    pub fn missing(&self, names: &[String]) -> Option<Message<StatusId>> {
         use crate::project::geometry::GeometryState;
         names.iter().find_map(|name| {
             let item = self.geometry.items().iter().find(|item| item.name == *name);
             match item.map(|item| &item.state) {
                 Some(GeometryState::Ready { .. }) => None,
-                Some(GeometryState::NotShown) => Some(format!(
-                    "`{name}` is of type {}, which is not shown",
-                    item.map_or("", |i| i.type_word.as_str())
-                )),
-                Some(GeometryState::Failed(problem)) => Some(format!("`{name}`: {problem}")),
-                None => Some(format!("`{name}` is not read (yet)")),
+                Some(GeometryState::NotShown) => Some(
+                    Message::new(status::window::project_edges::TYPE_NOT_SHOWN)
+                        .with("name", name)
+                        .with("geometry_type", item.map_or("", |i| i.type_word.as_str())),
+                ),
+                Some(GeometryState::Failed(problem)) => Some(
+                    Message::new(status::window::project_edges::GEOMETRY_PROBLEM)
+                        .with("name", name)
+                        .with_text("problem", problem.clone()),
+                ),
+                None => {
+                    Some(Message::new(status::window::project_edges::NOT_READ).with("name", name))
+                }
             }
         })
     }
@@ -240,11 +248,14 @@ mod tests {
         assert!(preview.has_surfaces(&names(&["ball"])));
         assert_eq!(preview.missing(&names(&["ball"])), None);
         assert_eq!(
-            preview.missing(&names(&["ball", "plate"])).unwrap(),
+            preview
+                .missing(&names(&["ball", "plate"]))
+                .unwrap()
+                .to_string(),
             "`plate` is of type plate, which is not shown"
         );
         assert_eq!(
-            preview.missing(&names(&["nothing"])).unwrap(),
+            preview.missing(&names(&["nothing"])).unwrap().to_string(),
             "`nothing` is not read (yet)"
         );
     }

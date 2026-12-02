@@ -9,6 +9,7 @@
 use project_storage::NavigationPresetSetting;
 
 use crate::input::keymap::KeymapPreset;
+use text_src::labels;
 
 /// A mouse navigation preset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -73,9 +74,9 @@ impl NavigationPreset {
     /// The name shown to the user.
     pub fn label(self) -> &'static str {
         match self {
-            NavigationPreset::Gui4BlockMesh => "gui4blockMesh",
-            NavigationPreset::Blender => "Blender-like",
-            NavigationPreset::ParaView => "ParaView-like",
+            NavigationPreset::Gui4BlockMesh => text_src::label(labels::navigation::GUI4BLOCKMESH),
+            NavigationPreset::Blender => text_src::label(labels::navigation::BLENDER_LIKE),
+            NavigationPreset::ParaView => text_src::label(labels::navigation::PARAVIEW_LIKE),
         }
     }
 
@@ -83,14 +84,13 @@ impl NavigationPreset {
     pub fn summary(self) -> &'static str {
         match self {
             NavigationPreset::Gui4BlockMesh => {
-                "right drag orbits, middle drag pans, wheel zooms; Shift: fine, Shift + wheel flies"
+                text_src::label(labels::navigation::RIGHT_DRAG_ORBITS_MIDDLE_DRAG)
             }
             NavigationPreset::Blender => {
-                "middle drag orbits, Shift + middle pans, Ctrl + middle zooms, wheel zooms"
+                text_src::label(labels::navigation::MIDDLE_DRAG_ORBITS_SHIFT_MIDDLE)
             }
             NavigationPreset::ParaView => {
-                "left drag orbits (select tool), Shift + left rolls, Ctrl + left zooms, middle \
-                 drag pans, right drag zooms, wheel zooms"
+                text_src::label(labels::navigation::LEFT_DRAG_ORBITS_SELECT_TOOL)
             }
         }
     }

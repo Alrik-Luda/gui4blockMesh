@@ -98,7 +98,7 @@ fn unassigned_outer_faces_are_reported_as_a_warning_without_a_default_patch() {
         .find(|i| i.kind == IssueKind::UnassignedFaces)
         .unwrap();
     assert_eq!(issue.severity, Severity::Warning);
-    assert!(issue.message.starts_with("6 outer face"));
+    assert!(issue.message.to_string().starts_with("6 outer face"));
 }
 
 #[test]
@@ -306,7 +306,7 @@ fn patches_are_written_with_types_neighbours_and_vertex_labels() {
         .iter()
         .find(|i| i.kind == IssueKind::UnassignedFaces)
         .unwrap();
-    assert!(unassigned.message.starts_with("4 outer face"));
+    assert!(unassigned.message.to_string().starts_with("4 outer face"));
     assert!(!kinds(&output).contains(&IssueKind::CyclicNeighbourMissing));
 }
 
@@ -554,7 +554,7 @@ fn shared_edge_issues(blocks: &str) -> Vec<String> {
         .unwrap()
         .into_iter()
         .filter(|i| i.kind == IssueKind::SharedEdgeMismatch)
-        .map(|i| i.message)
+        .map(|i| i.message.to_string())
         .collect()
 }
 
@@ -629,7 +629,7 @@ fn the_master_fixture_has_consistent_shared_edges_and_the_old_bug_is_caught() {
         .collect();
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(
-        found[0].message.contains("points 12 and 13"),
+        found[0].message.to_string().contains("points 12 and 13"),
         "{}",
         found[0].message
     );
@@ -684,10 +684,15 @@ fn duplicate_and_unused_points_are_reported() {
     let text = "vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1) (2 0 0) (2 1 0) (2 0 1) (2 1 1) (1 0 0) (9 9 9)); blocks (hex (0 1 2 3 4 5 6 7) (2 2 2) simpleGrading (1 1 1) hex (12 8 9 2 5 10 11 6) (2 2 2) simpleGrading (1 1 1));";
     let duplicates = issues_of(text, IssueKind::DuplicatePoint);
     assert_eq!(duplicates.len(), 1, "{duplicates:?}");
-    assert!(duplicates[0].message.contains("Points 1 and 12"));
+    assert!(
+        duplicates[0]
+            .message
+            .to_string()
+            .contains("Points 1 and 12")
+    );
     let unused = issues_of(text, IssueKind::UnusedPoint);
     assert_eq!(unused.len(), 1);
-    assert!(unused[0].message.contains("Point 13"));
+    assert!(unused[0].message.to_string().contains("Point 13"));
 }
 
 #[test]
@@ -715,7 +720,7 @@ fn sweep_fractions_outside_zero_to_one_are_errors() {
     );
     let found = issues_of(&text, IssueKind::SweepFraction);
     assert_eq!(found.len(), 1);
-    assert!(found[0].message.contains("1.5"));
+    assert!(found[0].message.to_string().contains("1.5"));
 }
 
 #[test]
@@ -726,7 +731,7 @@ fn a_block_between_empty_faces_needs_one_cell_across_them() {
     );
     let found = issues_of(&three, IssueKind::TwoDimensionalCells);
     assert_eq!(found.len(), 1);
-    assert!(found[0].message.contains("3 cells"));
+    assert!(found[0].message.to_string().contains("3 cells"));
     let one = format!(
         "{CUBE_POINTS} blocks (hex (0 1 2 3 4 5 6 7) (2 2 1) simpleGrading (1 1 1)); {boundary}"
     );
@@ -807,11 +812,11 @@ fn loose_edges_and_faces_are_kept_as_marked_comments_and_read_back() {
             .find_face_by_loop(&[id(8), id(9), id(10), id(11)])
             .is_some()
     );
-    assert!(
-        read.issues
-            .iter()
-            .any(|i| i.message.starts_with("1 loose edge and 1 loose face"))
-    );
+    assert!(read.issues.iter().any(|i| {
+        i.message
+            .to_string()
+            .starts_with("1 loose edge and 1 loose face")
+    }));
     let again = OpenFoam14
         .write(
             model_back,
@@ -831,7 +836,7 @@ fn a_ratio_that_is_not_positive_is_an_error() {
     let found = issues_of(&text, IssueKind::InvalidGrading);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].severity, Severity::Error);
-    assert!(found[0].message.contains("-2"));
+    assert!(found[0].message.to_string().contains("-2"));
     let fine =
         format!("{CUBE_POINTS} blocks (hex (0 1 2 3 4 5 6 7) (2 2 2) simpleGrading (1 0.5 1));");
     assert!(issues_of(&fine, IssueKind::InvalidGrading).is_empty());
@@ -845,7 +850,10 @@ fn cells_growing_by_more_than_one_and_a_half_from_one_to_the_next_get_a_note() {
     let found = issues_of(&steep, IssueKind::SteepGrading);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].severity, Severity::Note);
-    assert!(found[0].message.contains("x1") && found[0].message.contains("2.00"));
+    assert!(
+        found[0].message.to_string().contains("x1")
+            && found[0].message.to_string().contains("2.00")
+    );
     let gentle =
         format!("{CUBE_POINTS} blocks (hex (0 1 2 3 4 5 6 7) (9 2 2) simpleGrading (16 1 1));");
     assert!(issues_of(&gentle, IssueKind::SteepGrading).is_empty());
@@ -862,8 +870,12 @@ fn cells_jumping_in_size_across_a_shared_face_get_a_warning() {
     );
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].severity, Severity::Warning);
-    assert!(found[0].message.contains("4.00"), "{}", found[0].message);
-    assert!(found[0].message.contains("from block"));
+    assert!(
+        found[0].message.to_string().contains("4.00"),
+        "{}",
+        found[0].message
+    );
+    assert!(found[0].message.to_string().contains("from block"));
     // Graded toward the shared face, the second block starts with cells of the first's size.
     let graded = jump_of(
         "hex (0 1 2 3 4 5 6 7) (8 2 2) simpleGrading (1 1 1) hex (1 8 9 2 5 10 11 6) (4 2 2) simpleGrading (4 1 1)",
@@ -889,7 +901,11 @@ fn a_grading_segment_left_without_cells_is_an_error() {
     );
     let found = issues_of(&two, IssueKind::InvalidGrading);
     assert_eq!(found.len(), 1, "{found:?}");
-    assert!(found[0].message.contains("x1"), "{}", found[0].message);
+    assert!(
+        found[0].message.to_string().contains("x1"),
+        "{}",
+        found[0].message
+    );
     let three = format!(
         "{CUBE_POINTS} blocks (hex (0 1 2 3 4 5 6 7) (3 2 2) simpleGrading ({thirds} 1 1));"
     );

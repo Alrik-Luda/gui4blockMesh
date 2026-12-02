@@ -3,6 +3,7 @@
 
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
+use text_src::labels;
 
 /// A coordinate axis of the world.
 ///
@@ -43,9 +44,9 @@ impl Axis {
     /// The plane perpendicular to the axis, named by the two axes in it.
     pub fn plane_label(self) -> &'static str {
         match self {
-            Axis::X => "YZ plane",
-            Axis::Y => "XZ plane",
-            Axis::Z => "XY plane",
+            Axis::X => text_src::label(labels::axes::YZ_PLANE),
+            Axis::Y => text_src::label(labels::axes::XZ_PLANE),
+            Axis::Z => text_src::label(labels::axes::XY_PLANE),
         }
     }
 

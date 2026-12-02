@@ -93,7 +93,7 @@ fn reorder_vertices_puts_a_turned_block_back_in_one_click() {
     };
     let turned = crate::editing::replicate::reordered_block(&block, [1, 2, 3, 0, 5, 6, 7, 4]);
     assert!(app.apply_edit(
-        "Turn",
+        crate::editing::test_step("Turn"),
         vec![mesh_model::ModelCommand::set_block(id, turned)]
     ));
     let points = app.scene.elements_of(ElementKind::Point);

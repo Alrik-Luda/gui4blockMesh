@@ -1,9 +1,9 @@
 # Coupled and mapped patches: OpenFOAM 14 (Foundation) reference, with ESI notes
 
-_Last changed: 2026-11-30_
+_Last changed: 2026-12-02_
 
-> Developer note to self. Written 2026-10-28 from the OpenFOAM 14 sources and tutorials of
-> that day; the "What gui4blockMesh does" section follows the program.
+> Notes for developers, from the OpenFOAM 14 sources and tutorials; the "What gui4blockMesh
+> does" section follows the program.
 
 gui4blockMesh reads, writes and checks the
 **OpenFOAM 14 (Foundation)** syntax only. The ESI OpenFOAM (openfoam.com) syntax is recorded

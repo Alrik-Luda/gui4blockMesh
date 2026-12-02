@@ -16,6 +16,7 @@
 //! Edit element (`F2`) opens the editor of what is selected: Edit block for a block, else
 //! Edit face for a face, else Edit edge for an edge.
 
+use crate::ui::help::HelpHover;
 use glam::DVec3;
 use mesh_model::{LineShape, ModelCommand, VertexId};
 
@@ -30,7 +31,8 @@ use crate::editing::edges::{blocks_on_edge, edge_changes, edge_grading};
 use crate::selection::ElementKind;
 use crate::viewport::camera::CameraState;
 use crate::viewport::screen_position;
-use diagnostics::{Severity, count_text};
+use diagnostics::Severity;
+use text_src::{Message, help, labels, report, status};
 
 /// Width of the edge arrow, in pixels (its dark halo is wider).
 const EDGE_ARROW_WIDTH_PX: f32 = 2.5;
@@ -78,10 +80,8 @@ impl ViewportApp {
         } else if has(ElementKind::Line) {
             self.open_edge_window();
         } else {
-            self.notices.post(
-                Severity::Note,
-                "Select a block, a face or an edge to edit (F2).".to_string(),
-            );
+            self.notices
+                .post(Severity::Note, Message::new(report::edges::SELECT_TO_EDIT));
         }
     }
 
@@ -105,9 +105,9 @@ impl ViewportApp {
         let [(a, b)] = edges.as_slice() else {
             self.notices.post(
                 Severity::Note,
-                format!(
-                    "Select one edge to edit (the line filter helps); {} selected.",
-                    count_text(edges.len(), "edge is", "edges are")
+                Message::new(report::edges::SELECT_ONE_EDGE).with_text(
+                    "edges",
+                    Message::new(report::count::EDGES_ARE).with("n", edges.len()),
                 ),
             );
             return;
@@ -126,10 +126,8 @@ impl ViewportApp {
         let (Some(place), Some((_, _, shape))) =
             (self.edge_place(start, end), edge_shape(model, start, end))
         else {
-            self.notices.post(
-                Severity::Note,
-                "This pair of points has no edge between them.".to_string(),
-            );
+            self.notices
+                .post(Severity::Note, Message::new(report::edges::NO_EDGE_BETWEEN));
             return;
         };
         let fields = ShapeFields::of(&place, &shape, self.metres_per_unit());
@@ -184,11 +182,16 @@ impl ViewportApp {
             .iter()
             .map(|g| g.name.clone())
             .collect();
-        let ends_text = format!(
-            "from {} to {}",
-            crate::viewport::scene::point_label(start, p.name.as_deref()),
-            crate::viewport::scene::point_label(end, q.name.as_deref())
-        );
+        let ends_text = Message::new(labels::edit_edge::FROM_TO)
+            .with(
+                "start",
+                crate::viewport::scene::point_label(start, p.name.as_deref()),
+            )
+            .with(
+                "end",
+                crate::viewport::scene::point_label(end, q.name.as_deref()),
+            )
+            .resolve();
         let Some(window) = &mut self.edge_window else {
             return;
         };
@@ -203,22 +206,23 @@ impl ViewportApp {
         let mut problems = Vec::new();
         let (mut is_open, mut is_applied, mut is_cancelled, mut is_block_asked) =
             (true, false, false, false);
-        egui::Window::new("Edit edge")
+        egui::Window::new(text_src::label(labels::edit_edge::EDIT_EDGE))
             .id(egui::Id::new("edit_edge_window"))
             .open(&mut is_open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
             .show(ctx, |ui| {
+                crate::ui::help::window_area(ui, text_src::help::edit_edge::WINDOW);
                 ui.label(egui::RichText::new(&ends_text).small().weak())
-                    .on_hover_text("The arrow on the edge shows which way the grading runs");
+                    .help(help::edit_edge::ARROW);
                 problems.extend(window.shape.show(ui, &place, &geometry, &unit));
                 if n_matching > 0 {
                     ui.checkbox(
                         &mut window.copies_to_matching,
-                        format!(
-                            "Also the matching edges ({n_matching}: the others of its direction)"
-                        ),
+                        Message::new(status::window::edit_edge::ALSO_MATCHING)
+                            .with("n_matching", n_matching)
+                            .resolve(),
                     );
                 }
                 ui.separator();
@@ -236,40 +240,43 @@ impl ViewportApp {
                         ));
                         ui.horizontal(|ui| {
                             if ui
-                                .small_button("Flip")
-                                .on_hover_text("Turn the grading round: it runs from the other end")
+                                .small_button(text_src::label(labels::common::FLIP))
+                                .help(help::edit_edge::FLIP)
                                 .clicked()
                             {
                                 *grading = grading.reversed();
                             }
                             is_block_asked = ui
-                                .small_button("Edit block…")
-                                .on_hover_text("The cell count belongs to the block's direction")
+                                .small_button(text_src::label(labels::edit_edge::EDIT_BLOCK))
+                                .help(help::edit_edge::EDIT_BLOCK)
                                 .clicked();
                         });
                         ui.label(
-                            egui::RichText::new(format!(
-                                "Used by {}; each takes this grading.",
-                                count_text(uses.len(), "block", "blocks")
-                            ))
+                            egui::RichText::new(
+                                Message::new(status::window::edit_edge::USED_BY)
+                                    .with_text(
+                                        "blocks",
+                                        Message::new(report::count::BLOCKS).with("n", uses.len()),
+                                    )
+                                    .resolve(),
+                            )
                             .small()
                             .weak(),
                         );
                     }
                     _ => {
                         ui.label(
-                            egui::RichText::new(
-                                "This edge belongs to no block: grading comes with the blocks it \
-                                 bounds.",
-                            )
+                            egui::RichText::new(text_src::label(
+                                labels::edit_edge::THIS_EDGE_BELONGS_TO_NO,
+                            ))
                             .small()
                             .weak(),
                         );
                     }
                 }
                 ui.horizontal(|ui| {
-                    is_applied = ui.button("Apply").clicked();
-                    is_cancelled = ui.button("Cancel").clicked();
+                    is_applied = ui.button(text_src::label(labels::common::APPLY)).clicked();
+                    is_cancelled = ui.button(text_src::label(labels::common::CANCEL)).clicked();
                 });
             });
         for problem in problems {
@@ -340,7 +347,7 @@ impl ViewportApp {
         if commands.is_empty() {
             return;
         }
-        if self.apply_edit("Edit edge", commands) {
+        if self.apply_edit(Message::new(status::step::EDIT_EDGE), commands) {
             let mut parts = Vec::new();
             if n_graded > 0 {
                 let summary = window
@@ -348,24 +355,23 @@ impl ViewportApp {
                     .as_ref()
                     .map(|g| g.summary())
                     .unwrap_or_default();
-                let summary = if summary.is_empty() {
-                    "uniform".to_string()
+                let blocks = Message::new(report::count::BLOCKS).with("n", n_graded);
+                parts.push(if summary.is_empty() {
+                    Message::new(report::edges::GRADED_UNIFORM).with_text("blocks", blocks)
                 } else {
-                    summary
-                };
-                parts.push(format!(
-                    "Edge graded {summary} in {}.",
-                    count_text(n_graded, "block", "blocks")
-                ));
+                    Message::new(report::edges::GRADED)
+                        .with("grading", summary)
+                        .with_text("blocks", blocks)
+                });
             }
             if n_copied > 0 {
-                parts.push(format!(
-                    "Its shape went to {}.",
-                    count_text(n_copied, "matching edge", "matching edges")
+                parts.push(Message::new(report::edges::SHAPE_WENT_TO).with_text(
+                    "edges",
+                    Message::new(report::count::MATCHING_EDGES).with("n", n_copied),
                 ));
             }
-            if !parts.is_empty() {
-                self.notices.post(Severity::Note, parts.join(" "));
+            if let Some(message) = diagnostics::joined_sentences(parts) {
+                self.notices.post(Severity::Note, message);
             }
         }
     }

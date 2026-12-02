@@ -10,8 +10,7 @@ mod check;
 pub mod coupled_checks;
 mod format;
 pub use format::{
-    KNOWN_UNITS, SIGNIFICANT_DIGITS_RANGE, WORD_RULES, is_valid_word, metres_per_unit,
-    unit_display_name,
+    KNOWN_UNITS, SIGNIFICANT_DIGITS_RANGE, is_valid_word, metres_per_unit, unit_display_name,
 };
 mod geometry_specs;
 pub use geometry_specs::{SHOWN_GEOMETRY_TYPES, surface_spec};

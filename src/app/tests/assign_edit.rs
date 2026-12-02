@@ -5,6 +5,7 @@ use super::*;
 use crate::app::block_window::DirectionGrading;
 use crate::app::regions::RegionChoice;
 use crate::viewport::panes::PaneId;
+use text_src::Message;
 
 /// The fixture's one block: its id and corners.
 fn the_block(app: &ViewportApp) -> (mesh_model::BlockId, [mesh_model::VertexId; 8]) {
@@ -59,7 +60,7 @@ fn shift_p_assigns_the_picked_blocks_to_a_new_region_and_u_takes_them_out() {
         "the window goes on with the new region"
     );
     assert_eq!(
-        app.history.labels().last().map(String::as_str),
+        app.history.labels().last().map(Message::resolve).as_deref(),
         Some("Assign blocks to fluid")
     );
     run_frame_with(
@@ -186,7 +187,7 @@ fn f2_on_an_edge_grades_it_in_its_block_and_flip_turns_it_round() {
         "only that edge"
     );
     assert_eq!(
-        app.history.labels().last().map(String::as_str),
+        app.history.labels().last().map(Message::resolve).as_deref(),
         Some("Edit edge")
     );
 
@@ -304,7 +305,7 @@ fn f2_on_a_face_edits_its_patch_and_the_counts_of_its_two_directions_in_one_step
         "the face left its patch"
     );
     assert_eq!(
-        app.history.labels().last().map(String::as_str),
+        app.history.labels().last().map(Message::resolve).as_deref(),
         Some("Edit face")
     );
     tap_and_wait(&ctx, &mut app, 300, egui::Key::Z, egui::Modifiers::COMMAND);

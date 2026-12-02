@@ -7,6 +7,7 @@ use crate::io::Versioned;
 use crate::preferences::{
     AppearancePreferences, DialectSetting, ProjectOverrides, UnitPreferences,
 };
+use text_src::labels;
 
 /// How many recent projects are remembered.
 const MAX_RECENT_PROJECTS: usize = 10;
@@ -228,9 +229,13 @@ impl RelationConflictSetting {
     /// The name shown.
     pub fn label(self) -> &'static str {
         match self {
-            RelationConflictSetting::Refuse => "are refused",
-            RelationConflictSetting::BreakWithKey => "break the relations while Alt is held",
-            RelationConflictSetting::AlwaysBreak => "always break the relations",
+            RelationConflictSetting::Refuse => text_src::label(labels::preferences::ARE_REFUSED),
+            RelationConflictSetting::BreakWithKey => {
+                text_src::label(labels::preferences::BREAK_RELATIONS_WHILE_ALT_IS)
+            }
+            RelationConflictSetting::AlwaysBreak => {
+                text_src::label(labels::preferences::ALWAYS_BREAK_RELATIONS)
+            }
         }
     }
 }
@@ -331,8 +336,10 @@ pub struct UserSettings {
     /// Units used for new projects before the unit preferences existed (`Scaling::None` means metres); kept
     /// so older files load, superseded by `units`.
     pub default_scaling: Scaling,
-    /// Language code of the interface.
-    pub locale: String,
+    /// Language code of the interface (`en`). Settings files written before it was renamed
+    /// call it `locale`.
+    #[serde(alias = "locale")]
+    pub language: String,
     /// Seconds between autosaves while there are unexported changes (default 300:
     /// every 5 minutes).
     pub autosave_interval_seconds: u32,
@@ -378,7 +385,7 @@ impl Default for UserSettings {
         Self {
             format_version: Self::FORMAT_VERSION,
             default_scaling: Scaling::None,
-            locale: "en".to_string(),
+            language: "en".to_string(),
             autosave_interval_seconds: 300,
             viewport: ViewportPreferences::default(),
             keymap: KeymapSettings::default(),
@@ -492,7 +499,22 @@ mod tests {
         let settings: UserSettings = ron::from_str(text).unwrap();
         assert_eq!(settings.viewport.orbit_mode, OrbitModeSetting::TurntableZ);
         assert_eq!(settings.viewport.up_axis, UpAxisSetting::Y);
+        assert_eq!(settings.language, "en", "read from the old name `locale`");
         assert_eq!(settings.keymap, KeymapSettings::default());
+    }
+
+    #[test]
+    fn the_language_is_written_under_its_new_name_and_read_under_both() {
+        let old = "(format_version: 1, default_scaling: None, locale: \"de\", \
+                   autosave_interval_seconds: 300)";
+        let settings: UserSettings = ron::from_str(old).unwrap();
+        assert_eq!(settings.language, "de");
+        let text = ron::to_string(&settings).unwrap();
+        assert!(
+            text.contains("language:") && !text.contains("locale"),
+            "{text}"
+        );
+        assert_eq!(ron::from_str::<UserSettings>(&text).unwrap(), settings);
     }
 
     #[test]

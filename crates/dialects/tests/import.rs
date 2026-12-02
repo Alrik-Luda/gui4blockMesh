@@ -26,12 +26,12 @@ fn export(model: &BlockMeshModel) -> String {
         .text
 }
 
-fn errors(output: &ImportOutput) -> Vec<&str> {
+fn errors(output: &ImportOutput) -> Vec<String> {
     output
         .issues
         .iter()
         .filter(|i| i.severity == Severity::Error)
-        .map(|i| i.message.as_str())
+        .map(|i| i.message.to_string())
         .collect()
 }
 
@@ -215,7 +215,7 @@ fn the_legacy_patches_list_and_plain_density_are_converted_with_warnings() {
     assert!(errors(&out).is_empty(), "{:?}", out.issues);
     assert_eq!(out.model.iter_patches().count(), 3);
     assert_eq!(out.model.patch("walls").unwrap().faces.len(), 4);
-    let messages: String = out.issues.iter().map(|i| i.message.as_str()).collect();
+    let messages: String = out.issues.iter().map(|i| i.message.to_string()).collect();
     assert!(messages.contains("patches"));
     assert!(messages.contains("nx ny nz"));
     assert_eq!(
@@ -316,7 +316,11 @@ boundary ( top { type patch; faces ((4 5 6 7) (4 5 6 0)); } );
     assert_eq!(out.model.iter_blocks().count(), 1);
     assert_eq!(out.model.patch("top").unwrap().faces.len(), 1);
     assert!(errors(&out).len() >= 2, "{:?}", out.issues);
-    assert!(out.issues.iter().any(|i| i.message.contains("prism")));
+    assert!(
+        out.issues
+            .iter()
+            .any(|i| i.message.to_string().contains("prism"))
+    );
 }
 
 #[test]
@@ -325,7 +329,7 @@ fn unknown_top_level_entries_are_noted() {
     assert!(
         out.issues
             .iter()
-            .any(|i| i.severity == Severity::Note && i.message.contains("fvSchemes"))
+            .any(|i| i.severity == Severity::Note && i.message.to_string().contains("fvSchemes"))
     );
 }
 
@@ -538,7 +542,7 @@ boundary (top { type wall; faces ((4 5 7 6)); });
     let notes = first
         .issues
         .iter()
-        .filter(|i| i.message.contains("crossed order"))
+        .filter(|i| i.message.to_string().contains("crossed order"))
         .count();
     assert_eq!(notes, 2, "{:?}", first.issues);
     let output = OpenFoam14
@@ -569,11 +573,11 @@ blocks (hex (0 1 2 3 4 5 6 7) ($cells $cells $cells) simpleGrading (1 1 1));
 "#;
     let output = import(text);
     assert!(output.has_parametric_expressions);
-    let warnings: Vec<&str> = output
+    let warnings: Vec<String> = output
         .issues
         .iter()
         .filter(|i| i.severity == Severity::Warning)
-        .map(|i| i.message.as_str())
+        .map(|i| i.message.to_string())
         .collect();
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("plain numbers"), "{warnings:?}");
@@ -610,11 +614,11 @@ blocks (hex (0 1 2 3 4 5 6 7) (#eval{ 4*$length } 8 1) simpleGrading (1 1 1));
 "#;
     let output = import(text);
     assert!(output.has_parametric_expressions);
-    let warnings: Vec<&str> = output
+    let warnings: Vec<String> = output
         .issues
         .iter()
         .filter(|i| i.severity == Severity::Warning)
-        .map(|i| i.message.as_str())
+        .map(|i| i.message.to_string())
         .collect();
     assert_eq!(warnings.len(), 2, "{warnings:?}");
     assert!(
@@ -687,6 +691,7 @@ fn both_variants_of_helmholtz_resonance_import_and_the_shipped_case_reports_the_
     assert!(
         shipped.issues.iter().any(|i| i
             .message
+            .to_string()
             .contains("`blockMeshDict.caseBlocks` was not found")),
         "{:?}",
         shipped.issues
@@ -705,7 +710,9 @@ fn both_variants_of_helmholtz_resonance_import_and_the_shipped_case_reports_the_
         let problems: Vec<_> = output
             .issues
             .iter()
-            .filter(|i| i.severity != Severity::Note && !i.message.contains("plain numbers"))
+            .filter(|i| {
+                i.severity != Severity::Note && !i.message.to_string().contains("plain numbers")
+            })
             .collect();
         assert!(problems.is_empty(), "{variant}: {problems:?}");
         assert_eq!(output.model.iter_blocks().count(), n_blocks, "{variant}");
@@ -761,4 +768,14 @@ fn windows_line_endings_read_like_unix_ones_and_are_not_written_back() {
         from_windows.n_comments_dropped
     );
     assert!(!export(&from_windows.model).contains('\r'));
+}
+
+#[test]
+fn a_parse_error_names_its_position_once() {
+    let error = match OpenFoam14.read("vertices (\n  (0 0 0)\n", &NoIncludes) {
+        Err(error) => error,
+        Ok(_) => panic!("an unclosed list must not import"),
+    };
+    let text = error.to_string();
+    assert_eq!(text.matches("line ").count(), 1, "{text}");
 }

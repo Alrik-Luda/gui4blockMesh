@@ -1,9 +1,11 @@
 //! The welcome screen, shown while no dictionary is open: the ways to start and the recently
 //! opened dictionaries.
 
+use crate::ui::help::HelpHover;
 use std::path::{Path, PathBuf};
 
 use project_storage::RecentProject;
+use text_src::{HelpId, Message, help, labels, status};
 
 use crate::project::session::describe_age;
 use crate::project::short_path;
@@ -57,16 +59,16 @@ fn with_key(label: &str, key: &str) -> String {
 }
 
 /// A start button that works.
-fn start_button(ui: &mut egui::Ui, label: &str, hint: &str) -> bool {
+fn start_button(ui: &mut egui::Ui, label: &str, hint_id: HelpId) -> bool {
     ui.add(egui::Button::new(label).min_size(START_BUTTON_SIZE))
-        .on_hover_text(hint)
+        .help(hint_id)
         .clicked()
 }
 
-/// A disabled start button for a way that is planned; `when` says so on hover.
-fn later_button(ui: &mut egui::Ui, label: &str, when: &str) {
+/// A disabled start button for a way that is planned; the help text `when_id` says so on hover.
+fn later_button(ui: &mut egui::Ui, label: &str, when_id: HelpId) {
     ui.add_enabled(false, egui::Button::new(label).min_size(START_BUTTON_SIZE))
-        .on_disabled_hover_text(when);
+        .disabled_help(when_id);
 }
 
 /// Draws the welcome screen into the viewport area and returns the user's choice, if any.
@@ -78,58 +80,70 @@ pub fn show_welcome(ui: &mut egui::Ui, content: &WelcomeContent) -> Option<Welco
             ui.vertical_centered(|ui| {
                 ui.set_max_width(WELCOME_MAX_WIDTH);
                 ui.add_space(40.0);
-                ui.heading(egui::RichText::new("gui4blockMesh").size(28.0));
-                ui.label("Build and check OpenFOAM 14 blockMeshDict files.");
+                ui.heading(
+                    egui::RichText::new(text_src::label(labels::welcome::GUI4BLOCKMESH)).size(28.0),
+                );
+                ui.label(text_src::label(
+                    labels::welcome::BUILD_AND_CHECK_OPENFOAM_14,
+                ));
                 ui.add_space(28.0);
             });
             ui.vertical_centered(|ui| {
                 ui.set_max_width(WELCOME_MAX_WIDTH);
                 ui.columns(2, |columns| {
                     let start = &mut columns[0];
-                    start.strong("Start");
+                    start.strong(text_src::label(labels::welcome::START));
                     start.add_space(6.0);
                     if start_button(
                         start,
-                        &with_key("Open a blockMeshDict…", &content.open_dictionary_key),
-                        "Any blockMeshDict: system/, system/<region>/, constant/polyMesh/, or a \
-                         file meant for blockMesh -dict.",
+                        &with_key(
+                            text_src::label(labels::welcome::OPEN_A_DICTIONARY),
+                            &content.open_dictionary_key,
+                        ),
+                        help::welcome::OPEN_DICTIONARY,
                     ) {
                         choice = Some(WelcomeChoice::OpenDictionary);
                     }
                     if start_button(
                         start,
-                        &with_key("Open a case folder…", &content.open_case_key),
-                        "Choose the case folder; its blockMesh dictionaries are found for you.",
+                        &with_key(
+                            text_src::label(labels::welcome::OPEN_A_CASE_FOLDER),
+                            &content.open_case_key,
+                        ),
+                        help::welcome::OPEN_CASE,
                     ) {
                         choice = Some(WelcomeChoice::OpenCase);
                     }
                     if start_button(
                         start,
-                        &with_key("New blockMeshDict…", &content.new_dictionary_key),
-                        "An empty dictionary, written where you choose; then build it with \
-                         Mesh > Create.",
+                        &with_key(
+                            text_src::label(labels::welcome::NEW_DICTIONARY),
+                            &content.new_dictionary_key,
+                        ),
+                        help::welcome::NEW_DICTIONARY,
                     ) {
                         choice = Some(WelcomeChoice::NewDictionary);
                     }
                     if start_button(
                         start,
-                        "New from a template…",
-                        "A box, channel, O-grid, pipe or wedge to start from, written where you \
-                         choose.",
+                        text_src::label(labels::welcome::NEW_FROM_TEMPLATE),
+                        help::welcome::NEW_FROM_TEMPLATE,
                     ) {
                         choice = Some(WelcomeChoice::NewFromTemplate);
                     }
                     later_button(
                         start,
-                        "View a mesh from constant/",
-                        "Planned: reading meshes from constant/polyMesh.",
+                        text_src::label(labels::welcome::VIEW_MESH_FROM_CONSTANT),
+                        help::welcome::VIEW_CONSTANT_LATER,
                     );
 
                     let recent = &mut columns[1];
-                    recent.strong("Recent");
+                    recent.strong(text_src::label(labels::welcome::RECENT));
                     recent.add_space(6.0);
                     if content.recent.is_empty() {
-                        recent.weak("Dictionaries you open are listed here.");
+                        recent.weak(text_src::label(
+                            labels::welcome::DICTIONARIES_YOU_OPEN_ARE_LISTED,
+                        ));
                     }
                     for project in content.recent {
                         if let Some(row_choice) =
@@ -141,13 +155,12 @@ pub fn show_welcome(ui: &mut egui::Ui, content: &WelcomeContent) -> Option<Welco
                 });
                 ui.add_space(24.0);
                 match content.store_folder {
-                    Some(folder) => ui.weak(format!(
-                        "Settings and the recent list are kept in {}.",
-                        folder.display()
-                    )),
-                    None => {
-                        ui.weak("No home folder was found, so nothing is remembered between runs.")
-                    }
+                    Some(folder) => ui.weak(
+                        Message::new(status::window::welcome::KEPT_IN)
+                            .with("folder", folder.display())
+                            .resolve(),
+                    ),
+                    None => ui.weak(text_src::label(labels::welcome::NO_HOME_FOLDER_WAS_FOUND)),
                 };
             });
         });
@@ -175,11 +188,15 @@ fn recent_row(
             }
             ui.weak(age);
         } else {
-            ui.weak(format!("{} (not found)", short_path(&path)))
-                .on_hover_text(&project.dict_path);
+            ui.weak(
+                Message::new(status::window::welcome::NOT_FOUND)
+                    .with("path", short_path(&path))
+                    .resolve(),
+            )
+            .on_hover_text(&project.dict_path);
             if ui
-                .small_button("Remove")
-                .on_hover_text("Remove it from the recent list")
+                .small_button(text_src::label(labels::welcome::REMOVE_RECENT))
+                .help(help::welcome::REMOVE_RECENT)
                 .clicked()
             {
                 choice = Some(WelcomeChoice::ForgetRecent(project.dict_path.clone()));

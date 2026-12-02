@@ -10,6 +10,7 @@ use glam::DVec3;
 
 use crate::surface_file::{SurfaceFile, SurfaceFileError, SurfaceFormat, parse_coordinate};
 use crate::tri_surface::{PointMerger, TriSurface};
+use text_src::{Message, ReportId, report};
 
 /// Bytes of the comment at the start of a binary STL.
 const BINARY_HEADER_BYTES: usize = 80;
@@ -36,10 +37,7 @@ pub fn read_stl(bytes: &[u8]) -> Result<SurfaceFile, SurfaceFileError> {
     if binary_triangle_count(bytes)
         .is_some_and(|n| bytes.len() == BINARY_PREFIX_BYTES + n * BINARY_TRIANGLE_BYTES)
     {
-        let note = "The file is a binary STL whose header starts with `solid`: OpenFOAM 14 \
-                    takes such a file for ASCII and fails on it. Change the header, or save \
-                    it as ASCII."
-            .to_string();
+        let note = Message::new(report::geometry::STL_BINARY_SOLID_HEADER);
         return read_binary(bytes, vec![note]);
     }
     read_ascii(bytes)
@@ -53,33 +51,40 @@ fn binary_triangle_count(bytes: &[u8]) -> Option<usize> {
 }
 
 /// Reads binary STL content.
-fn read_binary(bytes: &[u8], mut notes: Vec<String>) -> Result<SurfaceFile, SurfaceFileError> {
-    let malformed = |message: String| SurfaceFileError::Malformed {
+fn read_binary(
+    bytes: &[u8],
+    mut notes: Vec<Message<ReportId>>,
+) -> Result<SurfaceFile, SurfaceFileError> {
+    let malformed = |message: Message<ReportId>| SurfaceFileError::Malformed {
         line: None,
         message,
     };
     let n_triangles = binary_triangle_count(bytes).ok_or_else(|| {
-        malformed(format!(
-            "a binary STL starts with {BINARY_PREFIX_BYTES} bytes of header and triangle \
-             count; the file has {}",
-            bytes.len()
-        ))
+        malformed(
+            Message::new(report::geometry::STL_TOO_SHORT)
+                .with("n_prefix_bytes", BINARY_PREFIX_BYTES)
+                .with("n_bytes", bytes.len()),
+        )
     })?;
     let body = &bytes[BINARY_PREFIX_BYTES..];
     let n_held = body.len() / BINARY_TRIANGLE_BYTES;
     if n_held < n_triangles {
-        return Err(malformed(format!(
-            "the header gives {n_triangles} triangles, the file holds {n_held}"
-        )));
+        return Err(malformed(
+            Message::new(report::geometry::STL_COUNT_MISMATCH)
+                .with("n_triangles", n_triangles)
+                .with("n_held", n_held),
+        ));
     }
     if n_triangles == 0 {
-        return Err(malformed("the file has no triangles".to_string()));
+        return Err(malformed(Message::new(report::geometry::STL_NO_TRIANGLES)));
     }
     let n_extra = body.len() - n_triangles * BINARY_TRIANGLE_BYTES;
     if n_extra > 0 {
-        notes.push(format!(
-            "{n_extra} bytes after the last of the {n_triangles} triangles were left unread."
-        ));
+        notes.push(
+            Message::new(report::geometry::STL_EXTRA_BYTES)
+                .with("n_extra", n_extra)
+                .with("n_triangles", n_triangles),
+        );
     }
     let mut merger = PointMerger::with_capacity(n_triangles * 3);
     let mut triangles = Vec::with_capacity(n_triangles);
@@ -97,10 +102,10 @@ fn read_binary(bytes: &[u8], mut notes: Vec<String>) -> Result<SurfaceFile, Surf
             };
             let point = DVec3::new(coordinate(0), coordinate(1), coordinate(2));
             if !point.is_finite() {
-                return Err(malformed(format!(
-                    "triangle {} has a corner that is not a finite number",
-                    index + 1
-                )));
+                return Err(malformed(
+                    Message::new(report::geometry::STL_CORNER_NOT_FINITE)
+                        .with("triangle", index + 1),
+                ));
             }
             *slot = merger.index_of(point);
         }
@@ -117,7 +122,7 @@ fn read_binary(bytes: &[u8], mut notes: Vec<String>) -> Result<SurfaceFile, Surf
 /// Reads ASCII STL content: `vertex x y z` lines, three to a facet; each `solid name` starts
 /// a part. Keywords are read in any letter case, as OpenFOAM's reader does.
 fn read_ascii(bytes: &[u8]) -> Result<SurfaceFile, SurfaceFileError> {
-    let malformed = |line: usize, message: String| SurfaceFileError::Malformed {
+    let malformed = |line: usize, message: Message<ReportId>| SurfaceFileError::Malformed {
         line: Some(line),
         message,
     };
@@ -139,14 +144,14 @@ fn read_ascii(bytes: &[u8]) -> Result<SurfaceFile, SurfaceFileError> {
                 Some(token) => parse_coordinate(token, line_number),
                 None => Err(malformed(
                     line_number,
-                    "a vertex needs three coordinates".to_string(),
+                    Message::new(report::geometry::STL_VERTEX_COORDINATES),
                 )),
             };
             let point = DVec3::new(coordinate()?, coordinate()?, coordinate()?);
             if facet.len() == 3 {
                 return Err(malformed(
                     line_number,
-                    "a facet has more than three vertices".to_string(),
+                    Message::new(report::geometry::STL_FACET_TOO_MANY),
                 ));
             }
             facet.push(merger.index_of(point));
@@ -159,7 +164,7 @@ fn read_ascii(bytes: &[u8]) -> Result<SurfaceFile, SurfaceFileError> {
                 n => {
                     return Err(malformed(
                         line_number,
-                        format!("a facet has {n} vertices instead of three"),
+                        Message::new(report::geometry::STL_FACET_VERTICES).with("n", n),
                     ));
                 }
             }
@@ -171,11 +176,14 @@ fn read_ascii(bytes: &[u8]) -> Result<SurfaceFile, SurfaceFileError> {
     if !facet.is_empty() {
         return Err(malformed(
             n_lines,
-            "the file ends inside a facet".to_string(),
+            Message::new(report::geometry::STL_ENDS_IN_FACET),
         ));
     }
     if triangles.is_empty() {
-        return Err(malformed(n_lines, "the file has no facets".to_string()));
+        return Err(malformed(
+            n_lines,
+            Message::new(report::geometry::STL_NO_FACETS),
+        ));
     }
     Ok(SurfaceFile {
         surface: surface_of(merger, triangles),
@@ -273,7 +281,11 @@ mod tests {
         let read = read_stl(&bytes).unwrap();
         assert_eq!(read.format, SurfaceFormat::StlBinary);
         assert_eq!(read.surface.n_triangles(), 2);
-        assert!(read.notes[0].contains("OpenFOAM 14 takes such a file for ASCII"));
+        assert!(
+            read.notes[0]
+                .to_string()
+                .contains("OpenFOAM 14 takes such a file for ASCII")
+        );
     }
 
     #[test]
@@ -295,7 +307,11 @@ mod tests {
         bytes.extend_from_slice(&[0; 7]);
         let read = read_stl(&bytes).unwrap();
         assert_eq!(read.surface.n_triangles(), 2);
-        assert!(read.notes[0].starts_with("7 bytes after the last"));
+        assert!(
+            read.notes[0]
+                .to_string()
+                .starts_with("7 bytes after the last")
+        );
     }
 
     #[test]

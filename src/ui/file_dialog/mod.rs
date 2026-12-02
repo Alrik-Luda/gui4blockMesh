@@ -1,6 +1,7 @@
 //! A small file dialog drawn with egui, so no system dialog library is needed: a folder
 //! field, the folder's contents and a file-name field.
 
+use crate::ui::help::HelpHover;
 use std::path::{Path, PathBuf};
 
 use foam_io::BLOCK_MESH_DICT_NAME;
@@ -9,6 +10,7 @@ use project_storage::user_home_folder;
 use crate::compatibility::translation::drive_roots;
 use crate::project::resolved_path;
 use crate::reports::severity_colour;
+use text_src::{Message, help, labels, status};
 
 /// Height of the folder listing, in points.
 const LISTING_HEIGHT: f32 = 320.0;
@@ -170,7 +172,11 @@ impl FileDialog {
             }
             Err(error) => {
                 self.entries.clear();
-                self.listing_error = Some(format!("This folder cannot be read: {error}"));
+                self.listing_error = Some(
+                    Message::new(status::window::file_dialog::FOLDER_UNREADABLE)
+                        .with("error", error)
+                        .resolve(),
+                );
             }
         }
         self.folder_text = folder.display().to_string();
@@ -201,36 +207,52 @@ impl FileDialog {
     pub fn show(&mut self, ctx: &egui::Context) -> FileDialogOutcome {
         let mut outcome = FileDialogOutcome::Pending;
         let response = egui::Modal::new(egui::Id::new("file_dialog")).show(ctx, |ui| {
+            crate::ui::help::window_area(ui, text_src::help::file_dialog::WINDOW);
             ui.set_width(DIALOG_WIDTH);
             ui.heading(match self.purpose {
-                FileDialogPurpose::Open => "Open a blockMeshDict",
-                FileDialogPurpose::Export => "Export blockMeshDict to",
-                FileDialogPurpose::OpenCase => "Open a case folder",
-                FileDialogPurpose::NewFromTemplate | FileDialogPurpose::NewEmpty => {
-                    "Write the new blockMeshDict to"
+                FileDialogPurpose::Open => text_src::label(labels::file_dialog::OPEN_BLOCKMESHDICT),
+                FileDialogPurpose::Export => {
+                    text_src::label(labels::file_dialog::EXPORT_BLOCKMESHDICT_TO)
                 }
-                FileDialogPurpose::AddGeometry => "Add a surface file (STL or OBJ)",
+                FileDialogPurpose::OpenCase => {
+                    text_src::label(labels::file_dialog::OPEN_CASE_FOLDER)
+                }
+                FileDialogPurpose::NewFromTemplate | FileDialogPurpose::NewEmpty => {
+                    text_src::label(labels::file_dialog::WRITE_NEW_BLOCKMESHDICT_TO)
+                }
+                FileDialogPurpose::AddGeometry => {
+                    text_src::label(labels::file_dialog::ADD_SURFACE_FILE_STL_OR)
+                }
             });
             if self.purpose == FileDialogPurpose::OpenCase {
-                ui.weak("Go into the case folder (the one holding system/) and choose it.");
+                ui.weak(text_src::label(
+                    labels::file_dialog::GO_INTO_CASE_FOLDER_ONE,
+                ));
             }
             ui.add_space(4.0);
             let mut next_folder: Option<PathBuf> = None;
             ui.horizontal(|ui| {
-                if ui.button("Up").on_hover_text("Parent folder").clicked() {
+                if ui
+                    .button(text_src::label(labels::file_dialog::UP))
+                    .help(help::file_dialog::PARENT_FOLDER)
+                    .clicked()
+                {
                     if let Some(parent) = self.folder.parent() {
                         next_folder = Some(parent.to_path_buf());
                     }
                 }
                 if let Some(home) = user_home_folder() {
-                    if ui.button("Home").clicked() {
+                    if ui
+                        .button(text_src::label(labels::file_dialog::HOME))
+                        .clicked()
+                    {
                         next_folder = Some(home);
                     }
                 }
                 let field = ui.add(
                     egui::TextEdit::singleline(&mut self.folder_text)
                         .desired_width(f32::INFINITY)
-                        .hint_text("Folder"),
+                        .hint_text(text_src::label(labels::file_dialog::FOLDER)),
                 );
                 if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     next_folder = Some(PathBuf::from(self.folder_text.trim()));
@@ -238,7 +260,7 @@ impl FileDialog {
             });
             if !self.drives.is_empty() {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Drives:");
+                    ui.label(text_src::label(labels::file_dialog::DRIVES));
                     for drive in &self.drives {
                         if ui.button(drive.display().to_string()).clicked() {
                             next_folder = Some(drive.clone());
@@ -283,13 +305,13 @@ impl FileDialog {
                             }
                         }
                         if self.entries.is_empty() && self.listing_error.is_none() {
-                            ui.weak("This folder is empty.");
+                            ui.weak(text_src::label(labels::file_dialog::THIS_FOLDER_IS_EMPTY));
                         }
                     });
             });
             if self.purpose != FileDialogPurpose::OpenCase {
                 ui.horizontal(|ui| {
-                    ui.label("File name:");
+                    ui.label(text_src::label(labels::file_dialog::FILE_NAME));
                     let field = ui.add(
                         egui::TextEdit::singleline(&mut self.file_name)
                             .desired_width(f32::INFINITY),
@@ -304,11 +326,15 @@ impl FileDialog {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let label = match self.purpose {
-                    FileDialogPurpose::Open => "Open",
-                    FileDialogPurpose::Export => "Choose",
-                    FileDialogPurpose::OpenCase => "Open this folder",
-                    FileDialogPurpose::NewFromTemplate | FileDialogPurpose::NewEmpty => "Create",
-                    FileDialogPurpose::AddGeometry => "Add",
+                    FileDialogPurpose::Open => text_src::label(labels::file_dialog::OPEN),
+                    FileDialogPurpose::Export => text_src::label(labels::file_dialog::CHOOSE),
+                    FileDialogPurpose::OpenCase => {
+                        text_src::label(labels::file_dialog::OPEN_THIS_FOLDER)
+                    }
+                    FileDialogPurpose::NewFromTemplate | FileDialogPurpose::NewEmpty => {
+                        text_src::label(labels::file_dialog::CREATE)
+                    }
+                    FileDialogPurpose::AddGeometry => text_src::label(labels::file_dialog::ADD),
                 };
                 let chosen = if self.purpose == FileDialogPurpose::OpenCase {
                     Some(self.folder.clone())
@@ -323,7 +349,7 @@ impl FileDialog {
                         outcome = FileDialogOutcome::Chosen(path);
                     }
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(text_src::label(labels::common::CANCEL)).clicked() {
                     outcome = FileDialogOutcome::Cancelled;
                 }
             });

@@ -7,6 +7,7 @@
 //! names where x1, x2 and x3 run (marked on the block in the view), turns the block so x1
 //! and x2 run along the chosen world axes, and turns an inside-out block right side out.
 
+use crate::ui::help::HelpHover;
 use glam::DVec3;
 use mesh_model::{BlockId, HEX_EDGE_CORNERS, ModelCommand, VertexId};
 
@@ -18,7 +19,8 @@ use crate::editing::templates::{
 };
 use crate::selection::{ElementKind, Selection, element_key};
 use crate::viewport::camera::CameraState;
-use diagnostics::{Severity, count_text};
+use diagnostics::Severity;
+use text_src::{Message, help, labels, report, status};
 
 /// The six signed world axes, with their names.
 const WORLD_DIRECTIONS: [(&str, DVec3); 6] = [
@@ -171,13 +173,15 @@ impl ViewportApp {
         let written = template_model(window.kind, &window.size).and_then(|model| {
             dialects::openfoam14::OpenFoam14
                 .write(&model, &dialects::ExportOptions::default())
-                .map_err(|error| format!("{error}"))
+                .map_err(|error| error.message())
         });
         let text = match written {
             Ok(output) => output.text,
             Err(problem) => {
-                self.notices
-                    .post(Severity::Error, format!("Not created: {problem}."));
+                self.notices.post(
+                    Severity::Error,
+                    Message::new(report::templates::NOT_CREATED).with_text("problem", problem),
+                );
                 return false;
             }
         };
@@ -197,10 +201,7 @@ impl ViewportApp {
         if path.exists() {
             self.notices.post(
                 Severity::Warning,
-                format!(
-                    "Not created: {} already exists. Choose another folder or name, or open it.",
-                    path.display()
-                ),
+                Message::new(report::templates::NOT_CREATED_EXISTS).with("path", path.display()),
             );
             return false;
         }
@@ -209,14 +210,18 @@ impl ViewportApp {
         {
             self.notices.post(
                 Severity::Error,
-                format!("Not created: {} ({error}).", folder.display()),
+                Message::new(report::templates::NOT_CREATED_PATH)
+                    .with("path", folder.display())
+                    .with("error", error),
             );
             return false;
         }
         if let Err(error) = foam_io::write_dictionary_file(path, text) {
             self.notices.post(
                 Severity::Error,
-                format!("Not created: {} ({error}).", path.display()),
+                Message::new(report::templates::NOT_CREATED_PATH)
+                    .with("path", path.display())
+                    .with("error", error),
             );
             return false;
         }
@@ -232,13 +237,14 @@ impl ViewportApp {
         let factor = self.metres_per_unit();
         let pivot = self.resting_pivot();
         let (mut is_open, mut is_inserted, mut is_cancelled) = (true, false, false);
-        egui::Window::new("Templates")
+        egui::Window::new(text_src::label(labels::templates::TEMPLATES))
             .id(egui::Id::new("template_window"))
             .open(&mut is_open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
             .show(ctx, |ui| {
+                crate::ui::help::window_area(ui, text_src::help::templates::WINDOW);
                 ui.horizontal_wrapped(|ui| {
                     for kind in TemplateKind::ALL {
                         ui.selectable_value(&mut window.kind, kind, kind.label());
@@ -257,36 +263,60 @@ impl ViewportApp {
                     .show(ui, |ui| {
                         if used.length {
                             let label = if window.kind == TemplateKind::Pipe {
-                                "Length (z)"
+                                text_src::label(labels::templates::LENGTH_Z)
                             } else {
-                                "Length (x)"
+                                text_src::label(labels::templates::LENGTH_X)
                             };
                             length_field(ui, label, &mut window.size.length, factor, &unit);
                         }
                         if used.height {
-                            length_field(ui, "Height (y)", &mut window.size.height, factor, &unit);
+                            length_field(
+                                ui,
+                                text_src::label(labels::templates::HEIGHT_Y),
+                                &mut window.size.height,
+                                factor,
+                                &unit,
+                            );
                         }
                         if used.depth {
-                            length_field(ui, "Depth (z)", &mut window.size.depth, factor, &unit);
+                            length_field(
+                                ui,
+                                text_src::label(labels::templates::DEPTH_Z),
+                                &mut window.size.depth,
+                                factor,
+                                &unit,
+                            );
                         }
                         if used.radius {
-                            length_field(ui, "Radius", &mut window.size.radius, factor, &unit);
+                            length_field(
+                                ui,
+                                text_src::label(labels::templates::RADIUS),
+                                &mut window.size.radius,
+                                factor,
+                                &unit,
+                            );
                         }
-                        ui.label("Cells per direction");
+                        ui.label(text_src::label(labels::templates::CELLS_PER_DIRECTION));
                         ui.add(egui::DragValue::new(&mut window.size.cells).range(1..=1000));
                         ui.end_row();
                     });
                 if !window.is_new {
                     ui.horizontal(|ui| {
-                        ui.label("Insert at");
+                        ui.label(text_src::label(labels::templates::INSERT_AT));
                         if ui
-                            .add_enabled(pivot.is_some(), egui::Button::new("the pivot"))
+                            .add_enabled(
+                                pivot.is_some(),
+                                egui::Button::new(text_src::label(labels::templates::PIVOT)),
+                            )
                             .clicked()
                             && let Some(pivot) = pivot
                         {
                             window.at = pivot;
                         }
-                        if ui.button("the origin").clicked() {
+                        if ui
+                            .button(text_src::label(labels::templates::ORIGIN))
+                            .clicked()
+                        {
                             window.at = DVec3::ZERO;
                         }
                     });
@@ -295,23 +325,33 @@ impl ViewportApp {
                     vector_fields(ui, &mut window.at, factor, &unit);
                 }
                 ui.horizontal(|ui| {
-                    let label = if window.is_new { "Create…" } else { "Insert" };
+                    let label = if window.is_new {
+                        text_src::label(labels::templates::CREATE)
+                    } else {
+                        text_src::label(labels::templates::INSERT)
+                    };
                     is_inserted = ui
                         .button(label)
-                        .on_hover_text(if window.is_new {
-                            "Choose where the new blockMeshDict goes; it opens at once"
+                        .help(if window.is_new {
+                            help::templates::CREATE_NEW
                         } else {
-                            "Put it into the open model, one undo step"
+                            help::templates::INSERT
                         })
                         .clicked();
-                    is_cancelled = ui.button("Cancel").clicked();
+                    is_cancelled = ui.button(text_src::label(labels::common::CANCEL)).clicked();
                 });
                 ui.separator();
-                ui.label(egui::RichText::new("Add later").small().weak());
+                ui.label(
+                    egui::RichText::new(text_src::label(labels::templates::ADD_LATER))
+                        .small()
+                        .weak(),
+                );
                 ui.add_enabled_ui(false, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         for name in LATER_TEMPLATES {
-                            ui.add(egui::Button::new(egui::RichText::new(name).small()));
+                            ui.add(egui::Button::new(
+                                egui::RichText::new(text_src::label(name)).small(),
+                            ));
                         }
                     });
                 });
@@ -340,8 +380,10 @@ impl ViewportApp {
         let template = match template_model(window.kind, &window.size) {
             Ok(template) => template,
             Err(problem) => {
-                self.notices
-                    .post(Severity::Error, format!("Not inserted: {problem}."));
+                self.notices.post(
+                    Severity::Error,
+                    Message::new(report::templates::NOT_INSERTED).with_text("problem", problem),
+                );
                 return;
             }
         };
@@ -349,8 +391,10 @@ impl ViewportApp {
         let inserted = match commands_to_insert(&document.model, &template, window.at, tolerance) {
             Ok(inserted) => inserted,
             Err(problem) => {
-                self.notices
-                    .post(Severity::Warning, format!("Not inserted: {problem}."));
+                self.notices.post(
+                    Severity::Warning,
+                    Message::new(report::templates::NOT_INSERTED).with_text("problem", problem),
+                );
                 return;
             }
         };
@@ -358,23 +402,23 @@ impl ViewportApp {
         let keys: Vec<Vec<VertexId>> = inserted.blocks.iter().map(|b| element_key(b)).collect();
         selection.replace_all(ElementKind::Block, &keys);
         self.template_window = None;
-        let label = format!("Insert {}", window.kind.label());
-        if self.apply_edit_selecting(&label, inserted.commands, selection) {
-            let shared = if inserted.n_shared > 0 {
-                format!(
-                    "; {} shared with what was there",
-                    count_text(inserted.n_shared, "point", "points")
+        let label =
+            Message::new(status::step::INSERT_TEMPLATE).with("template", window.kind.label());
+        if self.apply_edit_selecting(label, inserted.commands, selection) {
+            let blocks = Message::new(report::count::BLOCKS).with("n", inserted.blocks.len());
+            let message = if inserted.n_shared > 0 {
+                Message::new(report::templates::INSERTED_SHARED).with_text(
+                    "points",
+                    Message::new(report::count::POINTS).with("n", inserted.n_shared),
                 )
             } else {
-                String::new()
+                Message::new(report::templates::INSERTED)
             };
             self.notices.post(
                 Severity::Note,
-                format!(
-                    "{}: {}{shared}.",
-                    window.kind.label(),
-                    count_text(inserted.blocks.len(), "block", "blocks")
-                ),
+                message
+                    .with("template", window.kind.label())
+                    .with_text("blocks", blocks),
             );
         }
     }
@@ -422,7 +466,7 @@ impl ViewportApp {
         if ids.is_empty() {
             self.notices.post(
                 Severity::Note,
-                "Select the blocks to reorder (the block filter helps).".to_string(),
+                Message::new(report::templates::SELECT_BLOCKS_TO_REORDER),
             );
             return;
         }
@@ -444,22 +488,25 @@ impl ViewportApp {
         if n_changed == 0 {
             self.notices.post(
                 Severity::Note,
-                format!(
-                    "{} in order already (x1, x2, x3 along +X, +Y, +Z); nothing changed.",
-                    count_text(ids.len(), "block is", "blocks are")
+                Message::new(report::templates::BLOCKS_IN_ORDER).with_text(
+                    "blocks",
+                    Message::new(report::count::BLOCKS_ARE).with("n", ids.len()),
                 ),
             );
             return;
         }
         let mut selection = Selection::default();
         selection.replace_all(ElementKind::Block, &keys);
-        if self.apply_edit_selecting("Reorder vertices", commands, selection) {
+        if self.apply_edit_selecting(
+            Message::new(status::step::REORDER_VERTICES),
+            commands,
+            selection,
+        ) {
             self.notices.post(
                 Severity::Note,
-                format!(
-                    "{} reordered: right side out, x1, x2, x3 along +X, +Y, +Z as near as \
-                     each allows (Reorder vertices (advanced) chooses other axes).",
-                    count_text(n_changed, "block", "blocks")
+                Message::new(report::templates::BLOCKS_REORDERED).with_text(
+                    "blocks",
+                    Message::new(report::count::BLOCKS).with("n", n_changed),
                 ),
             );
         }
@@ -476,9 +523,9 @@ impl ViewportApp {
             Err(n) => {
                 self.notices.post(
                     Severity::Note,
-                    format!(
-                        "Select one block to reorder (the block filter helps); {} selected.",
-                        count_text(n, "block is", "blocks are")
+                    Message::new(report::templates::SELECT_ONE_BLOCK_TO_REORDER).with_text(
+                        "blocks",
+                        Message::new(report::count::BLOCKS_ARE).with("n", n),
                     ),
                 );
                 return;
@@ -513,37 +560,45 @@ impl ViewportApp {
         let inside_out = is_inside_out(&document.model, block);
         let (mut is_open, mut is_applied, mut is_turned_out, mut is_cancelled) =
             (true, false, false, false);
-        egui::Window::new("Reorder vertices")
+        egui::Window::new(text_src::label(labels::templates::REORDER_VERTICES))
             .id(egui::Id::new("reorder_window"))
             .open(&mut is_open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
             .show(ctx, |ui| {
+                crate::ui::help::window_area(ui, text_src::help::templates::REORDER_WINDOW);
                 ui.label(
-                    egui::RichText::new(format!(
-                        "Now: x1 runs {}, x2 {}, x3 {} (marked on the block). Cells {} × {} × {}.",
-                        nearest_direction(axes[0]),
-                        nearest_direction(axes[1]),
-                        nearest_direction(axes[2]),
-                        block.cells[0],
-                        block.cells[1],
-                        block.cells[2]
-                    ))
+                    egui::RichText::new(
+                        Message::new(status::window::reorder::NOW)
+                            .with("x1", nearest_direction(axes[0]))
+                            .with("x2", nearest_direction(axes[1]))
+                            .with("x3", nearest_direction(axes[2]))
+                            .with("cells_1", block.cells[0])
+                            .with("cells_2", block.cells[1])
+                            .with("cells_3", block.cells[2])
+                            .resolve(),
+                    )
                     .small(),
                 );
                 if inside_out {
                     let colour = crate::reports::severity_colour(ui.visuals(), Severity::Warning);
                     ui.label(
-                        egui::RichText::new("This block is inside out (left-handed).")
-                            .small()
-                            .color(colour),
+                        egui::RichText::new(text_src::label(
+                            labels::templates::THIS_BLOCK_IS_INSIDE_OUT,
+                        ))
+                        .small()
+                        .color(colour),
                     );
-                    is_turned_out = ui.button("Turn it right side out").clicked();
+                    is_turned_out = ui
+                        .button(text_src::label(labels::templates::TURN_IT_RIGHT_SIDE_OUT))
+                        .clicked();
                 }
                 ui.separator();
-                for (label, choice) in [("x1 along", &mut window.x1), ("x2 along", &mut window.x2)]
-                {
+                for (label, choice) in [
+                    (text_src::label(labels::templates::X1_ALONG), &mut window.x1),
+                    (text_src::label(labels::templates::X2_ALONG), &mut window.x2),
+                ] {
                     ui.horizontal(|ui| {
                         ui.label(label);
                         for (i, (name, _)) in WORLD_DIRECTIONS.iter().enumerate() {
@@ -552,16 +607,15 @@ impl ViewportApp {
                     });
                 }
                 ui.label(
-                    egui::RichText::new(
-                        "Nothing moves: the corners are taken in another order, and the cell \
-                         counts and grading go with their directions.",
-                    )
+                    egui::RichText::new(text_src::label(
+                        labels::templates::NOTHING_MOVES_CORNERS_ARE_TAKEN,
+                    ))
                     .small()
                     .weak(),
                 );
                 ui.horizontal(|ui| {
-                    is_applied = ui.button("Apply").clicked();
-                    is_cancelled = ui.button("Cancel").clicked();
+                    is_applied = ui.button(text_src::label(labels::common::APPLY)).clicked();
+                    is_cancelled = ui.button(text_src::label(labels::common::CANCEL)).clicked();
                 });
             });
         if !is_open || is_cancelled {
@@ -596,7 +650,7 @@ impl ViewportApp {
             {
                 self.notices.post(
                     Severity::Note,
-                    "x1 and x2 must run along different axes.".to_string(),
+                    Message::new(report::templates::AXES_MUST_DIFFER),
                 );
                 return;
             }
@@ -610,18 +664,20 @@ impl ViewportApp {
         let Some(changed) = changed else {
             self.notices.post(
                 Severity::Note,
-                "The block runs that way already; nothing changed.".to_string(),
+                Message::new(report::templates::BLOCK_IN_ORDER),
             );
             return;
         };
         let key = element_key(&changed.vertices);
         if self.apply_edit(
-            "Reorder vertices",
+            Message::new(status::step::REORDER_VERTICES),
             vec![ModelCommand::set_block(window.block, changed)],
         ) {
             self.select_explicitly(ElementKind::Block, &[key]);
-            self.notices
-                .post(Severity::Note, "Block reordered.".to_string());
+            self.notices.post(
+                Severity::Note,
+                Message::new(report::templates::BLOCK_REORDERED),
+            );
         }
     }
 

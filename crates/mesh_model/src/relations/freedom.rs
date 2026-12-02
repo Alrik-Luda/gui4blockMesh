@@ -32,6 +32,7 @@ use super::{LockAxes, LockedElement, RelatedElement, pinned_coordinates};
 use crate::ids::{LineId, VertexId};
 use crate::model::BlockMeshModel;
 use crate::vector::Axis;
+use text_src::Message;
 
 /// A row that keeps less than this share of its length after taking out the rows before
 /// it adds nothing new.
@@ -51,11 +52,16 @@ pub enum Definition {
 impl Definition {
     /// In words, for the window and the marks: "3 free", "fully defined".
     pub fn text(self) -> String {
-        match self {
-            Definition::Free(n) => format!("free ({n})"),
-            Definition::Partly(n) => format!("{n} free"),
-            Definition::Fully => "fully defined".to_string(),
-        }
+        let message = match self {
+            Definition::Free(n) => {
+                Message::new(text_src::status::relations::FREE).with("n_free", n)
+            }
+            Definition::Partly(n) => {
+                Message::new(text_src::status::relations::PARTLY_FREE).with("n_free", n)
+            }
+            Definition::Fully => Message::new(text_src::status::relations::FULLY_DEFINED),
+        };
+        message.resolve()
     }
 }
 

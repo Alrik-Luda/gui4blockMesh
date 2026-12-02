@@ -1,7 +1,7 @@
 //! Frames of the whole app drawn without a window, by theme: `files` (opening, dialogs,
 //! export), `views`, `selection`, `history`, `transform` (the move tool), `rotate_scale`
 //! (rotate, scale and the gizmo), `patches` (Assign patch), `assign_edit` (Assign region,
-//! Edit edge, Edit element), `create`, `preferences`, `replicate` and `subdivide`. This file holds what they share: drawing frames, pressing keys, clicking and
+//! Edit edge, Edit element), `create`, `preferences`, `replicate`, `subdivide` and `help` (the help key and window). This file holds what they share: drawing frames, pressing keys, clicking and
 //! dragging, and the fixtures.
 
 use super::*;
@@ -16,10 +16,12 @@ use crate::viewport::scene::FaceRole;
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/blockMeshDict");
 
 mod assign_edit;
+mod autosave;
 mod create;
 mod edges;
 mod files;
 mod geometry;
+mod help;
 mod history;
 mod patches;
 mod preferences;
@@ -334,7 +336,7 @@ fn app_with_moves(
         let mut moved = app.document().unwrap().model.vertex(id).unwrap().clone();
         moved.world_position = start + glam::DVec3::splat(k as f64);
         assert!(app.apply_edit(
-            &format!("Move {k}"),
+            crate::editing::test_step(&format!("Move {k}")),
             vec![mesh_model::ModelCommand::set_vertex(id, moved)]
         ));
     }

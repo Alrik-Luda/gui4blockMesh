@@ -12,7 +12,7 @@
 //! (points, lines, faces, blocks, auto). The function keys:
 //! `F2` edits the selected element, `F3` colours by region or by patch, `F4` to `F8` are
 //! the display row (cell divisions, the three display modes, internal faces), `F9` the
-//! reports panel, `F11` full screen; `F1` (help) is planned, `F10` and `F12` left free.
+//! reports panel, `F11` full screen, `F1` help on what is under the pointer; `F10` and `F12` left free.
 
 use super::KeyChord;
 use crate::editing::Axis;
@@ -219,6 +219,8 @@ pub const GUI4BLOCKMESH_KEYS: &[PresetRow] = &[
     (InputAction::SelectNone, &[chord(SHIFT, Key::A)]),
     (InputAction::InvertSelection, &[chord(NONE, Key::I)]),
     (InputAction::MakeImpliedExplicit, &[chord(SHIFT, Key::I)]),
+    (InputAction::ShowHelp, &[chord(NONE, Key::F1)]),
+    (InputAction::ShowHelpContents, &[]),
     (
         InputAction::SetSelectionFilter(SelectionFilter::Auto),
         &[chord(NONE, Key::Num0)],

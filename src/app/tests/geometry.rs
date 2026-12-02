@@ -32,7 +32,7 @@ fn geometry_messages(app: &ViewportApp) -> Vec<String> {
     app.reports
         .iter()
         .filter(|r| r.source == ReportSource::Geometry)
-        .map(|r| r.message.clone())
+        .map(|r| r.message.to_string())
         .collect()
 }
 

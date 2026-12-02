@@ -1,9 +1,11 @@
 //! Short notices in the corner of the viewport: "Opened …", "Could not export …".
 
+use crate::ui::help::HelpHover;
 use diagnostics::Severity;
 
 use super::severity_colour;
 use crate::ui::overlay::{OverlayEdge, OverlayLayout, OverlaySide};
+use text_src::{Message, ReportId, help};
 
 /// Seconds an error notice stays (it can be clicked away earlier).
 const ERROR_NOTICE_SECONDS: f64 = 10.0;
@@ -16,7 +18,8 @@ const NOTICE_MAX_WIDTH: f32 = 420.0;
 #[derive(Clone, Debug, PartialEq)]
 struct Notice {
     severity: Severity,
-    text: String,
+    /// What it says, as an id with values, resolved when drawn.
+    message: Message<ReportId>,
     /// When it was first shown (input time in seconds); set on the first frame it appears.
     shown_at: Option<f64>,
 }
@@ -28,11 +31,11 @@ pub struct Notices {
 }
 
 impl Notices {
-    /// Shows `text` from the next frame on.
-    pub fn post(&mut self, severity: Severity, text: impl Into<String>) {
+    /// Shows `message` from the next frame on.
+    pub fn post(&mut self, severity: Severity, message: Message<ReportId>) {
         self.current = Some(Notice {
             severity,
-            text: text.into(),
+            message,
             shown_at: None,
         });
     }
@@ -43,8 +46,8 @@ impl Notices {
     }
 
     /// The text shown now, if any (for tests and the window title).
-    pub fn current_text(&self) -> Option<&str> {
-        self.current.as_ref().map(|n| n.text.as_str())
+    pub fn current_text(&self) -> Option<String> {
+        self.current.as_ref().map(|n| n.message.resolve())
     }
 
     /// Draws the notice at the top of the information side of the viewport, below what is
@@ -82,12 +85,12 @@ impl Notices {
                                 severity_colour(ui.visuals(), notice.severity),
                                 notice.severity.label(),
                             );
-                            ui.label(&notice.text);
+                            ui.label(notice.message.resolve());
                         });
                     })
                     .response
                     .interact(egui::Sense::click());
-                if response.on_hover_text("Click to close").clicked() {
+                if response.help(help::reports::CLOSE_NOTICE).clicked() {
                     is_dismissed = true;
                 }
             });

@@ -4,6 +4,7 @@ use super::*;
 use crate::editing::{Axis, PointMap, TransformConstraint, turn_to_angle};
 use crate::viewport::gizmos::transform::GizmoHandle;
 use crate::viewport::panes::PaneId;
+use text_src::Message;
 
 /// The fixture open with all its points selected and `key` pressed (`R`, `S` or `M`); the
 /// points with their positions, and the pivot.
@@ -120,7 +121,7 @@ fn a_free_rotate_drag_turns_the_selection_the_way_the_cursor_circles_the_pivot()
         "a quarter turn clockwise as seen"
     );
     assert_eq!(
-        app.history.labels().last().map(String::as_str),
+        app.history.labels().last().map(Message::resolve).as_deref(),
         Some("Rotate points")
     );
     tap_and_wait(&ctx, &mut app, 300, egui::Key::Z, egui::Modifiers::COMMAND);
@@ -174,7 +175,7 @@ fn a_scale_drag_away_from_the_pivot_scales_by_the_distance_and_never_below_the_f
     };
     assert!(all_mapped(&app, &points, &map), "scaled by {factor}");
     assert_eq!(
-        app.history.labels().last().map(String::as_str),
+        app.history.labels().last().map(Message::resolve).as_deref(),
         Some("Scale points")
     );
 
@@ -249,7 +250,7 @@ fn rotate_and_scale_take_typed_values_and_projected_points_stay() {
     let mut projected = app.document().unwrap().model.vertex(held).unwrap().clone();
     projected.projection_geometry = vec!["sphere".to_string()];
     assert!(app.apply_edit(
-        "Project",
+        crate::editing::test_step("Project"),
         vec![mesh_model::ModelCommand::set_vertex(held, projected)]
     ));
     run_frame_with(
@@ -292,7 +293,7 @@ fn rotate_and_scale_take_typed_values_and_projected_points_stay() {
         "the x field turns about x"
     );
     assert_eq!(
-        app.history.labels().last().map(String::as_str),
+        app.history.labels().last().map(Message::resolve).as_deref(),
         Some("Rotate points")
     );
 

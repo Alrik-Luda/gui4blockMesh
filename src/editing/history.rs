@@ -20,9 +20,7 @@
 use mesh_model::{BlockMeshModel, History, ModelCommand, StepError};
 
 use crate::selection::Selection;
-
-/// Label of a selection step, for the undo and redo notices.
-const SELECTION_LABEL: &str = "Selection";
+use text_src::{Message, StatusId, status};
 
 /// One step of the history.
 #[derive(Clone, Debug)]
@@ -33,7 +31,7 @@ enum HistoryEntry {
         /// Unique number of the step, counting from 1 (0 is the model as opened).
         serial: u64,
         /// What the step did ("Move points").
-        label: String,
+        label: Message<StatusId>,
         /// A selection change bundled with the edit (a right-click that picked the faces it
         /// acts on): the selection before and after, brought back by undo and redo.
         selection_change: Option<Box<(Selection, Selection)>>,
@@ -50,8 +48,8 @@ enum HistoryEntry {
 /// What an undo or redo did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UndoOutcome {
-    /// The step's label ("Move points", "Selection").
-    pub label: String,
+    /// The step's name ("Move points", "Selection").
+    pub label: Message<StatusId>,
     /// True if the model changed (the scene and the check must be refreshed); false for a
     /// selection step.
     pub is_model_changed: bool,
@@ -86,10 +84,10 @@ pub struct EditHistory {
 
 impl HistoryEntry {
     /// The label shown for the step.
-    fn label(&self) -> &str {
+    fn label(&self) -> Message<StatusId> {
         match self {
-            HistoryEntry::Model { label, .. } => label,
-            HistoryEntry::Selection { .. } => SELECTION_LABEL,
+            HistoryEntry::Model { label, .. } => label.clone(),
+            HistoryEntry::Selection { .. } => Message::new(status::step::SELECTION),
         }
     }
 }
@@ -142,11 +140,11 @@ impl EditHistory {
 
     /// The labels of all steps: the done ones oldest first, then the undone ones in the order
     /// redo would bring them back. The first [`EditHistory::position`] of them are done.
-    pub fn labels(&self) -> Vec<String> {
+    pub fn labels(&self) -> Vec<Message<StatusId>> {
         self.undo_entries
             .iter()
             .chain(self.redo_entries.iter().rev())
-            .map(|entry| entry.label().to_string())
+            .map(HistoryEntry::label)
             .collect()
     }
 
@@ -161,12 +159,12 @@ impl EditHistory {
     }
 
     /// The label of the step undo would undo next.
-    pub fn next_undo_label(&self) -> Option<&str> {
+    pub fn next_undo_label(&self) -> Option<Message<StatusId>> {
         self.undo_entries.last().map(HistoryEntry::label)
     }
 
     /// The label of the step redo would redo next.
-    pub fn next_redo_label(&self) -> Option<&str> {
+    pub fn next_redo_label(&self) -> Option<Message<StatusId>> {
         self.redo_entries.last().map(HistoryEntry::label)
     }
 
@@ -265,17 +263,18 @@ impl EditHistory {
         &mut self,
         model: &mut BlockMeshModel,
         selection: &mut Selection,
-        label: &str,
+        label: Message<StatusId>,
         commands: Vec<ModelCommand>,
     ) -> Result<(), StepError> {
         self.note_selection(selection);
-        self.model_history.execute(model, label, commands)?;
+        self.model_history
+            .execute(model, label.id().key(), commands)?;
         self.redo_entries.clear();
         let held_before = self.held_before.take();
         self.settle_selection(model, selection);
         self.push_undo(HistoryEntry::Model {
             serial: self.next_serial,
-            label: label.to_string(),
+            label,
             selection_change: held_before.map(|before| Box::new((before, selection.clone()))),
         });
         self.next_serial += 1;
@@ -317,10 +316,10 @@ impl EditHistory {
             HistoryEntry::Model {
                 selection_change, ..
             } => {
-                let label = self
-                    .model_history
+                self.model_history
                     .undo(model)
                     .expect("each model entry has a model step");
+                let label = entry.label();
                 if let Some(change) = selection_change {
                     *selection = change.0.clone();
                 }
@@ -332,7 +331,7 @@ impl EditHistory {
             HistoryEntry::Selection { before, .. } => {
                 *selection = (**before).clone();
                 UndoOutcome {
-                    label: SELECTION_LABEL.to_string(),
+                    label: Message::new(status::step::SELECTION),
                     is_model_changed: false,
                 }
             }
@@ -355,10 +354,10 @@ impl EditHistory {
             HistoryEntry::Model {
                 selection_change, ..
             } => {
-                let label = self
-                    .model_history
+                self.model_history
                     .redo(model)
                     .expect("each undone model entry has an undone model step");
+                let label = entry.label();
                 if let Some(change) = selection_change {
                     *selection = change.1.clone();
                 }
@@ -370,7 +369,7 @@ impl EditHistory {
             HistoryEntry::Selection { after, .. } => {
                 *selection = (**after).clone();
                 UndoOutcome {
-                    label: SELECTION_LABEL.to_string(),
+                    label: Message::new(status::step::SELECTION),
                     is_model_changed: false,
                 }
             }
@@ -389,6 +388,12 @@ impl EditHistory {
     /// past this point; undoing then makes the model modified again.
     pub fn mark_saved(&mut self) {
         self.saved_serial = self.current_serial();
+    }
+
+    /// The model holds work that no file has: restored from an autosave. It counts as
+    /// modified until the next [`EditHistory::mark_saved`], whatever is undone.
+    pub fn mark_unsaved(&mut self) {
+        self.saved_serial = u64::MAX;
     }
 }
 
@@ -440,7 +445,7 @@ mod tests {
             history.note_selection(&selection);
         }
         let outcome = history.undo(&mut model, &mut selection).unwrap();
-        assert_eq!(outcome.label, "Selection");
+        assert_eq!(outcome.label, Message::new(status::step::SELECTION));
         assert!(!outcome.is_model_changed);
         assert_eq!(
             selection,
@@ -461,7 +466,12 @@ mod tests {
         let mut selection = points(&[0]);
         let commands = move_to(&model, 0, DVec3::Y);
         history
-            .execute(&mut model, &mut selection, "Move points", commands)
+            .execute(
+                &mut model,
+                &mut selection,
+                Message::new(status::step::MOVE_POINTS),
+                commands,
+            )
             .unwrap();
         assert!(history.is_modified());
         selection = points(&[1]);
@@ -469,11 +479,11 @@ mod tests {
 
         assert_eq!(
             history.undo(&mut model, &mut selection).unwrap().label,
-            "Selection"
+            Message::new(status::step::SELECTION)
         );
         assert_eq!(selection, points(&[0]));
         let outcome = history.undo(&mut model, &mut selection).unwrap();
-        assert_eq!(outcome.label, "Move points");
+        assert_eq!(outcome.label, Message::new(status::step::MOVE_POINTS));
         assert!(outcome.is_model_changed);
         assert_eq!(
             model.vertex(VertexId(0)).unwrap().world_position,
@@ -482,7 +492,7 @@ mod tests {
         assert!(!history.is_modified());
         assert_eq!(
             history.undo(&mut model, &mut selection).unwrap().label,
-            "Selection",
+            Message::new(status::step::SELECTION),
             "the selection change made before the move"
         );
         assert!(selection.is_empty());
@@ -498,7 +508,12 @@ mod tests {
         let (mut model, mut history, mut selection) = two_points();
         let commands = move_to(&model, 1, DVec3::Z);
         history
-            .execute(&mut model, &mut selection, "Move points", commands)
+            .execute(
+                &mut model,
+                &mut selection,
+                Message::new(status::step::MOVE_POINTS),
+                commands,
+            )
             .unwrap();
         history.undo(&mut model, &mut selection).unwrap();
         assert!(history.can_redo(&selection));
@@ -520,7 +535,7 @@ mod tests {
             .execute(
                 &mut model,
                 &mut selection,
-                "Delete points",
+                crate::editing::test_step("Delete points"),
                 vec![ModelCommand::RemoveVertex { id: VertexId(1) }],
             )
             .unwrap();
@@ -534,7 +549,7 @@ mod tests {
         );
         assert_eq!(
             history.undo(&mut model, &mut selection).unwrap().label,
-            "Selection"
+            Message::new(status::step::SELECTION)
         );
         assert!(selection.is_empty());
     }
@@ -545,7 +560,12 @@ mod tests {
         assert!(!history.is_modified());
         let commands = move_to(&model, 0, DVec3::Y);
         history
-            .execute(&mut model, &mut selection, "Move points", commands)
+            .execute(
+                &mut model,
+                &mut selection,
+                Message::new(status::step::MOVE_POINTS),
+                commands,
+            )
             .unwrap();
         history.mark_saved();
         assert!(!history.is_modified());
@@ -561,7 +581,7 @@ mod tests {
         let error = history.execute(
             &mut model,
             &mut selection,
-            "Add point",
+            crate::editing::test_step("Add point"),
             vec![ModelCommand::add_vertex(
                 VertexId(0),
                 Vertex::at(DVec3::ONE),
@@ -579,10 +599,22 @@ mod tests {
         for k in 1..=5 {
             let commands = move_to(&model, 0, DVec3::Y * k as f64);
             history
-                .execute(&mut model, &mut selection, &format!("Move {k}"), commands)
+                .execute(
+                    &mut model,
+                    &mut selection,
+                    crate::editing::test_step(&format!("Move {k}")),
+                    commands,
+                )
                 .unwrap();
         }
-        assert_eq!(history.labels(), ["Move 3", "Move 4", "Move 5"]);
+        assert_eq!(
+            history
+                .labels()
+                .iter()
+                .map(Message::resolve)
+                .collect::<Vec<_>>(),
+            ["Move 3", "Move 4", "Move 5"]
+        );
         for _ in 0..3 {
             history.undo(&mut model, &mut selection).unwrap();
         }
@@ -596,7 +628,10 @@ mod tests {
             "the oldest kept state is not the file as opened"
         );
         assert_eq!(history.position(), 0);
-        assert_eq!(history.next_redo_label(), Some("Move 3"));
+        assert_eq!(
+            history.next_redo_label(),
+            Some(crate::editing::test_step("Move 3"))
+        );
     }
 
     #[test]
@@ -605,15 +640,33 @@ mod tests {
         for k in 1..=3 {
             let commands = move_to(&model, 1, DVec3::Z * k as f64);
             history
-                .execute(&mut model, &mut selection, &format!("Move {k}"), commands)
+                .execute(
+                    &mut model,
+                    &mut selection,
+                    crate::editing::test_step(&format!("Move {k}")),
+                    commands,
+                )
                 .unwrap();
         }
         history.undo(&mut model, &mut selection).unwrap();
         history.undo(&mut model, &mut selection).unwrap();
-        assert_eq!(history.labels(), ["Move 1", "Move 2", "Move 3"]);
+        assert_eq!(
+            history
+                .labels()
+                .iter()
+                .map(Message::resolve)
+                .collect::<Vec<_>>(),
+            ["Move 1", "Move 2", "Move 3"]
+        );
         assert_eq!(history.position(), 1);
-        assert_eq!(history.next_undo_label(), Some("Move 1"));
-        assert_eq!(history.next_redo_label(), Some("Move 2"));
+        assert_eq!(
+            history.next_undo_label(),
+            Some(crate::editing::test_step("Move 1"))
+        );
+        assert_eq!(
+            history.next_redo_label(),
+            Some(crate::editing::test_step("Move 2"))
+        );
     }
 
     #[test]
@@ -625,7 +678,12 @@ mod tests {
         history.hold_selection(&selection);
         let commands = move_to(&model, 1, DVec3::Y);
         history
-            .execute(&mut model, &mut selection, "Move points", commands)
+            .execute(
+                &mut model,
+                &mut selection,
+                Message::new(status::step::MOVE_POINTS),
+                commands,
+            )
             .unwrap();
         history.undo(&mut model, &mut selection).unwrap();
         assert_eq!(selection, points(&[0]), "one undo: the edit and the pick");
@@ -638,7 +696,7 @@ mod tests {
         history.release_held_selection(&selection);
         assert_eq!(
             history.undo(&mut model, &mut selection).unwrap().label,
-            "Selection",
+            Message::new(status::step::SELECTION),
             "a held change without an edit is a step of its own"
         );
         assert_eq!(selection, points(&[1]));

@@ -11,4 +11,6 @@ pub mod project;
 pub mod reports;
 pub mod selection;
 pub mod ui;
+#[cfg(test)]
+mod user_docs;
 pub mod viewport;

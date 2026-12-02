@@ -128,10 +128,6 @@ pub(crate) fn direction(axis: DVec3) -> String {
     format!("({} {} {})", exact(axis.x), exact(axis.y), exact(axis.z))
 }
 
-/// The rule of [`is_valid_word`] in words, for messages that turn a name down.
-pub const WORD_RULES: &str =
-    "no spaces, quotes, brackets, `;`, `,`, `/`, `$` or `#`, and not a number";
-
 /// True if `name` can be written as a bare dictionary word: not empty, not a number, and
 /// none of the characters that end a word or start something else in a dictionary
 /// (brackets, quotes, `;`, `,`, `$` and `#`), nor `/` and `\`, which scope variables. The one

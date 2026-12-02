@@ -17,7 +17,8 @@ use crate::editing::patches::{
     PatchTarget, commands_to_assign, commands_to_unassign, default_patch_name, faces_of_keys,
 };
 use crate::selection::ElementKind;
-use diagnostics::{Severity, count_text};
+use diagnostics::Severity;
+use text_src::{Message, ReportId, labels, report, status};
 
 /// The block side of a face: the block, its two directions in the face, and for each the
 /// edge on the face that the direction marks follow.
@@ -79,9 +80,9 @@ impl ViewportApp {
         let [key] = candidates.as_slice() else {
             self.notices.post(
                 Severity::Note,
-                format!(
-                    "Select one face to edit (the face filter helps); {} selected.",
-                    count_text(candidates.len(), "face is", "faces are")
+                Message::new(report::faces::SELECT_ONE_FACE).with_text(
+                    "faces",
+                    Message::new(report::count::FACES_ARE).with("n", candidates.len()),
                 ),
             );
             return;
@@ -167,7 +168,7 @@ impl ViewportApp {
     pub(super) fn face_window_commands(
         &self,
         window: &FaceWindow,
-    ) -> Result<Vec<ModelCommand>, String> {
+    ) -> Result<Vec<ModelCommand>, Message<ReportId>> {
         let Some(document) = &self.document else {
             return Ok(Vec::new());
         };
@@ -237,24 +238,31 @@ impl ViewportApp {
         };
         let mut problems = Vec::new();
         let (mut is_open, mut is_applied, mut is_cancelled) = (true, false, false);
-        egui::Window::new("Edit face")
+        egui::Window::new(text_src::label(labels::edit_face::EDIT_FACE))
             .id(egui::Id::new("edit_face_window"))
             .open(&mut is_open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
             .show(ctx, |ui| {
+                crate::ui::help::window_area(ui, text_src::help::edit_face::WINDOW);
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("patch").strong());
+                    ui.label(
+                        egui::RichText::new(text_src::label(labels::edit_face::PATCH)).strong(),
+                    );
                     if window.is_internal {
                         ui.label(
-                            egui::RichText::new("internal: between two blocks, no patch").weak(),
+                            egui::RichText::new(text_src::label(
+                                labels::edit_face::INTERNAL_BETWEEN_TWO_BLOCKS_NO,
+                            ))
+                            .weak(),
                         );
                     } else {
-                        let shown = window
-                            .patch
-                            .clone()
-                            .unwrap_or_else(|| format!("{default} (default)"));
+                        let shown = window.patch.clone().unwrap_or_else(|| {
+                            Message::new(labels::edit_face::DEFAULT_PATCH)
+                                .with("name", &default)
+                                .resolve()
+                        });
                         egui::ComboBox::from_id_salt("edit_face_patch")
                             .selected_text(shown)
                             .width(150.0)
@@ -269,7 +277,9 @@ impl ViewportApp {
                                 ui.selectable_value(
                                     &mut window.patch,
                                     None,
-                                    format!("{default} (default)"),
+                                    Message::new(labels::edit_face::DEFAULT_PATCH)
+                                        .with("name", &default)
+                                        .resolve(),
                                 );
                             });
                     }
@@ -293,29 +303,30 @@ impl ViewportApp {
                             ui.add_space(4.0);
                         }
                         ui.label(
-                            egui::RichText::new(
-                                "Counts and grading belong to the block's directions and carry \
-                                 over to the blocks sharing edges.",
-                            )
+                            egui::RichText::new(text_src::label(
+                                labels::edit_face::COUNTS_AND_GRADING_BELONG_TO,
+                            ))
                             .small()
                             .weak(),
                         );
                     }
                     None => {
                         ui.label(
-                            egui::RichText::new("A face in no block has no cells.")
-                                .small()
-                                .weak(),
+                            egui::RichText::new(text_src::label(
+                                labels::edit_face::FACE_IN_NO_BLOCK_HAS,
+                            ))
+                            .small()
+                            .weak(),
                         );
                     }
                 }
                 if let Err(problem) = &preview {
                     let colour = crate::reports::severity_colour(ui.visuals(), Severity::Warning);
-                    ui.label(egui::RichText::new(problem).small().color(colour));
+                    ui.label(egui::RichText::new(problem.resolve()).small().color(colour));
                 }
                 ui.horizontal(|ui| {
-                    is_applied = ui.button("Apply").clicked();
-                    is_cancelled = ui.button("Cancel").clicked();
+                    is_applied = ui.button(text_src::label(labels::common::APPLY)).clicked();
+                    is_cancelled = ui.button(text_src::label(labels::common::CANCEL)).clicked();
                 });
             });
         for problem in problems {
@@ -347,27 +358,29 @@ impl ViewportApp {
         if commands.is_empty() {
             return;
         }
-        if self.apply_edit("Edit face", commands) {
-            let patch = window
-                .patch
-                .clone()
-                .unwrap_or_else(|| "the default patch".to_string());
-            let text = match &window.side {
-                Some(side) => format!(
-                    "Face set: {}, x{} {} and x{} {} cells.",
-                    if window.is_internal {
-                        "internal".to_string()
-                    } else {
-                        format!("in {patch}")
-                    },
-                    side.directions[0] + 1,
-                    window.counts[0],
-                    side.directions[1] + 1,
-                    window.counts[1]
-                ),
-                None => format!("Face set: in {patch}."),
+        if self.apply_edit(Message::new(status::step::EDIT_FACE), commands) {
+            let patch = match &window.patch {
+                Some(name) => Message::new(report::common::AS_GIVEN).with("text", name),
+                None => Message::new(report::common::DEFAULT_PATCH),
             };
-            self.notices.post(Severity::Note, text);
+            let message = match &window.side {
+                Some(side) => Message::new(if window.is_internal {
+                    report::faces::FACE_SET_INTERNAL_CELLS
+                } else {
+                    report::faces::FACE_SET_IN_PATCH_CELLS
+                })
+                .with("first_direction", side.directions[0] + 1)
+                .with("first_cells", window.counts[0])
+                .with("second_direction", side.directions[1] + 1)
+                .with("second_cells", window.counts[1]),
+                None => Message::new(report::faces::FACE_SET_IN_PATCH),
+            };
+            let message = if window.is_internal && window.side.is_some() {
+                message
+            } else {
+                message.with_text("patch", patch)
+            };
+            self.notices.post(Severity::Note, message);
         }
     }
 }

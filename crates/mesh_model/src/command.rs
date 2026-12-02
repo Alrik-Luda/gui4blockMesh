@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::element::{Block, ChangeState, Face, Line, Patch, Settings, Vertex};
 use crate::ids::{BlockId, ElementKey, FaceId, LineId, VertexId};
 use crate::model::BlockMeshModel;
+use text_src::{Message, ReportId, report};
 
 /// How a command updates the change flag of the element it touches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,26 +58,43 @@ pub enum CommandError {
     EmptyPatchName,
 }
 
+impl CommandError {
+    /// What went wrong, as a message.
+    pub fn message(&self) -> Message<ReportId> {
+        match self {
+            Self::AlreadyExists(key) => {
+                Message::new(report::edit::ALREADY_EXISTS).with_text("element", key.message())
+            }
+            Self::NotFound(key) => {
+                Message::new(report::edit::NOT_FOUND).with_text("element", key.message())
+            }
+            Self::MissingVertex(v) => Message::new(report::edit::POINT_MISSING).with("point", v),
+            Self::SameEndpoints => Message::new(report::edit::SAME_ENDPOINTS),
+            Self::DuplicateLine(l) => Message::new(report::edit::DUPLICATE_LINE).with("line", l),
+            Self::VertexStillUsed { vertex, line } => Message::new(report::edit::POINT_STILL_USED)
+                .with("point", vertex)
+                .with("line", line),
+            Self::BadFaceVertices => Message::new(report::edit::BAD_FACE_POINTS),
+            Self::FaceSideHasNoLine { from, to } => {
+                Message::new(report::edit::FACE_SIDE_WITHOUT_LINE)
+                    .with("from", from)
+                    .with("to", to)
+            }
+            Self::DuplicateFace(face) => {
+                Message::new(report::edit::DUPLICATE_FACE).with("face", face)
+            }
+            Self::BlockSideNotClosed { side } => {
+                Message::new(report::edit::BLOCK_SIDE_NOT_CLOSED).with("side", side)
+            }
+            Self::BadBlock => Message::new(report::edit::BAD_BLOCK),
+            Self::EmptyPatchName => Message::new(report::edit::EMPTY_PATCH_NAME),
+        }
+    }
+}
+
 impl std::fmt::Display for CommandError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::AlreadyExists(key) => write!(f, "{key:?} already exists"),
-            Self::NotFound(key) => write!(f, "{key:?} does not exist"),
-            Self::MissingVertex(v) => write!(f, "point {v} does not exist"),
-            Self::SameEndpoints => write!(f, "a line needs two different points"),
-            Self::DuplicateLine(l) => write!(f, "line {l} already joins these points"),
-            Self::VertexStillUsed { vertex, line } => {
-                write!(f, "point {vertex} is still used by line {line}")
-            }
-            Self::BadFaceVertices => write!(f, "a face needs 3 or 4 different points"),
-            Self::FaceSideHasNoLine { from, to } => {
-                write!(f, "no line between {from} and {to}: close the face first")
-            }
-            Self::DuplicateFace(face) => write!(f, "face {face} already has this outline"),
-            Self::BlockSideNotClosed { side } => write!(f, "block side {side} is not closed"),
-            Self::BadBlock => write!(f, "a block needs 4+ different points and cells >= 1"),
-            Self::EmptyPatchName => write!(f, "a patch needs a name"),
-        }
+        f.write_str(&self.message().resolve())
     }
 }
 

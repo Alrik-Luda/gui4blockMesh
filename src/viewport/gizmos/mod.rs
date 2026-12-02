@@ -17,9 +17,11 @@ pub mod ball;
 pub mod cube;
 pub mod transform;
 
+use crate::ui::help::HelpHover;
 use glam::{DVec2, DVec3};
 
 use super::camera::RollDirection;
+use text_src::help;
 
 /// Which orientation gizmo the 3D view shows at the bottom of its controls side.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -108,11 +110,11 @@ pub fn show_turn_arrows(
             visuals.text_color().gamma_multiply(0.7)
         };
         draw_turn_arrow(painter, rect, direction, egui::Stroke::new(1.5, colour));
-        let tip = match direction {
-            RollDirection::Clockwise => "Turn the view 90° clockwise",
-            RollDirection::CounterClockwise => "Turn the view 90° counter-clockwise",
+        let tip_id = match direction {
+            RollDirection::Clockwise => help::view_gizmos::TURN_CLOCKWISE,
+            RollDirection::CounterClockwise => help::view_gizmos::TURN_COUNTER_CLOCKWISE,
         };
-        if response.on_hover_text(tip).clicked() {
+        if response.help(tip_id).clicked() {
             clicked = Some(direction);
         }
     }

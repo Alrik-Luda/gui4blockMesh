@@ -12,6 +12,7 @@
 //! commits it and leaves, `Tab` commits it and goes on, `Esc` leaves without committing.
 //! During a drag the fields show what the drag does.
 
+use crate::ui::help::HelpHover;
 use glam::DVec3;
 
 use super::ViewportApp;
@@ -20,6 +21,7 @@ use crate::editing::{Axis, MIN_SCALE_FACTOR, PointMap, TransformConstraint, scal
 use crate::ui::overlay::{OverlayEdge, OverlayLayout, OverlaySide};
 use crate::viewport::gizmos::transform::{GizmoKind, axis_colour};
 use diagnostics::Severity;
+use text_src::{Message, help, labels, report, status};
 
 /// Width of the text fields in the tool dialog, in points.
 const DIALOG_FIELD_WIDTH: f32 = 96.0;
@@ -231,9 +233,9 @@ impl ViewportApp {
         let constraint = self.effective_constraint();
         let lock = match (constraint.label(), operation) {
             (Some(lock), _) => lock,
-            (None, GizmoKind::Move) => "free (in the view plane)".to_string(),
-            (None, GizmoKind::Rotate) => "free (about the view direction)".to_string(),
-            (None, GizmoKind::Scale) => "free (all axes alike)".to_string(),
+            (None, GizmoKind::Move) => Message::new(status::window::tool::FREE_MOVE).resolve(),
+            (None, GizmoKind::Rotate) => Message::new(status::window::tool::FREE_ROTATE).resolve(),
+            (None, GizmoKind::Scale) => Message::new(status::window::tool::FREE_SCALE).resolve(),
         };
         let grid_text = match (self.transform_pivot(), constraint, operation) {
             (
@@ -247,7 +249,12 @@ impl ViewportApp {
                     .as_ref()
                     .map_or(self.panes.active(), |d| d.pane);
                 let step = self.grid_step_at(self.panes.camera(pane), at) / self.metres_per_unit();
-                Some(format!("Grid: {} {}", field_text(step), self.unit_label()))
+                Some(
+                    Message::new(labels::tool_dialog::GRID)
+                        .with("step", field_text(step))
+                        .with("unit", self.unit_label())
+                        .resolve(),
+                )
             }
             _ => None,
         };
@@ -255,6 +262,7 @@ impl ViewportApp {
         let mut committed: Option<(usize, String)> = None;
         let mut next_focus: Option<DialogFocus> = None;
         egui::Area::new(id).fixed_pos(place.min).show(ctx, |ui| {
+            crate::ui::help::window_area(ui, text_src::help::tool_dialog::WINDOW);
             egui::Frame::popup(ui.style())
                 .multiply_with_opacity(0.95)
                 .show(ui, |ui| {
@@ -262,9 +270,9 @@ impl ViewportApp {
                     ui.label(egui::RichText::new(title).strong());
                     if has_mode {
                         let mode_text = if is_absolute {
-                            "Absolute (pivot position)"
+                            text_src::label(labels::tool_dialog::ABSOLUTE_PIVOT_POSITION)
                         } else {
-                            "Δ Relative move"
+                            text_src::label(labels::tool_dialog::RELATIVE_MOVE)
                         };
                         let mode = ui.add(egui::Button::new(mode_text).selected(is_absolute));
                         self.transform.dialog.mode_id = Some(mode.id);
@@ -321,39 +329,58 @@ impl ViewportApp {
                             ui.label(egui::RichText::new(unit).weak());
                         });
                     }
-                    ui.label(egui::RichText::new(format!("Lock: {lock}")).small().weak());
+                    ui.label(
+                        egui::RichText::new(
+                            Message::new(labels::tool_dialog::LOCK)
+                                .with("lock", &lock)
+                                .resolve(),
+                        )
+                        .small()
+                        .weak(),
+                    );
                     ui.separator();
                     match operation {
                         GizmoKind::Move => {
                             ui.label(
-                                egui::RichText::new("Snap while Ctrl is held:")
-                                    .small()
-                                    .weak(),
+                                egui::RichText::new(text_src::label(
+                                    labels::tool_dialog::SNAP_WHILE_CTRL_IS_HELD,
+                                ))
+                                .small()
+                                .weak(),
                             );
                             let dialog = &mut self.transform.dialog;
-                            ui.checkbox(&mut dialog.snaps_to_points, "to points");
-                            ui.checkbox(&mut dialog.snaps_to_geometry, "to geometry surfaces")
-                                .on_hover_text(
-                                    "Onto a vertex, else an edge, else the face of a geometry \
-                                     surface under the cursor. Points of the model come first.",
-                                );
-                            ui.checkbox(&mut dialog.snaps_to_grid, "to the grid (with a lock)");
+                            ui.checkbox(
+                                &mut dialog.snaps_to_points,
+                                text_src::label(labels::tool_dialog::TO_POINTS),
+                            );
+                            ui.checkbox(
+                                &mut dialog.snaps_to_geometry,
+                                text_src::label(labels::tool_dialog::TO_GEOMETRY_SURFACES),
+                            )
+                            .help(help::tool_dialog::SNAP_TO_GEOMETRY);
+                            ui.checkbox(
+                                &mut dialog.snaps_to_grid,
+                                text_src::label(labels::tool_dialog::TO_GRID_WITH_LOCK),
+                            );
                             if let Some(step) = grid_text.as_ref() {
                                 ui.label(egui::RichText::new(step).small().weak());
                             }
                         }
                         GizmoKind::Rotate => {
                             ui.label(
-                                egui::RichText::new("Ctrl while dragging: steps of 15°")
-                                    .small()
-                                    .weak(),
+                                egui::RichText::new(text_src::label(
+                                    labels::tool_dialog::CTRL_WHILE_DRAGGING_STEPS_OF_2,
+                                ))
+                                .small()
+                                .weak(),
                             );
                             if let Some(turn) = view_turn {
                                 ui.label(
-                                    egui::RichText::new(format!(
-                                        "Turning {}° about the view direction",
-                                        field_text(turn)
-                                    ))
+                                    egui::RichText::new(
+                                        Message::new(status::window::tool::TURNING)
+                                            .with("angle", field_text(turn))
+                                            .resolve(),
+                                    )
                                     .small()
                                     .weak(),
                                 );
@@ -361,17 +388,21 @@ impl ViewportApp {
                         }
                         GizmoKind::Scale => {
                             ui.label(
-                                egui::RichText::new("Ctrl while dragging: steps of 0.1")
-                                    .small()
-                                    .weak(),
+                                egui::RichText::new(text_src::label(
+                                    labels::tool_dialog::CTRL_WHILE_DRAGGING_STEPS_OF,
+                                ))
+                                .small()
+                                .weak(),
                             );
                         }
                     }
                     if shown.is_none() {
                         ui.label(
-                            egui::RichText::new("Select something first.")
-                                .small()
-                                .weak(),
+                            egui::RichText::new(text_src::label(
+                                labels::tool_dialog::SELECT_SOMETHING_FIRST,
+                            ))
+                            .small()
+                            .weak(),
                         );
                     }
                 });
@@ -398,8 +429,10 @@ impl ViewportApp {
     pub(super) fn commit_dialog_value(&mut self, index: usize, text: &str) {
         let Some(value) = parse_field(text) else {
             if !text.trim().is_empty() {
-                self.notices
-                    .post(Severity::Warning, format!("\"{text}\" is not a number."));
+                self.notices.post(
+                    Severity::Warning,
+                    Message::new(report::tools::NOT_A_NUMBER).with("text", text),
+                );
             }
             return;
         };
@@ -442,10 +475,8 @@ impl ViewportApp {
                 if value < MIN_SCALE_FACTOR {
                     self.notices.post(
                         Severity::Note,
-                        format!(
-                            "Scale factors stay at {MIN_SCALE_FACTOR:e} or more: nothing \
-                             collapses or mirrors."
-                        ),
+                        Message::new(report::tools::SCALE_FACTOR_MINIMUM)
+                            .with("minimum", format!("{:e}", MIN_SCALE_FACTOR)),
                     );
                 }
                 if value == 1.0 {

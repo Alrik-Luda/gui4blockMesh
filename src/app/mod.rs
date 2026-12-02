@@ -11,6 +11,7 @@
 //! joining automatically; `relations.rs` the relations and locks between edges and points,
 //! which every edit passes in [`ViewportApp::apply_edit`].
 
+mod autosave;
 mod block_window;
 mod blocks;
 mod couples_window;
@@ -31,6 +32,8 @@ mod records;
 mod regions;
 mod relations;
 mod replicate_window;
+#[cfg(feature = "screenshots")]
+pub mod screenshots;
 mod split_window;
 mod stacks;
 mod subdivide_tool;
@@ -47,7 +50,7 @@ pub const APP_TITLE: &str = concat!("gui4blockMesh ", env!("CARGO_PKG_VERSION"))
 use std::path::{Path, PathBuf};
 
 use self::preferences::PreferencesWindow;
-use diagnostics::{Report, ReportList, ReportSource, Severity, SeverityCounts, count_text};
+use diagnostics::{Report, ReportList, ReportSource, Severity, SeverityCounts};
 use glam::{DVec2, DVec3};
 use project_storage::{OrientationGizmoSetting, ProjectOverrides, StoreRoot, ThemeSetting};
 
@@ -80,6 +83,7 @@ use crate::viewport::camera::{CameraState, Projection};
 use crate::viewport::gizmos::OrientationGizmo;
 use crate::viewport::panes::{PaneId, PaneLayout, ViewPanes};
 use crate::viewport::scene::{DisplayMode, Highlight, Hovered, ModelScene, ViewOptions};
+use text_src::{Message, StatusId, report, status};
 
 /// Zoom factor of one `+` key press (`-` uses its inverse).
 const KEY_ZOOM_FACTOR: f64 = 0.8;
@@ -132,6 +136,11 @@ pub struct ViewportApp {
     session: ProjectSession,
     /// The dictionaries of a case folder, while the user picks one.
     case_choice: Option<CaseChoice>,
+    /// When the next autosave of unexported work is due, in seconds of egui's clock;
+    /// `None` while there is nothing to save.
+    autosave_due_at: Option<f64>,
+    /// Unexported work found for the dictionary just opened, while the user decides.
+    recovery: Option<crate::project::session::Recovery>,
     /// While orbiting: the model point the orbit turns around, or `None` for the target in
     /// the middle of the view.
     orbit_pivot: Option<DVec3>,
@@ -155,6 +164,8 @@ pub struct ViewportApp {
     history_key_hold: Option<HistoryKeyHold>,
     /// True while the History window is shown.
     is_history_window_open: bool,
+    /// The Help window.
+    help_window: crate::ui::help::HelpWindow,
     /// The history position the History window last scrolled to; it scrolls to the current
     /// step only when that changes, so the user can scroll freely in between.
     history_scrolled_to: Option<usize>,
@@ -243,6 +254,8 @@ impl Default for ViewportApp {
             is_title_stale: true,
             session: ProjectSession::without_storage(),
             case_choice: None,
+            autosave_due_at: None,
+            recovery: None,
             orbit_pivot: None,
             orbiting_pane: None,
             hovered_pane: None,
@@ -253,6 +266,7 @@ impl Default for ViewportApp {
             history_job: None,
             history_key_hold: None,
             is_history_window_open: false,
+            help_window: crate::ui::help::HelpWindow::default(),
             history_scrolled_to: None,
             transform: TransformSession::default(),
             stack_disc: StackDisc::default(),
@@ -313,6 +327,7 @@ impl ViewportApp {
         if let Some(root) = store_root {
             let (session, problems) = ProjectSession::load(root);
             app.session = session;
+            text_src::set_language(preferences::language_of(&app.session.settings().language));
             let preferences = &app.session.settings().viewport;
             app.panes = ViewPanes::new(
                 CameraState::home_for(
@@ -348,6 +363,8 @@ impl ViewportApp {
 
     /// Closes the open dictionary and shows the welcome screen again.
     fn close_document(&mut self) {
+        self.keep_unexported_work();
+        self.recovery = None;
         self.remember_view();
         self.document = None;
         self.scene = ModelScene::default();
@@ -384,11 +401,8 @@ impl ViewportApp {
         let mut found = foam_io::find_block_mesh_dicts(folder);
         match found.len() {
             0 => {
-                let message = format!(
-                    "{} has no blockMeshDict in system/, system/<region>/ or \
-                     constant/polyMesh/.",
-                    folder.display()
-                );
+                let message = Message::new(report::program::NO_DICTIONARY_IN_CASE)
+                    .with("folder", folder.display());
                 self.notices.post(Severity::Error, message.clone());
                 self.reports
                     .push(Report::new(Severity::Error, ReportSource::Program, message));
@@ -412,6 +426,7 @@ impl ViewportApp {
     pub fn open_path(&mut self, path: &Path) -> bool {
         match open_dictionary(path) {
             Ok(opened) => {
+                self.keep_unexported_work();
                 self.remember_view();
                 self.scene = self.scene_of(&opened.document.model);
                 self.relations.window = None;
@@ -455,14 +470,21 @@ impl ViewportApp {
                 let n_blocks = opened.document.model.iter_blocks().count();
                 self.notices.post(
                     worst_severity(counts),
-                    format!(
-                        "Opened {}: {}, {}, {}; {}.",
-                        short_path(path),
-                        count_text(n_blocks, "block", "blocks"),
-                        count_text(n_lines, "line", "lines"),
-                        count_text(n_points, "point", "points"),
-                        counts.summary_text()
-                    ),
+                    Message::new(report::program::OPENED)
+                        .with("path", short_path(path))
+                        .with_text(
+                            "blocks",
+                            Message::new(report::count::BLOCKS).with("n", n_blocks),
+                        )
+                        .with_text(
+                            "lines",
+                            Message::new(report::count::LINES).with("n", n_lines),
+                        )
+                        .with_text(
+                            "points",
+                            Message::new(report::count::POINTS).with("n", n_points),
+                        )
+                        .with_text("reports", counts.summary_message()),
                 );
                 if let Some(folder) = path.parent() {
                     self.browse_folder = folder.to_path_buf();
@@ -471,6 +493,7 @@ impl ViewportApp {
                 self.request_geometry();
                 self.refresh_relation_states();
                 self.is_title_stale = true;
+                self.look_for_recovery();
                 true
             }
             Err(error) => {
@@ -489,7 +512,11 @@ impl ViewportApp {
     /// step also holds whatever keeps them, and an edit they do not allow is refused as the
     /// preference and the `Alt` key say. Returns false, with a notice, if there is no model,
     /// the relations refuse, or a command fails; nothing changes then.
-    pub fn apply_edit(&mut self, label: &str, commands: Vec<mesh_model::ModelCommand>) -> bool {
+    pub fn apply_edit(
+        &mut self,
+        label: Message<StatusId>,
+        commands: Vec<mesh_model::ModelCommand>,
+    ) -> bool {
         let policy = self.relation_policy();
         self.apply_edit_with_policy(label, commands, policy)
     }
@@ -498,7 +525,7 @@ impl ViewportApp {
     /// as its preview ran; adding a relation never breaks others).
     pub(super) fn apply_edit_with_policy(
         &mut self,
-        label: &str,
+        label: Message<StatusId>,
         commands: Vec<mesh_model::ModelCommand>,
         policy: crate::editing::relations::ConflictPolicy,
     ) -> bool {
@@ -512,7 +539,7 @@ impl ViewportApp {
         {
             Ok(settled) => settled,
             Err(refusal) => {
-                let message = self.refusal_text(label, &refusal);
+                let message = self.refusal_text(&label, &refusal);
                 self.notices.post(Severity::Warning, message.clone());
                 self.reports.push(Report::new(
                     Severity::Warning,
@@ -528,7 +555,7 @@ impl ViewportApp {
         match self.history.execute(
             &mut document.model,
             &mut self.selection,
-            label,
+            label.clone(),
             std::mem::take(&mut settled.commands),
         ) {
             Ok(()) => {
@@ -537,7 +564,9 @@ impl ViewportApp {
                 true
             }
             Err(error) => {
-                let message = format!("{label} failed: {error}. Nothing was changed.");
+                let message = Message::new(report::program::EDIT_FAILED)
+                    .with_text("label", label)
+                    .with_text("error", error.message());
                 self.notices.post(Severity::Error, message.clone());
                 self.reports
                     .push(Report::new(Severity::Error, ReportSource::Program, message));
@@ -551,7 +580,7 @@ impl ViewportApp {
     /// is not done, the selection stays as it was.
     pub(super) fn apply_edit_selecting(
         &mut self,
-        label: &str,
+        label: Message<StatusId>,
         commands: Vec<mesh_model::ModelCommand>,
         selection_after: Selection,
     ) -> bool {
@@ -562,7 +591,7 @@ impl ViewportApp {
     /// [`Self::apply_edit_selecting`] with relations that conflict treated by `policy`.
     pub(super) fn apply_edit_selecting_with_policy(
         &mut self,
-        label: &str,
+        label: Message<StatusId>,
         commands: Vec<mesh_model::ModelCommand>,
         selection_after: Selection,
         policy: crate::editing::relations::ConflictPolicy,
@@ -604,24 +633,33 @@ impl ViewportApp {
         if deletion.is_empty() {
             self.notices.post(
                 Severity::Note,
-                "Select something to delete first.".to_string(),
+                Message::new(report::program::SELECT_TO_DELETE),
             );
             return;
         }
         let mut parts = Vec::new();
-        for (n, one, many) in [
-            (deletion.n_blocks, "block", "blocks"),
-            (deletion.n_faces, "face", "faces"),
-            (deletion.n_lines, "edge", "edges"),
-            (deletion.n_points, "point", "points"),
+        for (n, count_id) in [
+            (deletion.n_blocks, report::count::BLOCKS),
+            (deletion.n_faces, report::count::FACES),
+            (deletion.n_lines, report::count::EDGES),
+            (deletion.n_points, report::count::POINTS),
         ] {
             if n > 0 {
-                parts.push(count_text(n, one, many));
+                parts.push(Message::new(count_id).with("n", n));
             }
         }
-        if self.apply_edit_selecting("Delete", deletion.commands, Selection::default()) {
-            self.notices
-                .post(Severity::Note, format!("Deleted {}.", parts.join(", ")));
+        if self.apply_edit_selecting(
+            Message::new(status::step::DELETE),
+            deletion.commands,
+            Selection::default(),
+        ) {
+            self.notices.post(
+                Severity::Note,
+                Message::new(report::program::DELETED).with_text(
+                    "parts",
+                    text_src::joined(parts, report::common::LIST_COMMA).expect("not empty"),
+                ),
+            );
         }
     }
 
@@ -697,7 +735,7 @@ impl ViewportApp {
     }
 
     /// The notice shown now, if any.
-    pub fn notice_text(&self) -> Option<&str> {
+    pub fn notice_text(&self) -> Option<String> {
         self.notices.current_text()
     }
 
@@ -718,12 +756,13 @@ impl ViewportApp {
         self.reports.extend(problem);
         for clash in self.keymap.clashes() {
             let names: Vec<&str> = clash.actions.iter().map(|a| a.menu_item()).collect();
-            let message = format!(
-                "{} is bound to {}; it does \"{}\".",
-                clash.chord.to_text(),
-                names.join(" and "),
-                names[0]
-            );
+            let message = Message::new(report::program::KEY_CLASH)
+                .with("key", clash.chord.to_text())
+                .with_text(
+                    "actions",
+                    text_src::joined_names(&names, report::common::LIST_AND).expect("not empty"),
+                )
+                .with("action", names[0]);
             self.notices.post(Severity::Warning, message.clone());
             self.reports.push(Report::new(
                 Severity::Warning,
@@ -760,7 +799,9 @@ impl ViewportApp {
                 self.document.is_some() && !self.is_busy() && self.history.can_redo(&self.selection)
             }
             InputAction::ShowHistory => self.document.is_some(),
-            InputAction::ShowPreferences => true,
+            InputAction::ShowPreferences
+            | InputAction::ShowHelp
+            | InputAction::ShowHelpContents => true,
             InputAction::DeleteSelection => self.document.is_some() && !self.selection.is_empty(),
             InputAction::ToggleMoveTool
             | InputAction::ToggleRotateTool
@@ -897,6 +938,7 @@ impl ViewportApp {
             InputAction::ShowPreferences => self.toggle_preferences_window(),
             InputAction::ExportDictionary => self.begin_export(None),
             InputAction::Quit => {
+                self.keep_unexported_work();
                 self.remember_view();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -905,6 +947,10 @@ impl ViewportApp {
                 self.request_history_steps(action == InputAction::Undo, 1, now);
             }
             InputAction::ShowHistory => self.is_history_window_open = true,
+            InputAction::ShowHelp => self
+                .help_window
+                .open_on(crate::ui::help::under_pointer(ctx)),
+            InputAction::ShowHelpContents => self.help_window.open_on(None),
             InputAction::DeleteSelection => self.delete_selection(),
             InputAction::FitView if !self.selection.is_empty() => {
                 let (pane, mut to) = self.active_end_camera();
@@ -967,24 +1013,29 @@ impl ViewportApp {
             }
             InputAction::ToggleProjection => {
                 let camera = self.panes.camera_mut(self.panes.active());
-                let (projection, word) = match camera.projection {
-                    Projection::Perspective => (Projection::Orthographic, "Orthographic"),
-                    Projection::Orthographic => (Projection::Perspective, "Perspective"),
+                let (projection, message_id) = match camera.projection {
+                    Projection::Perspective => {
+                        (Projection::Orthographic, report::view::ORTHOGRAPHIC)
+                    }
+                    Projection::Orthographic => {
+                        (Projection::Perspective, report::view::PERSPECTIVE)
+                    }
                 };
                 camera.projection = projection;
                 let hint = self.key_hint(ctx, InputAction::ToggleProjection);
                 self.notices
-                    .post(Severity::Note, format!("{word} view{hint}."));
+                    .post(Severity::Note, Message::new(message_id).with("hint", hint));
             }
             InputAction::ToggleRotationLock => {
                 self.is_rotation_locked = !self.is_rotation_locked;
                 let hint = self.key_hint(ctx, InputAction::ToggleRotationLock);
-                let text = if self.is_rotation_locked {
-                    format!("Rotation locked: orbiting pans{hint}.")
+                let message = Message::new(if self.is_rotation_locked {
+                    report::view::ROTATION_LOCKED
                 } else {
-                    format!("Rotation unlocked{hint}.")
-                };
-                self.notices.post(Severity::Note, text);
+                    report::view::ROTATION_UNLOCKED
+                });
+                self.notices
+                    .post(Severity::Note, message.with("hint", hint));
             }
             InputAction::CycleOrbitMode => {
                 let orbit_mode = self.panes.main().orbit_mode.next();
@@ -998,7 +1049,9 @@ impl ViewportApp {
                 let hint = self.key_hint(ctx, InputAction::CycleOrbitMode);
                 self.notices.post(
                     Severity::Note,
-                    format!("Orbit: {}{hint}.", orbit_mode.label()),
+                    Message::new(report::view::ORBIT)
+                        .with("mode", orbit_mode.label())
+                        .with("hint", hint),
                 );
             }
             InputAction::SwapOverlaySides => {
@@ -1041,28 +1094,26 @@ impl ViewportApp {
             }
             InputAction::ToggleRegionColours => {
                 self.view_options.colours_by_region = !self.view_options.colours_by_region;
-                let by = if self.view_options.colours_by_region {
-                    "region"
+                let message = Message::new(if self.view_options.colours_by_region {
+                    report::view::COLOURED_BY_REGION
                 } else {
-                    "patch"
-                };
+                    report::view::COLOURED_BY_PATCH
+                });
                 let hint = self.key_hint(ctx, InputAction::ToggleRegionColours);
                 self.notices
-                    .post(Severity::Note, format!("Faces coloured by {by}{hint}."));
+                    .post(Severity::Note, message.with("hint", hint));
             }
             InputAction::ToggleInternalFaces => {
                 self.view_options.show_internal_faces = !self.view_options.show_internal_faces;
                 if self.view_options.mode != DisplayMode::XRay {
-                    let state = if self.view_options.show_internal_faces {
-                        "shown"
+                    let message = Message::new(if self.view_options.show_internal_faces {
+                        report::view::INTERNAL_FACES_SHOWN
                     } else {
-                        "hidden"
-                    };
+                        report::view::INTERNAL_FACES_HIDDEN
+                    });
                     let hint = self.key_hint(ctx, InputAction::SetDisplayMode(DisplayMode::XRay));
-                    self.notices.post(
-                        Severity::Note,
-                        format!("Internal faces are {state} in X-ray{hint}."),
-                    );
+                    self.notices
+                        .post(Severity::Note, message.with("hint", hint));
                 }
             }
             InputAction::ToggleReportsPanel => {
@@ -1202,14 +1253,18 @@ impl ViewportApp {
         self.apply_theme(&ctx);
         let is_modal_open = self.file_dialog.is_some()
             || self.export_preview.is_some()
-            || self.case_choice.is_some();
+            || self.case_choice.is_some()
+            || self.is_recovery_open();
         if ctx.input(|i| i.viewport().close_requested()) {
+            self.keep_unexported_work();
             self.remember_view();
         }
         self.poll_history_job(&ctx);
+        self.autosave_if_due(&ctx);
         self.poll_geometry_job(&ctx);
         self.maintain_pivot();
         self.relations.is_alt_held = ctx.input(|i| i.modifiers.alt);
+        crate::ui::help::begin_frame(&ctx, &self.keymap);
         let is_capturing_key = self.capture_key_for_binding(&ctx);
         let presses = if is_modal_open || is_capturing_key {
             Vec::new()
@@ -1298,11 +1353,20 @@ impl ViewportApp {
             .resizable(true)
             .default_size(REPORTS_PANEL_HEIGHT)
             .show_collapsible(ui, &mut is_reports_open, |ui| {
+                crate::ui::help::panel_area(ui, text_src::help::reports::WINDOW);
                 clicked_report = self.reports_panel.show(ui, &self.reports);
             });
         self.reports_panel.is_open = is_reports_open || is_counts_clicked;
         let viewport_rect = egui::CentralPanel::default()
             .show(ui, |ui| {
+                crate::ui::help::panel_area(
+                    ui,
+                    if self.document.is_some() {
+                        text_src::help::viewport::WINDOW
+                    } else {
+                        text_src::help::welcome::WINDOW
+                    },
+                );
                 if self.document.is_some() {
                     self.show_viewport(ui)
                 } else {
@@ -1319,6 +1383,7 @@ impl ViewportApp {
         self.show_file_dialog(&ctx);
         self.show_export_dialog(&ctx);
         self.show_case_choice(&ctx);
+        self.show_recovery_dialog(&ctx);
         self.show_patch_editor(&ctx);
         self.show_block_window(&ctx);
         self.show_edge_window(&ctx);
@@ -1336,6 +1401,7 @@ impl ViewportApp {
         self.show_preferences_window(&ctx);
         self.show_new_group_window(&ctx);
         self.show_history_window(&ctx);
+        self.help_window.show(&ctx, &self.keymap);
         self.show_busy_banner(&ctx);
 
         if self.is_busy() {

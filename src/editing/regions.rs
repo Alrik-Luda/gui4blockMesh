@@ -4,8 +4,9 @@
 
 use std::collections::BTreeSet;
 
-use dialects::openfoam14::{WORD_RULES, is_valid_word};
+use dialects::openfoam14::is_valid_word;
 use mesh_model::{BlockId, BlockMeshModel, ModelCommand};
+use text_src::{Message, ReportId, report};
 
 /// The region names in use, sorted.
 pub fn region_names(model: &BlockMeshModel) -> Vec<String> {
@@ -18,11 +19,15 @@ pub fn region_names(model: &BlockMeshModel) -> Vec<String> {
 }
 
 /// What is wrong with `name` as a region name, if anything: it must be one dictionary word.
-pub fn region_name_problem(name: &str) -> Option<String> {
+pub fn region_name_problem(name: &str) -> Option<Message<ReportId>> {
     if name.is_empty() {
-        return Some("A region needs a name.".to_string());
+        return Some(Message::new(report::regions::NAME_MISSING));
     }
-    (!is_valid_word(name)).then(|| format!("\"{name}\" is not a single word ({WORD_RULES})."))
+    (!is_valid_word(name)).then(|| {
+        Message::new(report::edit::NOT_A_SINGLE_WORD)
+            .with("name", name)
+            .with_text("rules", Message::new(report::edit::WORD_RULES))
+    })
 }
 
 /// What setting a region changed.
@@ -40,7 +45,7 @@ pub fn commands_to_set_region(
     model: &BlockMeshModel,
     blocks: &[BlockId],
     region: Option<&str>,
-) -> Result<RegionChange, String> {
+) -> Result<RegionChange, Message<ReportId>> {
     if let Some(problem) = region.and_then(region_name_problem) {
         return Err(problem);
     }
@@ -61,19 +66,25 @@ pub fn commands_to_set_region(
 }
 
 /// A note for the status line on what `change` did to `n_asked` blocks.
-pub fn region_note(change: &RegionChange, n_asked: usize, region: Option<&str>) -> String {
-    let target = region.map_or("no region".to_string(), |r| format!("region {r}"));
+pub fn region_note(
+    change: &RegionChange,
+    n_asked: usize,
+    region: Option<&str>,
+) -> Message<ReportId> {
+    let target = match region {
+        Some(name) => Message::new(report::common::REGION_NAMED).with("name", name),
+        None => Message::new(report::common::NO_REGION),
+    };
+    let blocks = |n: usize| Message::new(report::count::BLOCKS).with("n", n);
     match (change.n_changed, n_asked) {
-        (0, _) => format!("The blocks are in {target} already."),
-        (n, asked) if n == asked => format!(
-            "{} put into {target}.",
-            diagnostics::count_text(n, "block", "blocks")
-        ),
-        (n, asked) => format!(
-            "{} put into {target}; {} there already.",
-            diagnostics::count_text(n, "block", "blocks"),
-            asked - n
-        ),
+        (0, _) => Message::new(report::regions::IN_REGION_ALREADY).with_text("region", target),
+        (n, asked) if n == asked => Message::new(report::regions::PUT_INTO)
+            .with_text("blocks", blocks(n))
+            .with_text("region", target),
+        (n, asked) => Message::new(report::regions::PUT_INTO_SOME_THERE)
+            .with_text("blocks", blocks(n))
+            .with_text("region", target)
+            .with("n_there", asked - n),
     }
 }
 
@@ -101,7 +112,7 @@ mod tests {
         let change = commands_to_set_region(&model, &ids, Some("heater")).unwrap();
         assert_eq!(change.n_changed, 1, "the first is there already");
         assert_eq!(
-            region_note(&change, 2, Some("heater")),
+            region_note(&change, 2, Some("heater")).to_string(),
             "1 block put into region heater; 1 there already."
         );
         let mut model = model;

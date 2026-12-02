@@ -19,6 +19,7 @@ use mesh_model::{CoupleTransform, MappedCoupling, MappedOffset, PatchType};
 
 use super::super::format::metres_per_unit;
 use crate::Severity;
+use text_src::{Message, ReportId, report};
 
 /// The keywords of OpenFOAM 14's `cyclicTransform` (and their older spellings).
 const TRANSFORM_KEYWORDS: [&str; 7] = [
@@ -36,31 +37,13 @@ const ESI_TRANSFORM_WORDS: [&str; 3] = ["unknown", "coincidentFullMatch", "noOrd
 
 /// Patch types of ESI OpenFOAM (or of older Foundation releases) that OpenFOAM 14 has not
 /// got, with what OpenFOAM 14 offers instead.
-const TYPES_NOT_IN_OPENFOAM_14: [(&str, &str); 6] = [
-    (
-        "cyclicAMI",
-        "non-conformal coupling replaces it: give both sides type patch (or wall) and couple them with createNonConformalCouples after blockMesh",
-    ),
-    (
-        "cyclicACMI",
-        "non-conformal coupling replaces it: give both sides type patch (or wall) and couple them with createNonConformalCouples after blockMesh",
-    ),
-    (
-        "cyclicPeriodicAMI",
-        "non-conformal coupling replaces it: give both sides type patch (or wall) and couple them with createNonConformalCouples after blockMesh",
-    ),
-    (
-        "cyclicRepeatAMI",
-        "non-conformal coupling replaces it: give both sides type patch (or wall) and couple them with createNonConformalCouples after blockMesh",
-    ),
-    (
-        "mappedPatch",
-        "it is ESI OpenFOAM's name; OpenFOAM 14 has mapped (from another patch) and mappedInternal (from the cells at an offset)",
-    ),
-    (
-        "mappedMixed",
-        "it is a boundary condition, not a patch type; use mapped or mappedWall as the patch type",
-    ),
+const TYPES_NOT_IN_OPENFOAM_14: [(&str, ReportId); 6] = [
+    ("cyclicAMI", report::import::INSTEAD_NON_CONFORMAL),
+    ("cyclicACMI", report::import::INSTEAD_NON_CONFORMAL),
+    ("cyclicPeriodicAMI", report::import::INSTEAD_NON_CONFORMAL),
+    ("cyclicRepeatAMI", report::import::INSTEAD_NON_CONFORMAL),
+    ("mappedPatch", report::import::INSTEAD_MAPPED),
+    ("mappedMixed", report::import::INSTEAD_MAPPED_MIXED),
 ];
 
 /// Types OpenFOAM utilities create, which blockMesh cannot construct from a blockMeshDict.
@@ -81,7 +64,7 @@ pub(super) struct CoupledType {
 }
 
 /// What reading a patch's type found worth telling.
-pub(super) type TypeMessages = Vec<(Severity, String)>;
+pub(super) type TypeMessages = Vec<(Severity, Message<ReportId>)>;
 
 /// The first value of `key`, if any.
 fn first<'a>(body: &'a Dict, key: &str) -> Option<&'a Value> {
@@ -154,9 +137,7 @@ pub(in crate::openfoam14) fn read_transform(
     if keyword == "transform" {
         messages.push((
             Severity::Note,
-            format!(
-                "Patch `{patch}` uses the older keyword `transform`; OpenFOAM 14 reads it and the export writes `transformType`."
-            ),
+            Message::new(report::import::OLDER_TRANSFORM_KEYWORD).with("patch", patch),
         ));
     }
     match type_word {
@@ -174,9 +155,7 @@ pub(in crate::openfoam14) fn read_transform(
                 _ => {
                     messages.push((
                         Severity::Error,
-                        format!(
-                            "Patch `{patch}` is rotational but lacks a readable `rotationAxis` or `rotationCentre`; OpenFOAM 14 needs both. It was read as automatic."
-                        ),
+                        Message::new(report::import::ROTATION_UNREADABLE).with("patch", patch),
                     ));
                     CoupleTransform::Automatic
                 }
@@ -190,9 +169,8 @@ pub(in crate::openfoam14) fn read_transform(
                     if old.is_some() {
                         messages.push((
                             Severity::Note,
-                            format!(
-                                "Patch `{patch}` uses the older keyword `separationVector`; OpenFOAM 14 reads it and the export writes `separation`."
-                            ),
+                            Message::new(report::import::OLDER_SEPARATION_KEYWORD)
+                                .with("patch", patch),
                         ));
                     }
                     old
@@ -201,25 +179,29 @@ pub(in crate::openfoam14) fn read_transform(
             CoupleTransform::Translational { separation }
         }
         Some(esi) if ESI_TRANSFORM_WORDS.contains(&esi) => {
-            let (read_as, transform) = if esi == "coincidentFullMatch" {
-                ("none", CoupleTransform::None)
+            let (message_id, transform) = if esi == "coincidentFullMatch" {
+                (report::import::ESI_TRANSFORM_NONE, CoupleTransform::None)
             } else {
-                ("automatic", CoupleTransform::Automatic)
+                (
+                    report::import::ESI_TRANSFORM_AUTOMATIC,
+                    CoupleTransform::Automatic,
+                )
             };
             messages.push((
                 Severity::Warning,
-                format!(
-                    "Patch `{patch}` has `{keyword} {esi}`, which is ESI OpenFOAM syntax; OpenFOAM 14 (Foundation) knows none, rotational and translational. It was read as {read_as}."
-                ),
+                Message::new(message_id)
+                    .with("patch", patch)
+                    .with("keyword", keyword)
+                    .with("esi", esi),
             ));
             transform
         }
         Some(other) => {
             messages.push((
                 Severity::Error,
-                format!(
-                    "Patch `{patch}` has the unknown transform `{other}`; OpenFOAM 14 knows none, rotational and translational. It was read as automatic."
-                ),
+                Message::new(report::import::UNKNOWN_TRANSFORM)
+                    .with("patch", patch)
+                    .with("other", other),
             ));
             CoupleTransform::Automatic
         }
@@ -249,10 +231,12 @@ fn read_partner(
     if !older.is_empty() {
         messages.push((
             Severity::Note,
-            format!(
-                "Patch `{patch}` uses the older {}; OpenFOAM 14 reads them and the export writes the current keywords.",
-                older.join(" and ")
-            ),
+            Message::new(report::import::OLDER_MAPPING_KEYWORDS)
+                .with("patch", patch)
+                .with_text(
+                    "keywords",
+                    text_src::joined_names(&older, report::common::LIST_AND).expect("not empty"),
+                ),
         ));
     }
     (region, partner)
@@ -263,9 +247,9 @@ fn report_esi_mapping_keywords(body: &Dict, patch: &str, messages: &mut TypeMess
     if let Some(mode) = word(body, "sampleMode") {
         messages.push((
             Severity::Warning,
-            format!(
-                "Patch `{patch}` has `sampleMode {mode}` (ESI OpenFOAM); OpenFOAM 14 reads it as `method`, which takes matching, nearest, intersection or inverseDistance. It is kept as written."
-            ),
+            Message::new(report::import::ESI_SAMPLE_MODE)
+                .with("patch", patch)
+                .with("mode", mode),
         ));
     }
     if let Some(mode) = word(body, "offsetMode")
@@ -273,9 +257,9 @@ fn report_esi_mapping_keywords(body: &Dict, patch: &str, messages: &mut TypeMess
     {
         messages.push((
             Severity::Warning,
-            format!(
-                "Patch `{patch}` has `offsetMode {mode}` (ESI OpenFOAM); OpenFOAM 14 offsets only mappedInternal patches, with normal or direction. It is kept as written."
-            ),
+            Message::new(report::import::ESI_OFFSET_MODE)
+                .with("patch", patch)
+                .with("mode", mode),
         ));
     }
 }
@@ -344,9 +328,8 @@ pub(super) fn read_coupled_type(
                 _ => {
                     messages.push((
                         Severity::Error,
-                        format!(
-                            "Patch `{patch}` (mappedInternal) needs either `distance` or `offset` (or `offsetMode` to say which); it is kept as written."
-                        ),
+                        Message::new(report::import::MAPPED_INTERNAL_OFFSET_MISSING)
+                            .with("patch", patch),
                     ));
                     return None;
                 }
@@ -373,9 +356,7 @@ pub(super) fn read_coupled_type(
                 _ => {
                     messages.push((
                         Severity::Error,
-                        format!(
-                            "Patch `{patch}` (mappedExtrudedWall) needs `isExtrudedRegion yes` or `no`; it is kept as written."
-                        ),
+                        Message::new(report::import::EXTRUDED_REGION_MISSING).with("patch", patch),
                     ));
                     return None;
                 }
@@ -412,9 +393,10 @@ pub(super) fn report_foreign_type(type_word: &str, patch: &str, messages: &mut T
     {
         messages.push((
             Severity::Warning,
-            format!(
-                "Patch `{patch}` has type `{type_word}`, which OpenFOAM 14 (Foundation) does not have: {instead}. It is kept as written."
-            ),
+            Message::new(report::import::FOREIGN_TYPE)
+                .with("patch", patch)
+                .with("type_word", type_word)
+                .with_text("instead", Message::new(*instead)),
         ));
     }
     if let Some((_, utility)) = TYPES_MADE_BY_UTILITIES
@@ -423,9 +405,10 @@ pub(super) fn report_foreign_type(type_word: &str, patch: &str, messages: &mut T
     {
         messages.push((
             Severity::Warning,
-            format!(
-                "Patch `{patch}` has type `{type_word}`, which {utility} creates after blockMesh; blockMesh cannot build it from a blockMeshDict. It is kept as written."
-            ),
+            Message::new(report::import::TYPE_MADE_AFTER_BLOCKMESH)
+                .with("patch", patch)
+                .with("type_word", type_word)
+                .with("utility", utility),
         ));
     }
 }
@@ -495,7 +478,7 @@ mod tests {
         assert!(
             messages
                 .iter()
-                .any(|(s, m)| *s == Severity::Warning && m.contains("ESI"))
+                .any(|(s, m)| *s == Severity::Warning && m.to_string().contains("ESI"))
         );
     }
 
@@ -556,7 +539,7 @@ mod tests {
         ] {
             let (patch_type, messages) = read(esi, "", 1.0);
             assert!(patch_type.is_none());
-            assert!(messages[0].1.contains(needle), "{messages:?}");
+            assert!(messages[0].1.to_string().contains(needle), "{messages:?}");
         }
     }
 }

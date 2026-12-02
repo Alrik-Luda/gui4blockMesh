@@ -24,6 +24,7 @@ use glam::DVec2;
 
 use super::camera::transition::CameraTransition;
 use super::camera::{CameraState, OrbitMode, Projection, StandardView};
+use text_src::labels;
 
 /// Space between the panes of the quad view, in points.
 pub const PANE_GAP_PX: f32 = 2.0;
@@ -362,7 +363,7 @@ impl ViewPanes {
         let camera = self.camera(pane);
         let view = camera
             .standard_view_facing()
-            .map_or("Free", StandardView::label);
+            .map_or(text_src::label(labels::view::FREE), StandardView::label);
         let projection = match camera.projection {
             Projection::Perspective => "perspective",
             Projection::Orthographic => "orthographic",

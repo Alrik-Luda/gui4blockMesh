@@ -17,6 +17,7 @@ use mesh_model::{BlockMeshModel, FaceId, ModelCommand, Vertex, VertexId, loop_no
 use super::apply_to_scratch;
 use super::blocks::{commands_to_add_block, right_handed};
 use super::patches::{PatchTarget, commands_to_assign};
+use text_src::{Message, ReportId, report};
 
 /// How far a shared corner may move, in depths, so faces that almost fold onto each other
 /// do not send it far away.
@@ -132,7 +133,7 @@ pub fn commands_to_extrude(
     depth: f64,
     toward_viewer: DVec3,
     default_cells: u32,
-) -> Result<Extruded, String> {
+) -> Result<Extruded, Message<ReportId>> {
     let mut extruded = Extruded {
         depth,
         ..Extruded::default()
@@ -150,11 +151,7 @@ pub fn commands_to_extrude(
         }
     }
     if picked.is_empty() {
-        return Err(
-            "Nothing to extrude: pick outer or loose faces; a face two blocks share cannot \
-             grow."
-                .to_string(),
-        );
+        return Err(Message::new(report::extrude::NOTHING_TO_EXTRUDE));
     }
     let mut normals_at: BTreeMap<VertexId, Vec<DVec3>> = BTreeMap::new();
     for (_, loop_ids, normal) in &picked {
@@ -216,15 +213,19 @@ pub fn commands_to_extrude(
         extruded.blocks.push(hex);
     }
     if extruded.blocks.is_empty() {
-        return Err("These faces make no proper block when extruded.".to_string());
+        return Err(Message::new(report::extrude::NO_PROPER_BLOCK));
     }
     Ok(extruded)
 }
 
 /// Applies `commands` to `scratch`, the copy the extrusion is worked out on; a failure
 /// becomes the note.
-fn apply_to(scratch: &mut BlockMeshModel, commands: &[ModelCommand]) -> Result<(), String> {
-    apply_to_scratch(scratch, commands).map_err(|error| format!("Extrude failed: {error}."))
+fn apply_to(
+    scratch: &mut BlockMeshModel,
+    commands: &[ModelCommand],
+) -> Result<(), Message<ReportId>> {
+    apply_to_scratch(scratch, commands)
+        .map_err(|error| Message::new(report::extrude::FAILED).with_text("error", error))
 }
 
 #[cfg(test)]

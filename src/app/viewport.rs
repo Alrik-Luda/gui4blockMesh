@@ -3,7 +3,7 @@
 //! left button, the gizmos' events, the
 //! orbit pivot, and the camera and selection texts of the status bar.
 
-use diagnostics::count_text;
+use crate::ui::help::HelpHover;
 use glam::DVec2;
 use mesh_model::VertexId;
 
@@ -23,6 +23,7 @@ use crate::viewport::panes::{PaneId, PaneLayout};
 use crate::viewport::scene::legend::show_legend;
 use crate::viewport::scene::{DisplayMode, Highlight, Hovered, SELECTION_COLOUR, SceneView};
 use crate::viewport::{rect_centre, screen_position};
+use text_src::{Message, report, status};
 
 /// Radians of orbit per pixel of mouse movement.
 const ORBIT_RADIANS_PER_PX: f64 = 0.005;
@@ -336,45 +337,61 @@ impl ViewportApp {
     /// `Shift` held shows `Click (toggle)`.
     pub(super) fn selection_status_text(&self, is_shift_held: bool) -> String {
         let tool = match self.mouse_tool {
-            MouseTool::Select if is_shift_held => "Select: Click (toggle)".to_string(),
-            MouseTool::Select => "Select: Click".to_string(),
-            MouseTool::Box(mode) => format!("Select: {}", mode.label()),
+            MouseTool::Select if is_shift_held => {
+                Message::new(status::bar::TOOL_CLICK_TOGGLE).resolve()
+            }
+            MouseTool::Select => Message::new(status::bar::TOOL_CLICK).resolve(),
+            MouseTool::Box(mode) => Message::new(status::bar::TOOL_BOX)
+                .with("mode", mode.label())
+                .resolve(),
             MouseTool::Move | MouseTool::Rotate | MouseTool::Scale => self.transform_tool_text(),
-            MouseTool::Subdivide => "Subdivide: point at an edge".to_string(),
+            MouseTool::Subdivide => Message::new(status::bar::TOOL_SUBDIVIDE).resolve(),
         };
         let kind = self.selection_filter.kind(self.active_kind);
         let filter = match self.selection_filter {
-            SelectionFilter::Auto => format!("Auto ({})", kind.plural()),
+            SelectionFilter::Auto => Message::new(status::bar::FILTER_AUTO)
+                .with("kinds", kind.plural())
+                .resolve(),
             SelectionFilter::Only(kind) => capitalised(kind.plural()),
         };
+        let count = |count_id, n: usize| Message::new(count_id).with("n", n);
         let n_points = self.selection.points().len();
         let selected = if n_points == 0 {
-            "none".to_string()
+            Message::new(status::bar::SELECTED_NONE).resolve()
         } else if kind == ElementKind::Point {
-            count_text(n_points, "point", "points")
+            count(report::count::POINTS, n_points).resolve()
         } else {
             let (n_picked, n_implied) = self.scene.count_selected(kind, &self.selection);
-            let implied = if n_implied > 0 {
-                format!(", {n_implied} implied")
-            } else {
-                String::new()
+            let picked_id = match kind {
+                ElementKind::Point => report::count::POINTS,
+                ElementKind::Line => report::count::LINES,
+                ElementKind::Face => report::count::FACES,
+                ElementKind::Block => report::count::BLOCKS,
             };
-            format!(
-                "{}{implied}, {}",
-                count_text(n_picked, kind.label(), kind.plural()),
-                count_text(n_points, "point", "points")
-            )
+            let message = if n_implied > 0 {
+                Message::new(status::bar::SELECTED_IMPLIED).with("n_implied", n_implied)
+            } else {
+                Message::new(status::bar::SELECTED)
+            };
+            message
+                .with_text("picked", count(picked_id, n_picked))
+                .with_text("points", count(report::count::POINTS, n_points))
+                .resolve()
         };
         let n_control = self.selection.control_points().len();
         let selected = match (n_control, n_points) {
             (0, _) => selected,
-            (n, 0) => count_text(n, "control point", "control points"),
-            (n, _) => format!(
-                "{selected}, {}",
-                count_text(n, "control point", "control points")
-            ),
+            (n, 0) => count(report::count::CONTROL_POINTS, n).resolve(),
+            (n, _) => Message::new(status::bar::SELECTED_WITH_CONTROL_POINTS)
+                .with("selected", selected)
+                .with_text("control_points", count(report::count::CONTROL_POINTS, n))
+                .resolve(),
         };
-        format!("Tool: {tool}: {filter}; selected {selected}")
+        Message::new(status::bar::SELECTION_LINE)
+            .with("tool", tool)
+            .with("filter", filter)
+            .with("selected", selected)
+            .resolve()
     }
 
     /// Zooms `pane` by a wheel movement toward `pointer`: about the model point under it, or
@@ -411,22 +428,27 @@ impl ViewportApp {
         let mut parts = Vec::new();
         let camera = self.panes.camera(self.panes.active());
         if self.panes.is_quad() {
-            parts.push(format!(
-                "quad view, {}",
-                self.panes.label(self.panes.active())
-            ));
+            parts.push(
+                Message::new(status::bar::QUAD_VIEW)
+                    .with("pane", self.panes.label(self.panes.active()))
+                    .resolve(),
+            );
         } else if camera.projection == Projection::Orthographic {
-            parts.push("orthographic".to_string());
+            parts.push(Message::new(status::bar::ORTHOGRAPHIC).resolve());
         }
         match camera.orbit_mode {
             OrbitMode::Turntable(_) => parts.push(camera.orbit_mode.label().to_string()),
             OrbitMode::Trackball if camera.up_axis != UpAxis::Y => {
-                parts.push(format!("{} up", camera.up_axis.label()));
+                parts.push(
+                    Message::new(status::bar::UP_AXIS)
+                        .with("axis", camera.up_axis.label())
+                        .resolve(),
+                );
             }
             OrbitMode::Trackball => {}
         }
         if self.is_rotation_locked {
-            parts.push("rotation locked".to_string());
+            parts.push(Message::new(status::bar::ROTATION_LOCKED).resolve());
         }
         (!parts.is_empty()).then(|| parts.join(", "))
     }
@@ -631,7 +653,7 @@ impl ViewportApp {
             if let Some(text) = mark_text
                 && !is_input_blocked
             {
-                response.clone().on_hover_text_at_pointer(text);
+                response.clone().help_message_at_pointer(&text);
             }
             self.draw_edge_handles(pane, &painter, &camera, pane_rect);
             self.draw_replicate_preview(&painter, &camera, pane_rect);

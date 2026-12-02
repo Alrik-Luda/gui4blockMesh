@@ -1,6 +1,7 @@
 //! Assign patch, the face menu and the legend menus.
 
 use super::*;
+use text_src::Message;
 
 #[test]
 fn p_opens_assign_patch_on_faces_and_in_the_move_tool_edits_the_pivot_only_with_a_selection() {
@@ -67,7 +68,7 @@ fn the_patch_tool_assigns_picked_faces_to_a_new_patch_and_unassigns_them_again()
     let floor = model.patch("floor").expect("the new patch");
     assert_eq!(floor.faces.len(), 2);
     assert_eq!(
-        app.history.labels().last().map(String::as_str),
+        app.history.labels().last().map(Message::resolve).as_deref(),
         Some("Assign faces to floor")
     );
     assert!(

@@ -25,6 +25,7 @@ use mesh_model::{
 use super::apply_to_scratch;
 use super::merge::{commands_to_merge_coincident, merge_point_into};
 use crate::selection::element_key;
+use text_src::{Message, ReportId, report};
 
 /// A rigid map, a reflection or a combination: `p → linear · p + offset`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -339,11 +340,13 @@ fn lay_out_copy(
     source: &ReplicaSource,
     original: &BlockMeshModel,
     mapping: &PointMapping,
-) -> Result<LaidOutCopy, String> {
+) -> Result<LaidOutCopy, Message<ReportId>> {
     let mut commands = Vec::new();
     let mut new_of: BTreeMap<VertexId, VertexId> = BTreeMap::new();
     for id in &source.points {
-        let vertex = original.vertex(*id).ok_or("a point to copy is gone")?;
+        let vertex = original
+            .vertex(*id)
+            .ok_or(Message::new(report::replicate::POINT_GONE))?;
         let new_id = scratch.allocate_vertex_id();
         new_of.insert(*id, new_id);
         commands.push(ModelCommand::add_vertex(
@@ -358,7 +361,9 @@ fn lay_out_copy(
     }
     let map_id = |id: &VertexId| new_of[id];
     for line_id in &source.lines {
-        let line = original.line(*line_id).ok_or("an edge to copy is gone")?;
+        let line = original
+            .line(*line_id)
+            .ok_or(Message::new(report::replicate::EDGE_GONE))?;
         let id = scratch.allocate_line_id();
         commands.push(ModelCommand::add_line(
             id,
@@ -371,7 +376,9 @@ fn lay_out_copy(
     }
     let mut patch_faces: BTreeMap<String, Vec<FaceId>> = BTreeMap::new();
     for face_id in &source.faces {
-        let face = original.face(*face_id).ok_or("a face to copy is gone")?;
+        let face = original
+            .face(*face_id)
+            .ok_or(Message::new(report::replicate::FACE_GONE))?;
         let mut vertices: Vec<VertexId> = face.vertices.iter().map(map_id).collect();
         if mapping.is_reflection() {
             vertices.reverse();
@@ -390,7 +397,9 @@ fn lay_out_copy(
     }
     let mut blocks = Vec::new();
     for block_id in &source.blocks {
-        let block = original.block(*block_id).ok_or("a block to copy is gone")?;
+        let block = original
+            .block(*block_id)
+            .ok_or(Message::new(report::replicate::BLOCK_GONE))?;
         let mut copy = block.clone();
         copy.vertices = block.vertices.map(|v| map_id(&v));
         copy.name = None;
@@ -450,7 +459,7 @@ pub fn commands_to_replicate(
     source: &ReplicaSource,
     replication: &Replication,
     tolerance: f64,
-) -> Result<Replica, String> {
+) -> Result<Replica, Message<ReportId>> {
     commands_to_copy_from(model, model, source, &replication.mappings(), tolerance)
 }
 
@@ -466,7 +475,7 @@ pub fn commands_to_copy_from(
     source: &ReplicaSource,
     mappings: &[PointMapping],
     tolerance: f64,
-) -> Result<Replica, String> {
+) -> Result<Replica, Message<ReportId>> {
     let mut scratch = model.clone();
     let mut replica = Replica::default();
     let mut copied_blocks: Vec<[VertexId; 8]> = Vec::new();
@@ -501,10 +510,7 @@ pub fn commands_to_copy_from(
             .filter(|(_, b)| element_key(&b.vertices) == key)
             .count();
         if n_same > 1 {
-            return Err(
-                "a copy lands exactly on a block already there (check the spacing or the angle)"
-                    .to_string(),
-            );
+            return Err(Message::new(report::replicate::COPY_ON_BLOCK));
         }
     }
     Ok(replica)
@@ -583,12 +589,12 @@ pub fn commands_to_merge_points(
     model: &BlockMeshModel,
     points: &[VertexId],
     target: MergeTarget,
-) -> Result<PointMerge, String> {
+) -> Result<PointMerge, Message<ReportId>> {
     let [keep, rest @ ..] = points else {
-        return Err("Pick two points or more to merge.".to_string());
+        return Err(Message::new(report::replicate::PICK_POINTS_TO_MERGE));
     };
     if rest.is_empty() {
-        return Err("Pick two points or more to merge.".to_string());
+        return Err(Message::new(report::replicate::PICK_POINTS_TO_MERGE));
     }
     let positions: Vec<DVec3> = points
         .iter()
@@ -603,7 +609,7 @@ pub fn commands_to_merge_points(
     let mut commands = Vec::new();
     let mut kept_vertex = model
         .vertex(*keep)
-        .ok_or("A picked point is gone.")?
+        .ok_or(Message::new(report::replicate::PICKED_POINT_GONE))?
         .clone();
     kept_vertex.world_position = at;
     commands.push(ModelCommand::set_vertex(*keep, kept_vertex));
@@ -634,7 +640,7 @@ pub fn commands_to_merge_within(
     model: &BlockMeshModel,
     scope: &BTreeSet<VertexId>,
     tolerance: f64,
-) -> Result<PointMerge, String> {
+) -> Result<PointMerge, Message<ReportId>> {
     let mut scratch = model.clone();
     let mut result = PointMerge::default();
     let mut kept: Vec<(VertexId, DVec3)> = Vec::new();

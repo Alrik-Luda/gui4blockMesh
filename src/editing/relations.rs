@@ -62,7 +62,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use diagnostics::{Severity, count_text};
+use diagnostics::Severity;
 use glam::DVec3;
 use mesh_model::relations::measure::{
     Positions, fit_problem, model_scale, shared_point, with_nearer_way, worst_residual,
@@ -78,6 +78,7 @@ use mesh_model::{
 use super::apply_to_scratch;
 use super::edge_shapes::arc_by_angle;
 use super::transform::commands_to_move;
+use text_src::{Message, ReportId, report, status};
 
 /// A point moved by less than this share of the model's size has not moved.
 const STILL_SHARE: f64 = 1e-14;
@@ -100,7 +101,7 @@ pub struct SettledEdit {
     pub commands: Vec<ModelCommand>,
     /// What the user should be told, and how loudly: points that kept their place (a
     /// note), relations removed or broken (warnings: something is gone).
-    pub notes: Vec<(Severity, String)>,
+    pub notes: Vec<(Severity, Message<ReportId>)>,
     /// The block corners the relations moved (not the ones the edit moved itself), with
     /// how far in metres, for the notice: a corner moves only when it follows and nothing
     /// smaller could give way.
@@ -119,13 +120,14 @@ pub struct Refusal {
 
 impl Refusal {
     /// The refusal as one sentence: "Along X (v0 v1) stops this edit."
-    pub fn text(&self) -> String {
-        let verb = if self.in_the_way.len() == 1 {
-            "stops"
-        } else {
-            "stop"
-        };
-        format!("{} {verb} this edit.", self.in_the_way.join(" and "))
+    pub fn text(&self) -> Message<ReportId> {
+        Message::new(report::relations::STOPS_EDIT)
+            .with("n", self.in_the_way.len())
+            .with_text(
+                "names",
+                text_src::joined_names(&self.in_the_way, report::common::LIST_AND)
+                    .expect("not empty"),
+            )
     }
 }
 
@@ -615,11 +617,10 @@ fn keeper_text(keeper: Keeper, relations: &[Relation], model: &BlockMeshModel) -
     match keeper {
         Keeper::Relation(index) => describe(&relations[index], model),
         Keeper::Direction { element, axis, .. } => {
-            format!(
-                "the lock of {} against turning about {}",
-                locked_element_text(element, model),
-                axis.label()
-            )
+            Message::new(status::relations::LOCK_AGAINST_TURNING)
+                .with("element", locked_element_text(element, model))
+                .with("axis", axis.label())
+                .resolve()
         }
     }
 }
@@ -627,18 +628,23 @@ fn keeper_text(keeper: Keeper, relations: &[Relation], model: &BlockMeshModel) -
 /// A locked element in words, such as `point v3` or `edge (v0 v1)`.
 pub fn locked_element_text(element: LockedElement, model: &BlockMeshModel) -> String {
     let points = mesh_model::ids::point_list;
-    match element {
-        LockedElement::Point(id) => format!("point {id}"),
-        LockedElement::Edge(id) => model.line(id).map_or_else(
-            || format!("edge {id}"),
-            |line| format!("edge {}", points(&[line.start, line.end])),
+    let message = match element {
+        LockedElement::Point(id) => Message::new(status::element::POINT).with("point", id),
+        LockedElement::Edge(id) => Message::new(status::element::EDGE).with(
+            "edge",
+            model
+                .line(id)
+                .map_or_else(|| id.to_string(), |line| points(&[line.start, line.end])),
         ),
-        LockedElement::Face(id) => model.face(id).map_or_else(
-            || format!("face {id}"),
-            |face| format!("face {}", points(&face.vertices)),
+        LockedElement::Face(id) => Message::new(status::element::FACE).with(
+            "points",
+            model
+                .face(id)
+                .map_or_else(|| id.to_string(), |face| points(&face.vertices)),
         ),
-        LockedElement::Block(id) => format!("block {id}"),
-    }
+        LockedElement::Block(id) => Message::new(status::element::BLOCK_ID).with("block", id),
+    };
+    message.resolve()
 }
 
 /// Settles `commands` against the relations and locks of `model` (see the module
@@ -700,7 +706,7 @@ fn settle_with(
     let mut relations = after.settings().relations.clone();
     let mut locks = after.settings().locks.clone();
     let n_kept = relations.len();
-    let mut removed = Vec::new();
+    let mut removed: Vec<Message<ReportId>> = Vec::new();
     relations.retain(|relation| {
         match straightened(relation, model, &after).or_else(|| fit_problem(relation, &after)) {
             None => true,
@@ -710,7 +716,11 @@ fn settle_with(
                 } else {
                     &after
                 };
-                removed.push(format!("{} ({reason})", describe(relation, seen_in)));
+                removed.push(
+                    Message::new(report::relations::REMOVED_ITEM)
+                        .with("relation", describe(relation, seen_in))
+                        .with_text("reason", reason),
+                );
                 false
             }
         }
@@ -719,16 +729,12 @@ fn settle_with(
     if relations.len() < n_kept {
         settled.notes.push((
             Severity::Warning,
-            format!(
-                "{} no longer {}: {}.",
-                count_text(
-                    removed.len(),
-                    "relation was removed, as it",
-                    "relations were removed, as they"
+            Message::new(report::relations::REMOVED_NO_LONGER_FIT)
+                .with("n", removed.len())
+                .with_text(
+                    "relations",
+                    text_src::joined(removed, report::common::LIST_SEMICOLON).expect("not empty"),
                 ),
-                if removed.len() == 1 { "fits" } else { "fit" },
-                removed.join("; ")
-            ),
         ));
     }
     let broken = solve_relations(
@@ -742,11 +748,16 @@ fn settle_with(
     if !broken.is_empty() {
         settled.notes.push((
             Severity::Warning,
-            format!(
-                "Broke {} to make the edit: {}.",
-                count_text(broken.len(), "relation", "relations"),
-                broken.join("; ")
-            ),
+            Message::new(report::relations::BROKE_TO_EDIT)
+                .with_text(
+                    "relations",
+                    Message::new(report::count::RELATIONS).with("n", broken.len()),
+                )
+                .with_text(
+                    "names",
+                    text_src::joined_names(&broken, report::common::LIST_SEMICOLON)
+                        .expect("not empty"),
+                ),
         ));
     }
     if relations != after.settings().relations || locks != after.settings().locks {
@@ -764,7 +775,7 @@ fn straightened(
     relation: &Relation,
     before: &BlockMeshModel,
     after: &BlockMeshModel,
-) -> Option<String> {
+) -> Option<Message<ReportId>> {
     if relation.kind != RelationKind::Tangent {
         return None;
     }
@@ -778,10 +789,8 @@ fn straightened(
         .iter()
         .find(|id| is_straight(before, id) == Some(false) && is_straight(after, id) == Some(true))
         .map(|id| {
-            format!(
-                "{} is straight now",
-                locked_element_text(LockedElement::Edge(*id), after)
-            )
+            Message::new(report::relations::NOW_STRAIGHT)
+                .with("edge", locked_element_text(LockedElement::Edge(*id), after))
         })
 }
 
@@ -816,12 +825,7 @@ fn put_locked_coordinates_back(
     if n_kept > 0 {
         settled.notes.push((
             Severity::Note,
-            format!(
-                "{} kept {} place: {} locked.",
-                count_text(n_kept, "point", "points"),
-                if n_kept == 1 { "its" } else { "their" },
-                if n_kept == 1 { "it is" } else { "they are" }
-            ),
+            Message::new(report::relations::POINTS_KEPT_PLACE).with("n", n_kept),
         ));
     }
 }
@@ -1036,7 +1040,7 @@ fn commands_for_outcome(
 pub fn oriented_for_adding(
     model: &BlockMeshModel,
     relation: Relation,
-) -> (Relation, Option<String>) {
+) -> (Relation, Option<Message<ReportId>>) {
     let can_add = |relation: &Relation| {
         let add =
             command_to_change_relations(model, |relations, _| relations.push(relation.clone()));
@@ -1063,11 +1067,9 @@ pub fn oriented_for_adding(
             .last()
             .map_or_else(String::new, |element| element_text(*element, model))
     };
-    let note = format!(
-        "{} cannot move to meet it, so it stays and {} follows.",
-        first(swapped.references()),
-        first(relation.references())
-    );
+    let note = Message::new(report::relations::SWAPPED_ROLES)
+        .with("reference", first(swapped.references()))
+        .with("follower", first(relation.references()));
     (swapped, Some(note))
 }
 
@@ -1462,9 +1464,11 @@ mod tests {
         )
         .unwrap();
         assert!(
-            settled.notes.iter().any(
-                |(severity, n)| *severity == Severity::Warning && n.contains("is straight now")
-            ),
+            settled
+                .notes
+                .iter()
+                .any(|(severity, n)| *severity == Severity::Warning
+                    && n.to_string().contains("is straight now")),
             "{:?}",
             settled.notes
         );
@@ -1609,7 +1613,7 @@ mod tests {
         );
         let (oriented, note) = oriented_for_adding(&model, relation.clone());
         assert_eq!(Some(oriented.clone()), relation.swapped());
-        assert!(note.unwrap().contains("cannot move"));
+        assert!(note.unwrap().to_string().contains("cannot move"));
         let model = with_relation(model, oriented);
         assert!(all_met(&model));
         assert_eq!(position(&model, 0), DVec3::ZERO, "v0 is the hinge");
@@ -1668,13 +1672,17 @@ mod tests {
         let commands = move_point(&model, 3, DVec3::Y * 0.5);
         let refusal = settle(&model, commands.clone(), ConflictPolicy::Refuse).unwrap_err();
         assert!(refusal.can_break);
-        assert!(refusal.text().starts_with("Along X"), "{}", refusal.text());
+        assert!(
+            refusal.text().to_string().starts_with("Along X"),
+            "{}",
+            refusal.text()
+        );
         let settled = settle(&model, commands, ConflictPolicy::Break).unwrap();
         assert!(
             settled
                 .notes
                 .iter()
-                .any(|(_, n)| n.starts_with("Broke 1 relation"))
+                .any(|(_, n)| n.to_string().starts_with("Broke 1 relation"))
         );
         run(&mut model, settled.commands);
         assert!(model.settings().relations.is_empty(), "removed, hard");
@@ -1697,7 +1705,7 @@ mod tests {
         let commands = move_point(&model, 0, DVec3::new(0.1, 0.0, 0.3));
         let settled = settle(&model, commands, ConflictPolicy::Refuse).unwrap();
         assert!(
-            settled.notes[0].1.contains("kept its place"),
+            settled.notes[0].1.to_string().contains("kept its place"),
             "{:?}",
             settled.notes
         );
@@ -1741,7 +1749,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            settled.notes[0].1.contains("Fixed length"),
+            settled.notes[0].1.to_string().contains("Fixed length"),
             "{:?}",
             settled.notes
         );

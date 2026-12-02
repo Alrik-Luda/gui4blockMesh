@@ -5,6 +5,7 @@ use mesh_model::LineShape;
 
 use super::*;
 use crate::input::shortcuts::EdgeShapeChoice;
+use text_src::Message;
 
 /// The variant_units cube with its edge 0 → 1 picked; the edge's ends.
 fn app_with_picked_edge(
@@ -55,7 +56,7 @@ fn arc_from_the_menu_bulges_out_and_its_handle_drags_it_in_one_undo_step() {
         "it bulges away from the block"
     );
     assert_eq!(
-        app.history.labels().last().map(String::as_str),
+        app.history.labels().last().map(Message::resolve).as_deref(),
         Some("Edge shape: Arc")
     );
     let n_steps = app.history.labels().len();
@@ -85,7 +86,7 @@ fn arc_from_the_menu_bulges_out_and_its_handle_drags_it_in_one_undo_step() {
     );
     assert!(app.history.labels().len() > n_steps);
     assert_eq!(
-        app.history.labels().last().map(String::as_str),
+        app.history.labels().last().map(Message::resolve).as_deref(),
         Some("Shape edge")
     );
     assert_eq!(
@@ -173,7 +174,7 @@ fn control_points_are_picked_by_click_and_box_and_moved_by_the_move_tool_under_i
         "only the picked one"
     );
     assert_eq!(
-        app.history.labels().last().map(String::as_str),
+        app.history.labels().last().map(Message::resolve).as_deref(),
         Some("Move points")
     );
     // Delete takes it out of the spline.
@@ -232,7 +233,7 @@ fn edit_edge_sets_the_shape_and_copies_it_to_the_matching_edges() {
         .count();
     assert_eq!(n_arcs, 4, "the edge and its three matching edges");
     assert_eq!(
-        app.history.labels().last().map(String::as_str),
+        app.history.labels().last().map(Message::resolve).as_deref(),
         Some("Edit edge"),
         "one step"
     );
@@ -257,12 +258,13 @@ fn the_check_finds_an_arc_point_on_the_edge_line() {
         &LineShape::ArcThroughPoint(middle),
     )
     .unwrap();
-    app.apply_edit("test", vec![command]);
+    app.apply_edit(crate::editing::test_step("test"), vec![command]);
     let reports = crate::project::check_reports(&app.document().unwrap().model);
     assert!(
         reports
             .iter()
-            .any(|r| r.severity == Severity::Error && r.message.contains("lies on the line")),
+            .any(|r| r.severity == Severity::Error
+                && r.message.to_string().contains("lies on the line")),
         "{reports:?}"
     );
 }

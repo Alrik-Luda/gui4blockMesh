@@ -10,6 +10,7 @@ use mesh_model::{BlockMeshModel, ElementKey, FaceKind, PatchType, VertexId, is_s
 
 use super::ExportPlan;
 use crate::{Issue, IssueKind, Severity};
+use text_src::{Message, ReportId, report};
 
 /// Position of each hex corner in local coordinates (x1, x2, x3), as 0 or 1.
 const HEX_CORNER_LOCAL: [[usize; 3]; 8] = [
@@ -33,7 +34,7 @@ fn issue(
     severity: Severity,
     kind: IssueKind,
     subject: Option<ElementKey>,
-    message: String,
+    message: Message<ReportId>,
 ) -> Issue {
     Issue {
         severity,
@@ -110,10 +111,7 @@ pub(super) fn check_block_shapes(
                 Severity::Error,
                 IssueKind::InsideOutBlock,
                 subject,
-                format!(
-                    "Block {} is inside out: its corners are ordered left-handed. Swap the first four corners with the last four, or reverse both loops.",
-                    written.id
-                ),
+                Message::new(report::check::INSIDE_OUT_BLOCK).with("block", written.id),
             ));
         } else if n_negative > 0 {
             let severity = if is_orientation_checked {
@@ -125,16 +123,14 @@ pub(super) fn check_block_shapes(
                 severity,
                 IssueKind::TwistedBlock,
                 subject,
-                format!(
-                    "Block {} is twisted: {n_negative} of its {} corners are left-handed.{}",
-                    written.id,
-                    measured.len(),
-                    if is_orientation_checked {
-                        " blockMesh will report it unless checkBlockFaceOrientation is off."
-                    } else {
-                        ""
-                    }
-                ),
+                Message::new(if is_orientation_checked {
+                    report::check::TWISTED_BLOCK_REPORTED
+                } else {
+                    report::check::TWISTED_BLOCK
+                })
+                .with("block", written.id)
+                .with("n_negative", n_negative)
+                .with("n_measured", measured.len()),
             ));
         }
     }
@@ -158,10 +154,7 @@ pub(super) fn check_points(model: &BlockMeshModel, plan: &ExportPlan, issues: &m
                 Severity::Note,
                 IssueKind::UnusedPoint,
                 Some(ElementKey::Vertex(*id)),
-                format!(
-                    "Point {} is used by no block; blockMesh ignores it.",
-                    plan.label(*id)
-                ),
+                Message::new(report::check::UNUSED_POINT).with("point", plan.label(*id)),
             ));
         }
     }
@@ -206,22 +199,18 @@ pub(super) fn check_points(model: &BlockMeshModel, plan: &ExportPlan, issues: &m
                     Severity::Note,
                     IssueKind::DuplicatePoint,
                     Some(ElementKey::Vertex(id)),
-                    format!(
-                        "Points {} and {} are at the same position on patch faces; they stay separate, as on a non-conformal interface.",
-                        plan.label(*first),
-                        plan.label(id)
-                    ),
+                    Message::new(report::check::DUPLICATE_POINT_ON_PATCH)
+                        .with("first_point", plan.label(*first))
+                        .with("second_point", plan.label(id)),
                 ));
             }
             Some(first) => issues.push(issue(
                 Severity::Warning,
                 IssueKind::DuplicatePoint,
                 Some(ElementKey::Vertex(id)),
-                format!(
-                    "Points {} and {} are at the same position; blocks using one are not connected to blocks using the other.",
-                    plan.label(*first),
-                    plan.label(id)
-                ),
+                Message::new(report::check::DUPLICATE_POINT)
+                    .with("first_point", plan.label(*first))
+                    .with("second_point", plan.label(id)),
             )),
             None => {
                 seen.insert(key, id);
@@ -237,20 +226,18 @@ pub(super) fn check_sweep_faces(model: &BlockMeshModel, issues: &mut Vec<Issue>)
             continue;
         };
         let problem = if !(0.0..=1.0).contains(&fraction) {
-            Some(format!(
-                "its rotation fraction {fraction} is outside 0 to 1"
-            ))
+            Some(Message::new(report::check::SWEEP_FRACTION_OUTSIDE).with("fraction", fraction))
         } else if face.vertices.len() != 4 {
-            Some("it is collapsed; sweep needs a face with four points".to_string())
+            Some(Message::new(report::check::SWEEP_FACE_COLLAPSED))
         } else {
             None
         };
-        if let Some(problem) = problem {
+        if let Some(message) = problem {
             issues.push(issue(
                 Severity::Error,
                 IssueKind::SweepFraction,
                 Some(ElementKey::Face(id)),
-                format!("Sweep face {id} cannot be meshed: {problem}."),
+                message.with("face", id),
             ));
         }
     }
@@ -286,10 +273,9 @@ pub(super) fn check_two_dimensional(
                     Severity::Error,
                     IssueKind::TwoDimensionalCells,
                     Some(ElementKey::Block(written.id)),
-                    format!(
-                        "Block {} lies between two empty or wedge faces but has {} cells across them; a 2D mesh needs exactly 1.",
-                        written.id, block.cells[direction]
-                    ),
+                    Message::new(report::check::TWO_DIMENSIONAL_CELLS)
+                        .with("block", written.id)
+                        .with("n_cells", block.cells[direction]),
                 ));
             }
         }

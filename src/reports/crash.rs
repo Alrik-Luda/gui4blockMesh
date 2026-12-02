@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+use text_src::{Message, report};
 
 /// Writes `text` as `crash-<seconds since 1970>.txt` in `folder`, creating the folder.
 ///
@@ -29,7 +30,7 @@ pub fn install_crash_report_hook(folder: PathBuf) {
             .downcast_ref::<&str>()
             .map(|s| s.to_string())
             .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "(no message)".to_string());
+            .unwrap_or_else(|| Message::new(report::crash::NO_MESSAGE).english());
         let location = info.location().map(|l| l.to_string());
         let backtrace = std::backtrace::Backtrace::force_capture().to_string();
         let text = diagnostics::crash_report_text(
@@ -40,19 +41,24 @@ pub fn install_crash_report_hook(folder: PathBuf) {
         );
         let written = write_crash_report(&folder, &text);
         if let Ok(path) = &written {
-            eprintln!(
-                "gui4blockMesh: a crash report was written to {}",
-                path.display()
-            );
+            let line = Message::new(report::crash::WRITTEN_TERMINAL).with("path", path.display());
+            eprintln!("{}", line.english());
         }
         previous_hook(info);
-        let report_text = match &written {
-            Ok(path) => format!("A crash report was written to\n{}", path.display()),
-            Err(error) => format!("The crash report could not be written: {error}"),
+        let report_message = match &written {
+            Ok(path) => Message::new(report::crash::WRITTEN).with("path", path.display()),
+            Err(error) => Message::new(report::crash::NOT_WRITTEN).with("error", error),
         };
+        // Paragraphs are separated by an empty line.
+        let dialog_text = [
+            Message::new(report::crash::STOPPED_BECAUSE).english(),
+            message,
+            report_message.english(),
+        ]
+        .join("\n\n");
         super::error_dialog::show_error_dialog(
-            "gui4blockMesh stopped",
-            &format!("gui4blockMesh stopped because of an error:\n\n{message}\n\n{report_text}"),
+            &Message::new(report::crash::DIALOG_TITLE).english(),
+            &dialog_text,
         );
     }));
 }

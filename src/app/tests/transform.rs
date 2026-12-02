@@ -1,6 +1,7 @@
 //! The move tool: drags, locks, the pivot, the tool dialog, snapping and stacks.
 
 use super::*;
+use text_src::Message;
 
 #[test]
 fn a_move_drag_follows_the_cursor_in_the_view_plane_and_is_one_undo_step() {
@@ -35,7 +36,7 @@ fn a_move_drag_follows_the_cursor_in_the_view_plane_and_is_one_undo_step() {
         "no movement in depth"
     );
     assert_eq!(
-        app.history.labels().last().map(String::as_str),
+        app.history.labels().last().map(Message::resolve).as_deref(),
         Some("Move points")
     );
     assert!(app.is_modified());
@@ -126,7 +127,13 @@ fn the_dialog_moves_by_a_delta_or_to_a_position_in_the_dictionary_units() {
     app.commit_dialog_value(1, "7,5");
     assert!((position_of(&app, id).y - 0.0075).abs() < 1e-12);
     let labels = app.history.labels();
-    assert_eq!(&labels[labels.len() - 2..], ["Move points", "Move points"]);
+    assert_eq!(
+        labels[labels.len() - 2..]
+            .iter()
+            .map(Message::resolve)
+            .collect::<Vec<_>>(),
+        ["Move points", "Move points"]
+    );
 
     run_frames_from(&ctx, &mut app, 20, 2);
     run_frame_with(

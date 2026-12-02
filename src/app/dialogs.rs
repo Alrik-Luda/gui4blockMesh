@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use diagnostics::{Report, ReportList, ReportSource, Severity, count_text};
+use diagnostics::{Report, ReportList, ReportSource, Severity};
 use project_storage::now_unix_seconds;
 
 use super::ViewportApp;
@@ -12,6 +12,7 @@ use crate::project::{prepare_export, resolved_path, short_path, write_companions
 use crate::reports::severity_colour;
 use crate::ui::file_dialog::{FileDialog, FileDialogOutcome, FileDialogPurpose};
 use crate::ui::welcome::{WelcomeChoice, WelcomeContent, show_welcome};
+use text_src::{Message, ReportId, labels, report, status};
 
 /// Width of the export dialog, in points.
 const EXPORT_DIALOG_WIDTH: f32 = 540.0;
@@ -38,8 +39,10 @@ impl ViewportApp {
     /// or the opened file, if `None`).
     pub(super) fn begin_export(&mut self, target: Option<PathBuf>) {
         let Some(document) = &self.document else {
-            self.notices
-                .post(Severity::Note, "Open a blockMeshDict first.");
+            self.notices.post(
+                Severity::Note,
+                Message::new(report::program::NO_DICTIONARY_OPEN),
+            );
             return;
         };
         let target = target.unwrap_or_else(|| document.export_path.clone());
@@ -65,7 +68,7 @@ impl ViewportApp {
                 let report = Report::new(
                     Severity::Error,
                     ReportSource::Export,
-                    format!("Nothing can be exported: {error}."),
+                    Message::new(report::program::EXPORT_IMPOSSIBLE).with("error", error),
                 );
                 self.notices.post(Severity::Error, report.message.clone());
                 self.reports.replace_source(ReportSource::Export, [report]);
@@ -75,39 +78,50 @@ impl ViewportApp {
     }
 
     /// Writes the export shown in the export dialog.
-    fn finish_export(&mut self) {
+    pub(super) fn finish_export(&mut self) {
         let Some(preview) = self.export_preview.take() else {
             return;
         };
         match write_export(&preview) {
             Ok(written) => {
                 let mut message = match &written.backup {
-                    Some(backup) => format!(
-                        "Exported to {}; the previous version is kept as {}.",
-                        written.path.display(),
-                        backup.display()
-                    ),
-                    None => format!("Exported to {}.", written.path.display()),
+                    Some(backup) => Message::new(report::export::EXPORTED_WITH_BACKUP)
+                        .with("path", written.path.display())
+                        .with("backup", backup.display()),
+                    None => {
+                        Message::new(report::export::EXPORTED).with("path", written.path.display())
+                    }
+                };
+                // Further sentences follow the first in the same report.
+                let followed_by = |first: Message<ReportId>, then: Message<ReportId>| {
+                    diagnostics::joined_sentences([first, then]).expect("two sentences")
                 };
                 match write_companions(&preview) {
                     Ok(companions) => {
                         for companion in companions {
-                            message += &format!(" Also written: {}", companion.path.display());
-                            if let Some(backup) = companion.backup {
-                                message +=
-                                    &format!(" (previous version kept as {})", backup.display());
-                            }
-                            message.push('.');
+                            let also = match companion.backup {
+                                Some(backup) => {
+                                    Message::new(report::export::ALSO_WRITTEN_WITH_BACKUP)
+                                        .with("path", companion.path.display())
+                                        .with("backup", backup.display())
+                                }
+                                None => Message::new(report::export::ALSO_WRITTEN)
+                                    .with("path", companion.path.display()),
+                            };
+                            message = followed_by(message, also);
                         }
                     }
                     Err(error) => {
-                        message +=
-                            &format!(" The dictionaries beside it could not be written: {error}.");
+                        let failed =
+                            Message::new(report::export::COMPANIONS_FAILED).with("error", error);
+                        message = followed_by(message, failed);
                         self.notices.post(Severity::Error, message.clone());
                     }
                 }
-                self.notices
-                    .post(Severity::Note, short_path(&written.path) + " written.");
+                self.notices.post(
+                    Severity::Note,
+                    Message::new(report::export::WRITTEN).with("path", short_path(&written.path)),
+                );
                 self.reports.replace_source(
                     ReportSource::Export,
                     [Report::new(Severity::Note, ReportSource::Export, message)],
@@ -122,12 +136,12 @@ impl ViewportApp {
                     self.history.mark_saved();
                     self.is_title_stale = true;
                 }
+                self.discard_exported_autosave();
             }
             Err(error) => {
-                let message = format!(
-                    "{} could not be written: {error}. Nothing was changed.",
-                    preview.target.display()
-                );
+                let message = Message::new(report::program::WRITE_FAILED)
+                    .with("file", preview.target.display())
+                    .with("error", error);
                 self.notices.post(Severity::Error, message.clone());
                 self.reports.replace_source(
                     ReportSource::Export,
@@ -182,12 +196,14 @@ impl ViewportApp {
         let mut chosen = None;
         let mut is_cancelled = false;
         let response = egui::Modal::new(egui::Id::new("case_choice")).show(ctx, |ui| {
+            crate::ui::help::window_area(ui, text_src::help::file_dialog::CASE_CHOICE_WINDOW);
             ui.set_width(CASE_CHOICE_WIDTH);
-            ui.heading("Which dictionary?");
-            ui.label(format!(
-                "{} has several blockMesh dictionaries.",
-                case.case_folder.display()
-            ));
+            ui.heading(text_src::label(labels::export::WHICH_DICTIONARY));
+            ui.label(
+                Message::new(status::window::open::SEVERAL_DICTIONARIES)
+                    .with("folder", case.case_folder.display())
+                    .resolve(),
+            );
             ui.add_space(6.0);
             for path in &case.dictionaries {
                 let label = path
@@ -202,7 +218,7 @@ impl ViewportApp {
                 }
             }
             ui.add_space(6.0);
-            if ui.button("Cancel").clicked() {
+            if ui.button(text_src::label(labels::common::CANCEL)).clicked() {
                 is_cancelled = true;
             }
         });
@@ -228,11 +244,12 @@ impl ViewportApp {
         });
         let mut choice = None;
         let response = egui::Modal::new(egui::Id::new("export_dialog")).show(ctx, |ui| {
+            crate::ui::help::window_area(ui, text_src::help::export::WINDOW);
             ui.set_width(EXPORT_DIALOG_WIDTH);
-            ui.heading("Export blockMeshDict");
+            ui.heading(text_src::label(labels::export::EXPORT_BLOCKMESHDICT));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label("To:");
+                ui.label(text_src::label(labels::export::TO));
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(preview.target.display().to_string()).monospace(),
@@ -240,18 +257,23 @@ impl ViewportApp {
                     .wrap(),
                 );
             });
-            if ui.button("Choose another file…").clicked() {
+            if ui
+                .button(text_src::label(labels::export::CHOOSE_ANOTHER_FILE))
+                .clicked()
+            {
                 choice = Some(ExportChoice::ChangeTarget);
             }
             if preview.does_replace_file {
-                ui.label(format!(
-                    "The file exists and is replaced. Its current version is kept as {}.",
-                    preview
-                        .backup_path()
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default()
-                ));
+                let backup = preview
+                    .backup_path()
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                ui.label(
+                    Message::new(status::window::export::REPLACES_FILE)
+                        .with("backup", backup)
+                        .resolve(),
+                );
             }
             for companion in &preview.companions {
                 let name = companion
@@ -259,98 +281,103 @@ impl ViewportApp {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let replaced = if companion.does_replace_file {
-                    " (it exists: replaced, its current version kept as a backup)"
+                let message_id = if companion.does_replace_file {
+                    status::window::export::ALSO_WRITES_REPLACED
                 } else {
-                    ""
+                    status::window::export::ALSO_WRITES
                 };
-                ui.label(format!("Also writes {name} beside it{replaced}."));
+                ui.label(Message::new(message_id).with("name", name).resolve());
             }
             ui.separator();
-            ui.label(format!("Check before export: {}.", counts.summary_text()));
+            ui.label(
+                Message::new(status::window::export::CHECK)
+                    .with_text("reports", counts.summary_message())
+                    .resolve(),
+            );
             if counts.n_errors > 0 {
                 ui.colored_label(
                     severity_colour(ui.visuals(), Severity::Error),
-                    "blockMesh will probably stop on the errors. They are listed in the reports \
-                     panel; the file can be written anyway.",
+                    text_src::label(labels::export::BLOCKMESH_WILL_PROBABLY_STOP_ON),
                 );
             }
             if preview.has_parametric_expressions {
-                let kept = if preview.does_replace_file {
-                    " The original, with its variables, stays in the backup."
+                let message_id = if preview.does_replace_file {
+                    status::window::export::PARAMETRIC_BACKUP
                 } else {
-                    ""
+                    status::window::export::PARAMETRIC
                 };
                 ui.colored_label(
                     severity_colour(ui.visuals(), Severity::Warning),
-                    format!(
-                        "The original uses parametric expressions ($variables, #calc, \
-                         #include, ...). They are written as plain numbers, without the \
-                         variables.{kept}"
-                    ),
+                    Message::new(message_id).resolve(),
                 );
             }
             let n_loose = preview.n_loose_edges + preview.n_loose_faces;
             if n_loose > 0 {
                 let mut keeps = preview.keeps_loose_geometry;
-                let what = match (preview.n_loose_edges, preview.n_loose_faces) {
-                    (0, n_faces) => count_text(n_faces, "loose face", "loose faces"),
-                    (n_edges, 0) => count_text(n_edges, "loose edge", "loose edges"),
-                    (n_edges, n_faces) => format!(
-                        "{} and {}",
-                        count_text(n_edges, "loose edge", "loose edges"),
-                        count_text(n_faces, "loose face", "loose faces")
-                    ),
-                };
-                if ui
-                    .checkbox(&mut keeps, format!("Keep {what} as comments"))
-                    .changed()
-                {
+                let edges =
+                    Message::new(report::count::LOOSE_EDGES).with("n", preview.n_loose_edges);
+                let faces =
+                    Message::new(report::count::LOOSE_FACES).with("n", preview.n_loose_faces);
+                let what =
+                    match (preview.n_loose_edges, preview.n_loose_faces) {
+                        (0, _) => Message::new(status::window::export::KEEP_LOOSE)
+                            .with_text("what", faces),
+                        (_, 0) => Message::new(status::window::export::KEEP_LOOSE)
+                            .with_text("what", edges),
+                        (_, _) => Message::new(status::window::export::KEEP_LOOSE_BOTH)
+                            .with_text("edges", edges)
+                            .with_text("faces", faces),
+                    };
+                if ui.checkbox(&mut keeps, what.resolve()).changed() {
                     choice = Some(ExportChoice::KeepLooseGeometry(keeps));
                 }
                 ui.label(
-                    egui::RichText::new(
-                        "No block uses them. blockMesh ignores the comments; gui4blockMesh \
-                         reads them back when the file is opened again. Left out, they are \
-                         not in the file.",
-                    )
+                    egui::RichText::new(text_src::label(
+                        labels::export::NO_BLOCK_USES_THEM_BLOCKMESH,
+                    ))
                     .small()
                     .weak(),
                 );
             }
             if n_relations + n_locks > 0 {
                 ui.label(
-                    egui::RichText::new(format!(
-                        "{} and {} are kept as comments: blockMesh ignores them, gui4blockMesh \
-                         reads them back. Those on edges that are not written go with them.",
-                        count_text(n_relations, "relation", "relations"),
-                        count_text(n_locks, "lock", "locks")
-                    ))
+                    egui::RichText::new(
+                        Message::new(status::window::export::RELATIONS_KEPT)
+                            .with_text(
+                                "relations",
+                                Message::new(report::count::RELATIONS).with("n", n_relations),
+                            )
+                            .with_text(
+                                "locks",
+                                Message::new(report::count::LOCKS).with("n", n_locks),
+                            )
+                            .resolve(),
+                    )
                     .small()
                     .weak(),
                 );
             }
             if preview.n_comments_dropped > 0 {
-                let kept = if preview.does_replace_file {
-                    " They stay in the backup."
+                let message_id = if preview.does_replace_file {
+                    status::window::export::COMMENTS_DROPPED_BACKUP
                 } else {
-                    ""
+                    status::window::export::COMMENTS_DROPPED
                 };
+                let comments =
+                    Message::new(report::count::COMMENTS).with("n", preview.n_comments_dropped);
                 ui.colored_label(
                     severity_colour(ui.visuals(), Severity::Warning),
-                    format!(
-                        "The original has {}. Comments are not kept yet, so the exported \
-                         file has none.{kept}",
-                        count_text(preview.n_comments_dropped, "comment", "comments")
-                    ),
+                    Message::new(message_id)
+                        .with_text("comments", comments)
+                        .resolve(),
                 );
             }
             ui.separator();
             ui.horizontal(|ui| {
-                if ui.button("Export").clicked() {
+                if ui.button(text_src::label(labels::export::EXPORT)).clicked() {
                     choice = Some(ExportChoice::Export);
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(text_src::label(labels::common::CANCEL)).clicked() {
                     choice = Some(ExportChoice::Cancel);
                 }
             });

@@ -7,7 +7,9 @@ pub mod crash;
 pub mod error_dialog;
 pub mod notice;
 
+use crate::ui::help::HelpHover;
 use diagnostics::{ReportList, Severity};
+use text_src::{Message, help, labels};
 
 /// Colour of a severity's label.
 pub fn severity_colour(visuals: &egui::Visuals, severity: Severity) -> egui::Color32 {
@@ -63,23 +65,26 @@ impl ReportsPanel {
         let counts = reports.counts();
         let mut clicked = None;
         ui.horizontal(|ui| {
-            ui.strong("Reports");
+            ui.strong(text_src::label(labels::reports::REPORTS));
             ui.separator();
             for severity in Severity::MOST_SERIOUS_FIRST {
                 let slot = Self::filter_slot(severity);
                 let text = format!("{}s ({})", severity.label(), counts.of(severity));
                 ui.toggle_value(&mut self.is_shown[slot], text)
-                    .on_hover_text("Show or hide these reports");
+                    .help(help::reports::FILTER_SEVERITY);
             }
             ui.separator();
-            ui.checkbox(&mut self.is_grouped, "Group similar");
+            ui.checkbox(
+                &mut self.is_grouped,
+                text_src::label(labels::reports::GROUP_SIMILAR),
+            );
         });
         ui.separator();
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 if reports.is_empty() {
-                    ui.weak("Nothing to report.");
+                    ui.weak(text_src::label(labels::reports::NOTHING_TO_REPORT));
                     return;
                 }
                 if self.is_grouped {
@@ -96,13 +101,12 @@ impl ReportsPanel {
                             }
                             continue;
                         }
-                        let header = format!(
-                            "{} [{}] {}  (+{} similar)",
-                            first.severity.label(),
-                            first.source.label(),
-                            first.message,
-                            group.report_indices.len() - 1
-                        );
+                        let header = Message::new(labels::reports::GROUP_HEADER)
+                            .with("severity", first.severity.label())
+                            .with("source", first.source.label())
+                            .with_text("message", first.message.clone())
+                            .with("n_similar", group.report_indices.len() - 1)
+                            .resolve();
                         egui::CollapsingHeader::new(
                             egui::RichText::new(header)
                                 .color(severity_colour(ui.visuals(), first.severity)),
@@ -158,7 +162,7 @@ impl ReportsPanel {
             },
         );
         text.append(
-            &report.message,
+            &report.message.resolve(),
             0.0,
             egui::TextFormat {
                 color: ui.visuals().text_color(),
@@ -166,10 +170,14 @@ impl ReportsPanel {
             },
         );
         let row = ui.selectable_label(self.selected == Some(index), text);
-        let row = if report.subject.is_some() {
-            row.on_hover_text("Click to show it in the viewport")
-        } else {
-            row
+        let explanation = text_src::HelpId::explaining(report.message.id().key());
+        let row = match (report.subject.is_some(), explanation) {
+            (true, Some(explanation)) => {
+                row.help_with_more(help::reports::SHOW_SUBJECT, explanation)
+            }
+            (true, None) => row.help(help::reports::SHOW_SUBJECT),
+            (false, Some(explanation)) => row.help(explanation),
+            (false, None) => row,
         };
         row.clicked()
     }

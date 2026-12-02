@@ -289,11 +289,11 @@ fn esi_syntax_is_reported_and_never_converted_silently() {
         patch_type(&read.model, "b"),
         PatchType::Other("mappedPatch".into())
     );
-    let warnings: Vec<&str> = read
+    let warnings: Vec<String> = read
         .issues
         .iter()
         .filter(|i| i.severity == Severity::Warning)
-        .map(|i| i.message.as_str())
+        .map(|i| i.message.to_string())
         .collect();
     assert!(
         warnings.iter().any(|m| m.contains("cyclicAMI")),
@@ -375,6 +375,7 @@ fn non_conformal_couples_come_from_the_dictionary_beside_and_go_back_with_the_ex
     assert!(errors(&found).is_empty(), "{:?}", errors(&found));
     assert!(found.iter().any(|i| {
         i.message
+            .to_string()
             .contains("run createNonConformalCouples after blockMesh")
     }));
     let output = OpenFoam14

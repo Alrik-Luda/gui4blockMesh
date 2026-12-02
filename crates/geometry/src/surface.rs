@@ -12,6 +12,7 @@ use glam::DVec3;
 
 use crate::index::SurfaceIndex;
 use crate::tri_surface::TriSurface;
+use text_src::{Message, ReportId, labels, report};
 
 /// A surface in space, in metres.
 #[derive(Clone, Debug, PartialEq)]
@@ -57,14 +58,14 @@ impl Surface {
     ///
     /// # Errors
     /// What is wrong, as a sentence.
-    pub fn new_box(min: DVec3, max: DVec3) -> Result<Self, String> {
+    pub fn new_box(min: DVec3, max: DVec3) -> Result<Self, Message<ReportId>> {
         if !(min.is_finite() && max.is_finite()) {
-            return Err("its corners are not finite numbers".to_string());
+            return Err(Message::new(report::geometry::BOX_CORNERS_NOT_FINITE));
         }
         if min.cmpgt(max).any() {
-            return Err(format!(
-                "its `min` {min} lies above its `max` {max} in some direction"
-            ));
+            return Err(Message::new(report::geometry::BOX_MIN_ABOVE_MAX)
+                .with("min", min)
+                .with("max", max));
         }
         Ok(Self::Box { min, max })
     }
@@ -73,9 +74,9 @@ impl Surface {
     ///
     /// # Errors
     /// What is wrong, as a sentence.
-    pub fn new_sphere(centre: DVec3, radius: f64) -> Result<Self, String> {
+    pub fn new_sphere(centre: DVec3, radius: f64) -> Result<Self, Message<ReportId>> {
         if !(centre.is_finite() && radius.is_finite() && radius > 0.0) {
-            return Err(format!("its radius {radius} is not a positive number"));
+            return Err(Message::new(report::geometry::RADIUS_NOT_POSITIVE).with("radius", radius));
         }
         Ok(Self::Sphere { centre, radius })
     }
@@ -84,12 +85,16 @@ impl Surface {
     ///
     /// # Errors
     /// What is wrong, as a sentence.
-    pub fn new_cylinder(point1: DVec3, point2: DVec3, radius: f64) -> Result<Self, String> {
+    pub fn new_cylinder(
+        point1: DVec3,
+        point2: DVec3,
+        radius: f64,
+    ) -> Result<Self, Message<ReportId>> {
         if !(radius.is_finite() && radius > 0.0) {
-            return Err(format!("its radius {radius} is not a positive number"));
+            return Err(Message::new(report::geometry::RADIUS_NOT_POSITIVE).with("radius", radius));
         }
         if !(point1.is_finite() && point2.is_finite()) || point1 == point2 {
-            return Err("its `point1` and `point2` are the same point".to_string());
+            return Err(Message::new(report::geometry::CYLINDER_POINTS_SAME));
         }
         Ok(Self::Cylinder {
             point1,
@@ -103,13 +108,13 @@ impl Surface {
     ///
     /// # Errors
     /// What is wrong, as a sentence.
-    pub fn new_plane(point: DVec3, normal: DVec3) -> Result<Self, String> {
+    pub fn new_plane(point: DVec3, normal: DVec3) -> Result<Self, Message<ReportId>> {
         match normal.try_normalize() {
             Some(unit) if point.is_finite() => Ok(Self::Plane {
                 point,
                 normal: unit,
             }),
-            _ => Err("its normal has zero length".to_string()),
+            _ => Err(Message::new(report::geometry::PLANE_NORMAL_ZERO)),
         }
     }
 
@@ -122,11 +127,11 @@ impl Surface {
     /// What kind of surface this is, for the user interface.
     pub fn kind_label(&self) -> &'static str {
         match self {
-            Surface::Box { .. } => "box",
-            Surface::Sphere { .. } => "sphere",
-            Surface::Cylinder { .. } => "cylinder",
-            Surface::Plane { .. } => "plane",
-            Surface::Triangles(_) => "triangulated surface",
+            Surface::Box { .. } => text_src::label(labels::geometry::BOX),
+            Surface::Sphere { .. } => text_src::label(labels::geometry::SPHERE),
+            Surface::Cylinder { .. } => text_src::label(labels::geometry::CYLINDER),
+            Surface::Plane { .. } => text_src::label(labels::geometry::PLANE),
+            Surface::Triangles(_) => text_src::label(labels::geometry::TRIANGULATED_SURFACE),
         }
     }
 
@@ -182,7 +187,7 @@ pub enum SpecProblem {
     TypeNotShown(String),
     /// The entry's type is shown, but its values are missing or wrong; what is wrong, as a
     /// sentence about "its ...".
-    Invalid(String),
+    Invalid(Message<ReportId>),
 }
 
 #[cfg(test)]
@@ -195,13 +200,16 @@ mod tests {
         assert!(
             Surface::new_box(DVec3::ONE, DVec3::ZERO)
                 .unwrap_err()
+                .to_string()
                 .contains("lies above")
         );
         assert!(Surface::new_sphere(DVec3::ZERO, 0.0).is_err());
         assert!(Surface::new_cylinder(DVec3::X, DVec3::X, 1.0).is_err());
         assert!(Surface::new_cylinder(DVec3::ZERO, DVec3::X, -1.0).is_err());
         assert_eq!(
-            Surface::new_plane(DVec3::ZERO, DVec3::ZERO).unwrap_err(),
+            Surface::new_plane(DVec3::ZERO, DVec3::ZERO)
+                .unwrap_err()
+                .to_string(),
             "its normal has zero length"
         );
     }

@@ -13,6 +13,7 @@ use mesh_model::{BlockMeshModel, FaceId, ModelCommand, VertexId};
 
 use super::apply_to_scratch;
 use crate::selection::element_key;
+use text_src::{Message, ReportId, report};
 
 /// What a merge does.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -34,7 +35,7 @@ pub fn merge_point_into(
     scratch: &mut BlockMeshModel,
     old: VertexId,
     target: VertexId,
-) -> Result<Vec<ModelCommand>, String> {
+) -> Result<Vec<ModelCommand>, Message<ReportId>> {
     let swapped_key = |f: &mesh_model::Face| {
         let swapped: Vec<VertexId> = f
             .vertices
@@ -80,7 +81,7 @@ pub fn merge_point_into(
         _ => false,
     });
     if flattened {
-        return Err("a block would collapse flatter than a wedge".to_string());
+        return Err(Message::new(report::merge::BLOCK_WOULD_COLLAPSE));
     }
     apply_to_scratch(scratch, &commands)?;
     apply_to_scratch(scratch, &replacing)?;
@@ -101,7 +102,7 @@ pub fn commands_to_merge_coincident(
     model: &BlockMeshModel,
     moved: &BTreeSet<VertexId>,
     tolerance: f64,
-) -> Result<Merge, String> {
+) -> Result<Merge, Message<ReportId>> {
     let mut scratch = model.clone();
     let mut merge = Merge::default();
     let stationary: Vec<(VertexId, glam::DVec3)> = model

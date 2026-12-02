@@ -19,6 +19,7 @@ use diagnostics::{Report, ReportSource, Severity};
 use project_storage::{CustomKeySetting, KeymapPresetSetting, KeymapSettings};
 
 use crate::input::shortcuts::{InputAction, MENU_ENTRIES};
+use text_src::{Message, labels, report};
 
 pub use built_in::{BLENDER_CHANGES, GUI4BLOCKMESH_KEYS, PARAVIEW_CHANGES, PresetRow};
 
@@ -145,10 +146,10 @@ impl KeymapPreset {
     /// The name shown to the user.
     pub fn label(self) -> &'static str {
         match self {
-            KeymapPreset::Gui4BlockMesh => "gui4blockMesh",
-            KeymapPreset::Blender => "Blender",
-            KeymapPreset::ParaView => "ParaView",
-            KeymapPreset::Custom => "Custom",
+            KeymapPreset::Gui4BlockMesh => text_src::label(labels::keys::GUI4BLOCKMESH),
+            KeymapPreset::Blender => text_src::label(labels::keys::BLENDER),
+            KeymapPreset::ParaView => text_src::label(labels::keys::PARAVIEW),
+            KeymapPreset::Custom => text_src::label(labels::keys::CUSTOM),
         }
     }
 
@@ -242,21 +243,21 @@ impl Keymap {
         let mut custom_keys = Vec::new();
         for entry in &settings.custom_keys {
             let Some(action) = InputAction::from_id(&entry.action) else {
-                problems.push(format!(
-                    "The custom keymap names an unknown action, {:?}; it is skipped.",
-                    entry.action
-                ));
+                problems.push(
+                    Message::new(report::keys::UNKNOWN_ACTION)
+                        .with("action", format!("{:?}", entry.action)),
+                );
                 continue;
             };
             let mut chords = Vec::new();
             for text in &entry.keys {
                 match KeyChord::parse(text) {
                     Some(chord) => chords.push(chord),
-                    None => problems.push(format!(
-                        "The custom keymap gives {:?} the key {text:?}, which is not a key \
-                         name gui4blockMesh knows; it is skipped.",
-                        entry.action
-                    )),
+                    None => problems.push(
+                        Message::new(report::keys::UNKNOWN_KEY)
+                            .with("action", format!("{:?}", entry.action))
+                            .with("key", format!("{:?}", text)),
+                    ),
                 }
             }
             custom_keys.push((action, chords));
@@ -272,12 +273,16 @@ impl Keymap {
                 .iter()
                 .map(|a| format!("\"{}\"", a.menu_item()))
                 .collect();
-            problems.push(format!(
-                "{} is bound to {}; it does {}.",
-                clash.chord.to_text(),
-                names.join(" and "),
-                names[0]
-            ));
+            problems.push(
+                Message::new(report::keys::KEY_CLASH)
+                    .with("key", clash.chord.to_text())
+                    .with_text(
+                        "actions",
+                        text_src::joined_names(&names, report::common::LIST_AND)
+                            .expect("not empty"),
+                    )
+                    .with("action", &names[0]),
+            );
         }
         let reports = problems
             .into_iter()
@@ -802,11 +807,18 @@ mod key_reference {
             version = env!("CARGO_PKG_VERSION"),
         );
         for title in MENU_TITLES {
-            text.push_str(&format!("\n## {title}\n\n| Command | Keys |\n|---|---|\n"));
+            let title_text = text_src::label(title);
+            text.push_str(&format!(
+                "\n## {title_text}\n\n| Command | Keys |\n|---|---|\n"
+            ));
             for entry in MENU_ENTRIES.iter().filter(|e| e.menu_path.0 == title) {
                 let mut name = match entry.submenu {
-                    Some(submenu) => format!("{submenu} > {}", entry.menu_path.1),
-                    None => entry.menu_path.1.to_string(),
+                    Some(submenu) => format!(
+                        "{} > {}",
+                        text_src::label(submenu),
+                        text_src::label(entry.menu_path.1)
+                    ),
+                    None => text_src::label(entry.menu_path.1).to_string(),
                 };
                 if !entry.is_listed {
                     name.push_str(" (keys only)");

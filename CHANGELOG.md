@@ -1,9 +1,25 @@
 # Changelog
 
-_Last changed: 2026-11-30_
+_Last changed: 2026-12-02_
 
 All notable changes, newest first. Versions follow [semantic versioning](https://semver.org);
 before 1.0, minor versions may change behaviour.
+
+## [0.2.0] - 2026-12-02
+
+- Built-in help: a tip on every control, a longer hint when the pointer rests on it, and
+  the full text in the Help window (`F1` on what is under the pointer, or Help >
+  Contents), with a glossary and an explanation of every report.
+- Unexported work is autosaved every few minutes and when you close the dictionary, open
+  another or quit; the next time the dictionary is opened, it offers to restore the work
+  or discard it. Closing or quitting no longer loses unexported changes.
+- User documentation: a new "Create a basic mesh" workflow, pictures of every tool and
+  workflow step, and the Tools, Reference, Glossary and Reports pages, made from the
+  built-in help so that they say what the program says.
+- Every text of the interface comes from one place, as a start for other languages.
+- Corrected: the help said that dragging the point of an arc or spline bends the curve.
+  The drag slides the point along the curve; to reshape it, move the point with the move
+  tool.
 
 ## [0.1.0] - 2026-11-30
 

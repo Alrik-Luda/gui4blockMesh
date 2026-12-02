@@ -1,6 +1,7 @@
 //! Undo and redo, the History window and edits that fail.
 
 use super::*;
+use text_src::Message;
 
 #[test]
 fn ctrl_z_brings_back_a_lost_selection_and_ctrl_shift_z_redoes_the_loss() {
@@ -32,7 +33,7 @@ fn ctrl_z_brings_back_a_lost_selection_and_ctrl_shift_z_redoes_the_loss() {
         3,
         "the run was one step: nothing before it to undo"
     );
-    assert_eq!(app.notice_text(), Some("Nothing to undo."));
+    assert_eq!(app.notice_text().as_deref(), Some("Nothing to undo."));
 
     tap_and_wait(
         &ctx,
@@ -99,7 +100,7 @@ fn input_waits_while_an_undo_runs_and_the_next_undo_is_dropped() {
     assert!(!app.is_action_enabled(InputAction::Undo));
     app.request_history_steps(true, 1, now);
     assert!(
-        !app.apply_edit("Move 4", Vec::new()),
+        !app.apply_edit(crate::editing::test_step("Move 4"), Vec::new()),
         "no edit while an undo runs"
     );
     wait_until_idle(&ctx, &mut app, 11);
@@ -165,7 +166,11 @@ fn a_jump_in_the_history_undoes_several_steps_in_one_job() {
     let (mut app, id, start) = app_with_moves(&ctx, 4);
     run_frames_from(&ctx, &mut app, 10, 1);
     assert_eq!(
-        app.history.labels(),
+        app.history
+            .labels()
+            .iter()
+            .map(Message::resolve)
+            .collect::<Vec<_>>(),
         ["Move 1", "Move 2", "Move 3", "Move 4"]
     );
     let now = ctx.input(|i| i.time);
@@ -181,7 +186,7 @@ fn a_jump_in_the_history_undoes_several_steps_in_one_job() {
         start + glam::DVec3::ONE
     );
     assert_eq!(app.history.position(), 1);
-    assert_eq!(app.notice_text(), Some("Undone 3 steps."));
+    assert_eq!(app.notice_text().as_deref(), Some("Undone 3 steps."));
     app.request_history_steps(false, 10, ctx.input(|i| i.time));
     wait_until_idle(&ctx, &mut app, frame);
     assert_eq!(
@@ -206,7 +211,7 @@ fn a_failing_edit_changes_nothing_and_says_so() {
         (id, vertex.clone())
     };
     assert!(!app.apply_edit(
-        "Add point",
+        crate::editing::test_step("Add point"),
         vec![mesh_model::ModelCommand::add_vertex(id, vertex)]
     ));
     assert!(!app.is_modified());

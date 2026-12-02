@@ -14,7 +14,6 @@ pub(super) use items::entry_text;
 
 use std::collections::{BTreeMap, HashMap};
 
-use diagnostics::count_text;
 use foam_dict::{Dict, IncludeResolver, Value};
 use mesh_model::compose::{commands_to_add_closed_block, commands_to_add_closed_face};
 use mesh_model::{
@@ -29,6 +28,7 @@ use self::items::{
 use super::LOOSE_GEOMETRY_MARKER;
 use super::format::metres_per_unit;
 use crate::{ImportError, ImportIssue, ImportOutput, Severity};
+use text_src::{Message, ReportId, StatusId, report, status};
 
 /// Keywords that are understood (or deliberately ignored) at the top level.
 const KNOWN_KEYWORDS: [&str; 15] = [
@@ -58,7 +58,7 @@ pub(super) fn read_dictionary(
     // the CR into an export.
     let text = &text.replace("\r\n", "\n");
     let resolved = foam_dict::parse_resolved(text, includes).map_err(|e| ImportError::Parse {
-        message: e.to_string(),
+        message: e.kind.message(),
         line: e.line,
         column: e.column,
     })?;
@@ -134,29 +134,36 @@ fn macro_names_used(text: &str) -> std::collections::BTreeSet<&str> {
 }
 
 /// The import warning for a dictionary with macros, naming the first variables left out.
-fn parametric_warning(variable_names: &[&str]) -> String {
-    let mut message = "Parametric expressions ($variables, #calc, #include, ...) were evaluated on import; an export writes their results as plain numbers, without the variables.".to_string();
-    if !variable_names.is_empty() {
-        let listed: Vec<String> = variable_names
-            .iter()
-            .take(MAX_VARIABLE_NAMES_LISTED)
-            .map(|n| format!("`{n}`"))
-            .collect();
-        let more = variable_names
-            .len()
-            .saturating_sub(MAX_VARIABLE_NAMES_LISTED);
-        let tail = if more > 0 {
-            format!(" and {more} more")
-        } else {
-            String::new()
-        };
-        message.push_str(&format!(
-            " Not written back: {} ({}{tail}).",
-            count_text(variable_names.len(), "variable", "variables"),
-            listed.join(", ")
-        ));
+fn parametric_warning(variable_names: &[&str]) -> Message<ReportId> {
+    if variable_names.is_empty() {
+        return Message::new(report::import::PARAMETRIC_EVALUATED);
     }
-    message
+    let listed: Vec<String> = variable_names
+        .iter()
+        .take(MAX_VARIABLE_NAMES_LISTED)
+        .map(|n| format!("`{n}`"))
+        .collect();
+    let more = variable_names
+        .len()
+        .saturating_sub(MAX_VARIABLE_NAMES_LISTED);
+    let message = Message::new(if more > 0 {
+        report::import::PARAMETRIC_EVALUATED_LISTED_MORE
+    } else {
+        report::import::PARAMETRIC_EVALUATED_LISTED
+    })
+    .with_text(
+        "variables",
+        Message::new(report::count::VARIABLES).with("n", variable_names.len()),
+    )
+    .with_text(
+        "names",
+        text_src::joined_names(&listed, report::common::LIST_COMMA).expect("not empty"),
+    );
+    if more > 0 {
+        message.with("n_more", more)
+    } else {
+        message
+    }
 }
 
 /// Directives that make a dictionary parametric (evaluated on import, not written back).
@@ -169,9 +176,6 @@ const PARAMETRIC_DIRECTIVES: [&str; 7] = [
     "#codeStream",
     "#codeBlock",
 ];
-
-/// The import warning for `#eval`, which OpenFOAM 14 does not know.
-const EVAL_WARNING: &str = "`#eval` and its shorthand `${{ }}` come from the openfoam.com releases; OpenFOAM 14 stops on them (for `#eval` with \"Unknown functionEntry 'eval'\"), so it cannot read this file as it is. gui4blockMesh evaluated them, and an export writes plain numbers, which OpenFOAM 14 reads.";
 
 /// True if the text uses macros: `$` variables or directives such as `#calc` and
 /// `#include`. Their results are kept, the expressions are not.
@@ -229,24 +233,29 @@ impl Importer {
         }
     }
 
-    fn report(&mut self, severity: Severity, message: String) {
+    fn report(&mut self, severity: Severity, message: Message<ReportId>) {
         self.issues.push(ImportIssue { severity, message });
     }
 
-    fn report_all(&mut self, problems: Vec<String>) {
+    fn report_all(&mut self, problems: Vec<Message<ReportId>>) {
         for message in problems {
             self.report(Severity::Warning, message);
         }
     }
 
     /// Applies commands as one undo step; reports and returns false if they fail.
-    fn run(&mut self, label: &str, commands: Vec<ModelCommand>) -> bool {
-        match self.history.execute(&mut self.model, label, commands) {
+    fn run(&mut self, label: Message<StatusId>, commands: Vec<ModelCommand>) -> bool {
+        match self
+            .history
+            .execute(&mut self.model, label.id().key(), commands)
+        {
             Ok(()) => true,
             Err(error) => {
                 self.report(
                     Severity::Error,
-                    format!("{label} was skipped: {:?}.", error.error),
+                    Message::new(report::import::STEP_SKIPPED)
+                        .with_text("label", label)
+                        .with_text("error", error.error.message()),
                 );
                 false
             }
@@ -279,7 +288,7 @@ impl Importer {
                     } else {
                         self.report(
                             Severity::Note,
-                            format!("Entry `{keyword}` is not modelled by gui4blockMesh; it is kept and written back unchanged."),
+                            Message::new(report::import::ENTRY_KEPT).with("keyword", keyword),
                         );
                         passthrough_entries.push(items::entry_text(entry));
                     }
@@ -290,7 +299,10 @@ impl Importer {
             self.report(Severity::Warning, parametric_warning(&variable_names));
         }
         if text.contains("#eval") || text.contains("${{") {
-            self.report(Severity::Warning, EVAL_WARNING.to_string());
+            self.report(
+                Severity::Warning,
+                Message::new(report::import::EVAL_EVALUATED),
+            );
         }
         let mut settings = Settings {
             scaling: self.read_scaling(dict)?,
@@ -330,11 +342,15 @@ impl Importer {
         if !(kept.relations.is_empty() && kept.locks.is_empty()) {
             self.report(
                 Severity::Note,
-                format!(
-                    "{} and {} were read from gui4blockMesh comments.",
-                    count_text(kept.relations.len(), "relation", "relations"),
-                    count_text(kept.locks.len(), "lock", "locks")
-                ),
+                Message::new(report::import::RELATIONS_READ)
+                    .with_text(
+                        "relations",
+                        Message::new(report::count::RELATIONS).with("n", kept.relations.len()),
+                    )
+                    .with_text(
+                        "locks",
+                        Message::new(report::count::LOCKS).with("n", kept.locks.len()),
+                    ),
             );
         }
         settings.relations = kept.relations;
@@ -354,14 +370,17 @@ impl Importer {
             })
             .collect();
         if !anchors.is_empty() {
-            self.run("Anchors", anchors);
+            self.run(Message::new(status::step::IMPORT_ANCHORS), anchors);
         }
         settings.default_patch = self.read_default_patch(dict);
         settings.merge_patch_pairs = self.read_merge_pairs(dict);
         settings.patch_passthrough = std::mem::take(&mut self.patch_passthrough);
         settings.patch_order = std::mem::take(&mut self.patch_order);
         settings.patch_degenerate_faces = std::mem::take(&mut self.patch_degenerate_faces);
-        self.run("Settings", vec![ModelCommand::set_settings(settings)]);
+        self.run(
+            Message::new(status::step::IMPORT_SETTINGS),
+            vec![ModelCommand::set_settings(settings)],
+        );
         Ok(())
     }
 
@@ -375,7 +394,9 @@ impl Importer {
             Err(foam_dict::IncludeError::Other(reason)) => {
                 self.report(
                     Severity::Warning,
-                    format!("`{name}` beside the dictionary could not be read: {reason}."),
+                    Message::new(report::import::BESIDE_UNREADABLE)
+                        .with("name", name)
+                        .with("reason", reason),
                 );
                 return;
             }
@@ -385,7 +406,7 @@ impl Importer {
         let mut settings = self.model.settings().clone();
         settings.non_conformal = setup;
         self.run(
-            "Non-conformal couples",
+            Message::new(status::step::IMPORT_NON_CONFORMAL_COUPLES),
             vec![ModelCommand::set_settings(settings)],
         );
     }
@@ -416,10 +437,7 @@ impl Importer {
             let Some(ids) = references.and_then(|r| self.vertices_of(&r)) else {
                 self.report(
                     Severity::Warning,
-                    format!(
-                        "`{}` names a point that does not exist, or cannot be read; it was skipped.",
-                        line.trim()
-                    ),
+                    Message::new(report::import::COMMENT_POINT_MISSING).with("line", line.trim()),
                 );
                 continue;
             };
@@ -428,7 +446,7 @@ impl Importer {
                     continue;
                 }
                 let commands = commands_to_add_closed_face(&mut self.model, &ids, FaceKind::Plain);
-                if self.run("Loose face", commands) {
+                if self.run(Message::new(status::step::IMPORT_LOOSE_FACE), commands) {
                     n_faces += 1;
                 }
             } else {
@@ -444,7 +462,10 @@ impl Importer {
                     end,
                     shape: LineShape::Straight,
                 };
-                if self.run("Loose edge", vec![ModelCommand::add_line(id, line)]) {
+                if self.run(
+                    Message::new(status::step::IMPORT_LOOSE_EDGE),
+                    vec![ModelCommand::add_line(id, line)],
+                ) {
                     n_edges += 1;
                 }
             }
@@ -452,11 +473,15 @@ impl Importer {
         if n_edges + n_faces > 0 {
             self.report(
                 Severity::Note,
-                format!(
-                    "{} and {} that no block uses were read from gui4blockMesh comments.",
-                    count_text(n_edges, "loose edge", "loose edges"),
-                    count_text(n_faces, "loose face", "loose faces")
-                ),
+                Message::new(report::import::LOOSE_GEOMETRY_READ)
+                    .with_text(
+                        "loose_edges",
+                        Message::new(report::count::LOOSE_EDGES).with("n", n_edges),
+                    )
+                    .with_text(
+                        "loose_faces",
+                        Message::new(report::count::LOOSE_FACES).with("n", n_faces),
+                    ),
             );
         }
     }
@@ -470,11 +495,13 @@ impl Importer {
         if present.len() > 1 {
             self.report(
                 Severity::Warning,
-                format!(
-                    "{} are mutually exclusive; `{}` is used.",
-                    present.join(", "),
-                    present[0]
-                ),
+                Message::new(report::import::EXCLUSIVE_KEYWORDS)
+                    .with_text(
+                        "present",
+                        text_src::joined_names(&present, report::common::LIST_COMMA)
+                            .expect("not empty"),
+                    )
+                    .with("used", present[0]),
             );
         }
         let Some(keyword) = present.first() else {
@@ -507,10 +534,7 @@ impl Importer {
 
     fn read_vertices(&mut self, dict: &Dict) {
         let Some(values) = dict.find_values("vertices") else {
-            self.report(
-                Severity::Warning,
-                "The dictionary has no `vertices`.".into(),
-            );
+            self.report(Severity::Warning, Message::new(report::import::NO_VERTICES));
             return;
         };
         let mut problems = Vec::new();
@@ -534,7 +558,7 @@ impl Importer {
                     is_anchored: false,
                 },
             );
-            if self.run("Point", vec![command]) {
+            if self.run(Message::new(status::step::IMPORT_POINT), vec![command]) {
                 if let Some(name) = vertex.name {
                     self.vertex_names.entry(name).or_insert(id);
                 }
@@ -557,7 +581,7 @@ impl Importer {
             let Some((start, end)) = ends else {
                 self.report(
                     Severity::Error,
-                    "An edge refers to a point that does not exist; it was skipped.".into(),
+                    Message::new(report::import::EDGE_POINT_MISSING),
                 );
                 continue;
             };
@@ -567,7 +591,10 @@ impl Importer {
                 end,
                 shape: edge.shape,
             };
-            self.run("Edge", vec![ModelCommand::add_line(id, line)]);
+            self.run(
+                Message::new(status::step::IMPORT_EDGE),
+                vec![ModelCommand::add_line(id, line)],
+            );
         }
     }
 
@@ -594,16 +621,17 @@ impl Importer {
                     name: block.name,
                 };
                 let commands = commands_to_add_closed_block(&mut self.model, model_block);
-                if self.run(&format!("Block {position}"), commands) {
+                if self.run(
+                    Message::new(status::step::IMPORT_BLOCK).with("position", position),
+                    commands,
+                ) {
                     self.block_corners.push(Some(corners));
                     continue;
                 }
             } else if was_parsed {
                 self.report(
                     Severity::Error,
-                    format!(
-                        "Block {position} refers to a point that does not exist; it was skipped."
-                    ),
+                    Message::new(report::import::BLOCK_POINT_MISSING).with("position", position),
                 );
             }
             self.block_corners.push(None);
@@ -626,7 +654,7 @@ impl Importer {
             let Some(raw) = self.vertices_of(&face.corners) else {
                 self.report(
                     Severity::Error,
-                    "A `faces` entry refers to a point that does not exist; it was skipped.".into(),
+                    Message::new(report::import::FACE_POINT_MISSING),
                 );
                 continue;
             };
@@ -634,7 +662,7 @@ impl Importer {
             if loop_ids.len() < 3 {
                 self.report(
                     Severity::Warning,
-                    "A `faces` entry is degenerate; skipped.".into(),
+                    Message::new(report::import::FACE_DEGENERATE),
                 );
                 continue;
             }
@@ -642,7 +670,7 @@ impl Importer {
                 // For `sweep` the order is part of the meaning; it is never reordered.
                 loop_ids
             } else {
-                self.block_face_order(loop_ids, "A `faces` entry")
+                self.block_face_order(loop_ids, Message::new(report::import::CROSSED_FACES_ENTRY))
             };
             self.set_face_kind(&loop_ids, face.kind);
         }
@@ -654,7 +682,11 @@ impl Importer {
     /// blockMesh matches faces by their set of points, so such a loop means the same face; the
     /// model keeps faces as loops, so the face's own order is used and a note is reported.
     /// Loops that already match a face, or match none by their points, are returned unchanged.
-    fn block_face_order(&mut self, loop_ids: Vec<VertexId>, what: &str) -> Vec<VertexId> {
+    fn block_face_order(
+        &mut self,
+        loop_ids: Vec<VertexId>,
+        note: Message<ReportId>,
+    ) -> Vec<VertexId> {
         if loop_ids.len() != 4 || self.model.find_face_by_loop(&loop_ids).is_some() {
             return loop_ids;
         }
@@ -667,12 +699,7 @@ impl Importer {
         });
         match found {
             Some(ordered) => {
-                self.report(
-                    Severity::Note,
-                    format!(
-                        "{what} lists the corners of a block face in a crossed order; it is matched by its points and written in the block's order, which blockMesh treats the same."
-                    ),
-                );
+                self.report(Severity::Note, note);
                 ordered
             }
             None => loop_ids,
@@ -693,11 +720,14 @@ impl Importer {
                 if loop_ids.len() == 4 {
                     face.vertices = loop_ids.to_vec();
                 }
-                self.run("Face kind", vec![ModelCommand::set_face(id, face)]);
+                self.run(
+                    Message::new(status::step::IMPORT_FACE_KIND),
+                    vec![ModelCommand::set_face(id, face)],
+                );
             }
             None => {
                 let commands = commands_to_add_closed_face(&mut self.model, loop_ids, kind);
-                self.run("Face", commands);
+                self.run(Message::new(status::step::IMPORT_FACE), commands);
             }
         }
     }
@@ -711,7 +741,7 @@ impl Importer {
         } else if let Some(values) = dict.find_values("patches") {
             self.report(
                 Severity::Warning,
-                "The deprecated `patches` list was converted to `boundary`.".into(),
+                Message::new(report::import::PATCHES_CONVERTED),
             );
             let items = list_items(values, &mut problems, "patches");
             parse_legacy_patches(items, &mut problems, &mut messages)
@@ -750,10 +780,7 @@ impl Importer {
             let Some(corners) = self.patch_face_corners(face) else {
                 self.report(
                     Severity::Error,
-                    format!(
-                        "A face of patch `{}` refers to a point or block that does not exist; it was skipped.",
-                        parsed.name
-                    ),
+                    Message::new(report::import::PATCH_FACE_MISSING).with("patch", &parsed.name),
                 );
                 continue;
             };
@@ -762,28 +789,28 @@ impl Importer {
                 degenerate_faces.push(corners);
                 continue;
             }
-            let loop_ids =
-                self.block_face_order(loop_ids, &format!("A face of patch `{}`", parsed.name));
+            let loop_ids = self.block_face_order(
+                loop_ids,
+                Message::new(report::import::CROSSED_PATCH_FACE).with("patch", &parsed.name),
+            );
             match self.model.find_face_by_loop(&loop_ids) {
                 Some(id) if !faces.contains(&id) => faces.push(id),
                 Some(_) => {}
                 None => self.report(
                     Severity::Error,
-                    format!(
-                        "A face of patch `{}` matches no block face; it was skipped.",
-                        parsed.name
-                    ),
+                    Message::new(report::import::PATCH_FACE_UNMATCHED).with("patch", &parsed.name),
                 ),
             }
         }
         if !degenerate_faces.is_empty() {
             self.report(
                 Severity::Note,
-                format!(
-                    "Patch `{}` lists {} collapsed to a line or point (as on a wedge axis), kept and written back as they are.",
-                    parsed.name,
-                    count_text(degenerate_faces.len(), "face", "faces")
-                ),
+                Message::new(report::import::PATCH_COLLAPSED_FACES)
+                    .with("patch", &parsed.name)
+                    .with_text(
+                        "faces",
+                        Message::new(report::count::FACES).with("n", degenerate_faces.len()),
+                    ),
             );
             self.patch_degenerate_faces
                 .insert(parsed.name.clone(), degenerate_faces);
@@ -792,10 +819,7 @@ impl Importer {
         if !parsed.extra_entries.is_empty() {
             self.report(
                 Severity::Note,
-                format!(
-                    "Patch `{}` has entries gui4blockMesh does not model; they are kept and written back unchanged.",
-                    parsed.name
-                ),
+                Message::new(report::import::PATCH_ENTRIES_KEPT).with("patch", &parsed.name),
             );
             self.patch_passthrough
                 .insert(parsed.name.clone(), parsed.extra_entries);
@@ -806,7 +830,10 @@ impl Importer {
             faces,
             groups: parsed.groups,
         };
-        self.run("Patch", vec![ModelCommand::add_patch(patch)]);
+        self.run(
+            Message::new(status::step::IMPORT_PATCH),
+            vec![ModelCommand::add_patch(patch)],
+        );
     }
 
     fn read_default_patch(&mut self, dict: &Dict) -> Option<DefaultPatch> {

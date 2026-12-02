@@ -6,6 +6,7 @@
 //! once.
 
 use mesh_model::{FaceId, ModelCommand, VertexId};
+use text_src::{Message, StatusId, report, status};
 
 use super::ViewportApp;
 use super::block_window::ExtrusionDepth;
@@ -16,7 +17,7 @@ use crate::editing::extrude::commands_to_extrude;
 use crate::editing::joins::{Created, Joined, joins_after};
 use crate::editing::patches::faces_of_keys;
 use crate::selection::{ElementKind, Selection, SelectionFilter, element_key};
-use diagnostics::{Severity, count_text};
+use diagnostics::Severity;
 
 impl ViewportApp {
     /// The picked faces (explicit, not implied) as the model's faces: ids and loops.
@@ -42,9 +43,7 @@ impl ViewportApp {
         {
             self.notices.post(
                 Severity::Note,
-                "Create block builds on vertices or faces; select those instead of edges or \
-                 blocks."
-                    .to_string(),
+                Message::new(report::create::CREATE_BLOCK_WRONG_PICK),
             );
             return;
         }
@@ -63,7 +62,7 @@ impl ViewportApp {
         if has_loose_points {
             self.notices.post(
                 Severity::Note,
-                "Create block builds on vertices or on faces, not on both.".to_string(),
+                Message::new(report::create::CREATE_BLOCK_MIXED_PICK),
             );
             return;
         }
@@ -92,7 +91,7 @@ impl ViewportApp {
         {
             self.select_explicitly(ElementKind::Block, &[key]);
             self.notices
-                .post(Severity::Note, "This block exists already.".to_string());
+                .post(Severity::Note, Message::new(report::create::BLOCK_EXISTS));
             return;
         }
         commands.extend(commands_to_add_block(
@@ -100,7 +99,12 @@ impl ViewportApp {
             vertices,
             default_cells,
         ));
-        if self.finish_creation("Create block", commands, ElementKind::Block, &vertices) {
+        if self.finish_creation(
+            Message::new(status::step::CREATE_BLOCK),
+            commands,
+            ElementKind::Block,
+            &vertices,
+        ) {
             self.open_block_window_on(vertices);
         }
     }
@@ -118,7 +122,7 @@ impl ViewportApp {
         let Some(document) = self.document.as_ref().filter(|_| !faces.is_empty()) else {
             self.notices.post(
                 Severity::Note,
-                "Pick the faces to extrude (the face filter helps).".to_string(),
+                Message::new(report::create::PICK_FACES_TO_EXTRUDE),
             );
             return;
         };
@@ -137,7 +141,11 @@ impl ViewportApp {
         };
         let mut selection = Selection::default();
         selection.replace_all(ElementKind::Face, &extruded.outer_faces);
-        if !self.apply_edit_selecting("Extrude faces", extruded.commands, selection) {
+        if !self.apply_edit_selecting(
+            Message::new(status::step::EXTRUDE_FACES),
+            extruded.commands,
+            selection,
+        ) {
             return;
         }
         if self.selection_filter == SelectionFilter::Auto {
@@ -156,9 +164,9 @@ impl ViewportApp {
         if extruded.n_internal > 0 {
             self.notices.post(
                 Severity::Note,
-                format!(
-                    "{} two blocks share already left out.",
-                    count_text(extruded.n_internal, "face", "faces")
+                Message::new(report::create::SHARED_FACES_LEFT_OUT).with_text(
+                    "faces",
+                    Message::new(report::count::FACES).with("n", extruded.n_internal),
                 ),
             );
         }
@@ -170,7 +178,7 @@ impl ViewportApp {
     /// on a joined block.
     pub(super) fn finish_creation_joining(
         &mut self,
-        label: &str,
+        label: Message<StatusId>,
         mut commands: Vec<ModelCommand>,
         created: &Created,
         kind: ElementKind,
@@ -197,17 +205,17 @@ impl ViewportApp {
         }
         let mut made = Vec::new();
         if !joined.faces.is_empty() {
-            made.push(count_text(joined.faces.len(), "face", "faces"));
+            made.push(Message::new(report::count::FACES).with("n", joined.faces.len()));
         }
         if !joined.blocks.is_empty() {
-            made.push(count_text(joined.blocks.len(), "block", "blocks"));
+            made.push(Message::new(report::count::BLOCKS).with("n", joined.blocks.len()));
         }
         if !made.is_empty() {
             self.notices.post(
                 Severity::Note,
-                format!(
-                    "Closed automatically: {} (Edit > Close faces and blocks automatically).",
-                    made.join(", ")
+                Message::new(report::create::CLOSED_AUTOMATICALLY).with_text(
+                    "made",
+                    text_src::joined(made, report::common::LIST_COMMA).expect("not empty"),
                 ),
             );
         }

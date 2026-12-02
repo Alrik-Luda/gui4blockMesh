@@ -15,18 +15,15 @@
 
 use std::collections::BTreeMap;
 
-use diagnostics::count_text;
 use glam::DVec3;
 use mesh_model::{VertexId, loop_normal};
 
 use super::transform::{TransformConstraint, drag_point};
+use text_src::{Message, ReportId, report};
 
 /// The share of the default size the cursor must be away from a picked vertex to set where
 /// an edge from it ends; nearer, the edge goes the default size to the right.
 const MIN_CURSOR_SHARE: f64 = 0.1;
-
-/// The note for corners that make no face.
-const ON_A_LINE: &str = "These vertices lie on a line; they make no face.";
 
 /// The view a create command works in.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -112,7 +109,7 @@ pub fn plan_edge(
     points: &[(VertexId, DVec3)],
     is_joined: impl Fn(VertexId, VertexId) -> bool,
     frame: &CreateFrame,
-) -> Result<[Corner; 2], String> {
+) -> Result<[Corner; 2], Message<ReportId>> {
     let [along, _, _] = frame.world_axes();
     match points {
         [] => {
@@ -130,12 +127,12 @@ pub fn plan_edge(
             Ok([Corner::Existing(*from), Corner::New(to)])
         }
         [(a, _), (b, _)] if is_joined(*a, *b) => {
-            Err("These two vertices are joined by an edge already.".to_string())
+            Err(Message::new(report::create::POINTS_JOINED_ALREADY))
         }
         [(a, _), (b, _)] => Ok([Corner::Existing(*a), Corner::Existing(*b)]),
-        _ => Err(format!(
-            "Create edge starts from one vertex or joins two; {} are selected.",
-            count_text(points.len(), "vertex", "vertices")
+        _ => Err(Message::new(report::create::EDGE_NEEDS_POINTS).with_text(
+            "vertices",
+            Message::new(report::count::VERTICES).with("n", points.len()),
         )),
     }
 }
@@ -154,7 +151,7 @@ pub fn plan_face(
     edges: &[(VertexId, VertexId)],
     is_joined: impl Fn(VertexId, VertexId) -> bool,
     frame: &CreateFrame,
-) -> Result<Vec<Corner>, String> {
+) -> Result<Vec<Corner>, Message<ReportId>> {
     let position = |id: VertexId| points.iter().find(|(p, _)| *p == id).map(|(_, at)| *at);
     if edges.is_empty() {
         let [right, up, _] = frame.world_axes();
@@ -165,10 +162,10 @@ pub fn plan_face(
             [a, b] if is_joined(a.0, b.0) => square_on_edge(*a, *b, frame),
             [_, _, _] | [_, _, _, _] => loop_around_centre(points)
                 .map(|ids| ids.into_iter().map(Corner::Existing).collect())
-                .ok_or_else(|| ON_A_LINE.to_string()),
-            _ => Err(format!(
-                "Create face needs three or four vertices, or edges; {} selected.",
-                count_text(points.len(), "vertex is", "vertices are")
+                .ok_or_else(|| Message::new(report::create::ON_A_LINE)),
+            _ => Err(Message::new(report::create::FACE_NEEDS_POINTS).with_text(
+                "points",
+                Message::new(report::count::VERTICES_ARE).with("n", points.len()),
             )),
         };
     }
@@ -176,7 +173,7 @@ pub fn plan_face(
         EdgeShape::Loop(ids) | EdgeShape::Chain(ids) if (3..=4).contains(&ids.len()) => ids,
         EdgeShape::Chain(ids) if ids.len() == 2 => {
             let (Some(a), Some(b)) = (position(ids[0]), position(ids[1])) else {
-                return Err(ON_A_LINE.to_string());
+                return Err(Message::new(report::create::ON_A_LINE));
             };
             return square_on_edge((ids[0], a), (ids[1], b), frame);
         }
@@ -185,24 +182,23 @@ pub fn plan_face(
                 Some([(ends[0], position(ends[0])?), (ends[1], position(ends[1])?)])
             };
             let (Some(a), Some(b)) = (with_positions(a), with_positions(b)) else {
-                return Err(ON_A_LINE.to_string());
+                return Err(Message::new(report::create::ON_A_LINE));
             };
             quad_from_two_edges(a, b)
         }
         EdgeShape::Loop(ids) | EdgeShape::Chain(ids) => {
-            return Err(format!(
-                "A face has three or four corners; these edges run through {}.",
-                ids.len()
-            ));
+            return Err(
+                Message::new(report::create::FACE_CORNER_COUNT).with("n_corners", ids.len())
+            );
         }
         EdgeShape::Other => {
-            return Err("These edges do not make one face: they branch or fall apart.".to_string());
+            return Err(Message::new(report::create::EDGES_NOT_ONE_FACE));
         }
     };
     let positions: Option<Vec<DVec3>> = corners.iter().map(|id| position(*id)).collect();
     match positions.as_deref().and_then(loop_normal) {
         Some(_) => Ok(corners.into_iter().map(Corner::Existing).collect()),
-        None => Err(ON_A_LINE.to_string()),
+        None => Err(Message::new(report::create::ON_A_LINE)),
     }
 }
 
@@ -214,11 +210,11 @@ fn square_on_edge(
     a: (VertexId, DVec3),
     b: (VertexId, DVec3),
     frame: &CreateFrame,
-) -> Result<Vec<Corner>, String> {
+) -> Result<Vec<Corner>, Message<ReportId>> {
     let along = b.1 - a.1;
     let length = along.length();
     if length <= 0.0 {
-        return Err("The edge has no length; it makes no face.".to_string());
+        return Err(Message::new(report::create::EDGE_WITHOUT_LENGTH));
     }
     let Some(across) = frame
         .forward
@@ -226,7 +222,7 @@ fn square_on_edge(
         .try_normalize()
         .or_else(|| frame.up.reject_from(along).try_normalize())
     else {
-        return Err(ON_A_LINE.to_string());
+        return Err(Message::new(report::create::ON_A_LINE));
     };
     let axes = [DVec3::X, DVec3::Y, DVec3::Z];
     let is_along_an_axis = axes

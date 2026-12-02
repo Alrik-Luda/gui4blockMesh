@@ -2,35 +2,33 @@
 
 use diagnostics::{Report, ReportList, ReportSource, Severity};
 use mesh_model::{ElementKey, VertexId};
-
-fn report(severity: Severity, source: ReportSource, message: &str) -> Report {
-    Report::new(severity, source, message)
-}
+use text_src::{Message, report};
 
 #[test]
-fn a_cascade_of_similar_messages_becomes_one_group_and_errors_come_first() {
+fn a_cascade_of_the_same_message_becomes_one_group_and_errors_come_first() {
     let mut reports = ReportList::new();
-    reports.push(report(
+    reports.push(Report::new(
         Severity::Warning,
         ReportSource::Import,
-        "`$halfAngle` is not a single value",
+        Message::new(report::import::macros::VARIABLE_NOT_SINGLE).with("name", "halfAngle"),
     ));
     for point in 4..8 {
-        reports.push(report(
+        reports.push(Report::new(
             Severity::Error,
             ReportSource::Import,
-            &format!("Point {point} is not `(x y z)`; it was placed at the origin."),
+            Message::new(report::import::POINT_UNREADABLE).with("point", point),
         ));
     }
-    reports.push(report(
+    reports.push(Report::new(
         Severity::Note,
         ReportSource::Check,
-        "1 face has no patch.",
+        Message::new(report::check::NO_BLOCKS),
     ));
 
     let groups = reports.groups();
     assert_eq!(groups.len(), 3, "{groups:?}");
     assert_eq!(groups[0].report_indices, vec![1, 2, 3, 4]);
+    assert_eq!(groups[0].id, report::import::POINT_UNREADABLE);
     assert_eq!(
         reports.get(groups[0].report_indices[0]).unwrap().severity,
         Severity::Error
@@ -42,15 +40,21 @@ fn a_cascade_of_similar_messages_becomes_one_group_and_errors_come_first() {
 #[test]
 fn the_same_message_from_two_sources_stays_in_two_groups() {
     let mut reports = ReportList::new();
-    reports.push(report(
+    let listed_twice = |face: &str| {
+        Message::new(report::check::FACE_IN_TWO_PATCHES)
+            .with("face_id", face)
+            .with("other", "inlet")
+            .with("patch_name", "outlet")
+    };
+    reports.push(Report::new(
         Severity::Warning,
         ReportSource::Check,
-        "Face f3 is listed twice.",
+        listed_twice("f3"),
     ));
-    reports.push(report(
+    reports.push(Report::new(
         Severity::Warning,
         ReportSource::Export,
-        "Face f4 is listed twice.",
+        listed_twice("f4"),
     ));
     assert_eq!(reports.groups().len(), 2);
 }
@@ -58,18 +62,27 @@ fn the_same_message_from_two_sources_stays_in_two_groups() {
 #[test]
 fn replacing_one_source_keeps_the_others_and_their_subjects() {
     let mut reports = ReportList::new();
-    reports.push(report(Severity::Note, ReportSource::Import, "kept"));
+    let kept = Message::new(report::import::NO_VERTICES);
+    let old = Message::new(report::check::NO_BLOCKS);
+    let new = Message::new(report::check::UNUSED_POINT).with("point", 9);
+    reports.push(Report::new(
+        Severity::Note,
+        ReportSource::Import,
+        kept.clone(),
+    ));
     reports.push(
-        report(Severity::Warning, ReportSource::Check, "old")
+        Report::new(Severity::Warning, ReportSource::Check, old)
             .about(ElementKey::Vertex(VertexId(7))),
     );
     reports.replace_source(
         ReportSource::Check,
-        [report(Severity::Error, ReportSource::Check, "new")
-            .about(ElementKey::Vertex(VertexId(9)))],
+        [
+            Report::new(Severity::Error, ReportSource::Check, new.clone())
+                .about(ElementKey::Vertex(VertexId(9))),
+        ],
     );
-    let messages: Vec<&str> = reports.iter().map(|r| r.message.as_str()).collect();
-    assert_eq!(messages, ["kept", "new"]);
+    let messages: Vec<&Message<_>> = reports.iter().map(|r| &r.message).collect();
+    assert_eq!(messages, [&kept, &new]);
     assert_eq!(
         reports.get(1).unwrap().subject,
         Some(ElementKey::Vertex(VertexId(9)))
@@ -77,22 +90,22 @@ fn replacing_one_source_keeps_the_others_and_their_subjects() {
 }
 
 #[test]
-fn a_report_reads_as_one_line_for_logs() {
-    let line = report(
+fn a_report_reads_as_one_english_line_for_logs() {
+    let line = Report::new(
         Severity::Error,
         ReportSource::Export,
-        "No block can be written.",
+        Message::new(report::check::NO_BLOCKS),
     )
     .to_line();
-    assert_eq!(line, "Error [Export] No block can be written.");
+    assert_eq!(
+        line,
+        "Error [Export] There is no block that can be written; blockMesh needs at least one."
+    );
 }
 
 #[test]
 fn counts_read_naturally_in_singular_and_plural() {
-    use diagnostics::{SeverityCounts, count_text};
-    assert_eq!(count_text(1, "block", "blocks"), "1 block");
-    assert_eq!(count_text(0, "block", "blocks"), "0 blocks");
-    assert_eq!(count_text(12, "patch", "patches"), "12 patches");
+    use diagnostics::SeverityCounts;
     let counts = SeverityCounts {
         n_errors: 2,
         n_warnings: 1,

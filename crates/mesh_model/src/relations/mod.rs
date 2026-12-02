@@ -92,6 +92,7 @@ use serde::{Deserialize, Serialize};
 use crate::ids::{BlockId, FaceId, LineId, VertexId};
 use crate::model::BlockMeshModel;
 use crate::vector::Axis;
+use text_src::{Message, ReportId, labels, report};
 
 /// The largest residual (a share of the model's size, or the sine of an angle) at which a
 /// relation still counts as met. Generous on purpose: a dictionary written with few
@@ -168,26 +169,44 @@ impl RelationKind {
     /// The name shown, such as "Along X" or "Parallel to the XY plane".
     pub fn label(self) -> String {
         match self {
-            RelationKind::AlongAxis(axis) => format!("Along {}", axis.label()),
+            RelationKind::AlongAxis(axis) => Message::new(text_src::labels::relations::ALONG)
+                .with("axis", axis.label())
+                .resolve(),
             RelationKind::ParallelToPlane(axis) => {
-                format!("Parallel to the {}", axis.plane_label())
+                Message::new(text_src::labels::relations::PARALLEL_TO)
+                    .with("plane", axis.plane_label())
+                    .resolve()
             }
-            RelationKind::Parallel => "Parallel".to_string(),
-            RelationKind::Perpendicular => "Perpendicular".to_string(),
-            RelationKind::Collinear => "Collinear".to_string(),
-            RelationKind::EqualLength => "Equal length".to_string(),
-            RelationKind::EqualRadius => "Equal radius".to_string(),
-            RelationKind::FixedLength => "Fixed length".to_string(),
-            RelationKind::FixedRadius => "Fixed radius".to_string(),
-            RelationKind::Concentric => "Concentric".to_string(),
-            RelationKind::Coradial => "Coradial".to_string(),
-            RelationKind::Midpoint => "Midpoint".to_string(),
-            RelationKind::Coincident => "Coincident".to_string(),
+            RelationKind::Parallel => text_src::label(labels::relations::PARALLEL).to_string(),
+            RelationKind::Perpendicular => {
+                text_src::label(labels::relations::PERPENDICULAR).to_string()
+            }
+            RelationKind::Collinear => text_src::label(labels::relations::COLLINEAR).to_string(),
+            RelationKind::EqualLength => {
+                text_src::label(labels::relations::EQUAL_LENGTH).to_string()
+            }
+            RelationKind::EqualRadius => {
+                text_src::label(labels::relations::EQUAL_RADIUS).to_string()
+            }
+            RelationKind::FixedLength => {
+                text_src::label(labels::relations::FIXED_LENGTH).to_string()
+            }
+            RelationKind::FixedRadius => {
+                text_src::label(labels::relations::FIXED_RADIUS).to_string()
+            }
+            RelationKind::Concentric => text_src::label(labels::relations::CONCENTRIC).to_string(),
+            RelationKind::Coradial => text_src::label(labels::relations::CORADIAL).to_string(),
+            RelationKind::Midpoint => text_src::label(labels::relations::MIDPOINT).to_string(),
+            RelationKind::Coincident => text_src::label(labels::relations::COINCIDENT).to_string(),
             RelationKind::SymmetricAboutPlane(axis) => {
-                format!("Symmetric about the {}", axis.plane_label())
+                Message::new(text_src::labels::relations::SYMMETRIC_ABOUT)
+                    .with("plane", axis.plane_label())
+                    .resolve()
             }
-            RelationKind::SymmetricAboutEdge => "Symmetric about an edge".to_string(),
-            RelationKind::Tangent => "Tangent".to_string(),
+            RelationKind::SymmetricAboutEdge => {
+                text_src::label(labels::relations::SYMMETRIC_ABOUT_EDGE).to_string()
+            }
+            RelationKind::Tangent => text_src::label(labels::relations::TANGENT).to_string(),
         }
     }
 
@@ -227,27 +246,27 @@ impl RelationKind {
             .find(|kind| kind.word() == word)
     }
 
-    /// What it takes, in words ("two or more arcs"), for menus and notices.
-    pub fn takes(self) -> &'static str {
-        match self {
-            RelationKind::AlongAxis(_) | RelationKind::ParallelToPlane(_) => "one edge",
-            RelationKind::Parallel | RelationKind::Collinear => "two or more edges",
-            RelationKind::Perpendicular => "two edges",
-            RelationKind::EqualLength => "two or more straight edges",
-            RelationKind::EqualRadius => "two or more arcs",
-            RelationKind::FixedLength => "one straight edge",
-            RelationKind::FixedRadius => "one arc",
-            RelationKind::Concentric => "two or more arcs, or arcs and a point",
-            RelationKind::Coradial => "two or more arcs",
+    /// What it takes (report::relations::TAKES_ARCS), for menus and notices.
+    pub fn takes(self) -> Message<ReportId> {
+        Message::new(match self {
+            RelationKind::AlongAxis(_) | RelationKind::ParallelToPlane(_) => {
+                report::relations::TAKES_ONE_EDGE
+            }
+            RelationKind::Parallel | RelationKind::Collinear => report::relations::TAKES_EDGES,
+            RelationKind::Perpendicular => report::relations::TAKES_TWO_EDGES,
+            RelationKind::EqualLength => report::relations::TAKES_STRAIGHT_EDGES,
+            RelationKind::EqualRadius => report::relations::TAKES_ARCS,
+            RelationKind::FixedLength => report::relations::TAKES_ONE_STRAIGHT_EDGE,
+            RelationKind::FixedRadius => report::relations::TAKES_ONE_ARC,
+            RelationKind::Concentric => report::relations::TAKES_ARCS_OR_POINT,
+            RelationKind::Coradial => report::relations::TAKES_ARCS,
             RelationKind::Midpoint | RelationKind::Coincident => {
-                "a point and a straight edge or an arc"
+                report::relations::TAKES_POINT_AND_EDGE
             }
-            RelationKind::SymmetricAboutPlane(_) => "two points or two edges",
-            RelationKind::SymmetricAboutEdge => {
-                "two points or two edges, and the edge to mirror about"
-            }
-            RelationKind::Tangent => "two edges sharing a point, at least one of them curved",
-        }
+            RelationKind::SymmetricAboutPlane(_) => report::relations::TAKES_POINTS_OR_EDGES,
+            RelationKind::SymmetricAboutEdge => report::relations::TAKES_MIRROR_ABOUT_EDGE,
+            RelationKind::Tangent => report::relations::TAKES_TANGENT_EDGES,
+        })
     }
 
     /// True for the kinds with a number: the fixed length or radius, the mirror plane's

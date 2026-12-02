@@ -102,9 +102,10 @@ fn relations_and_locks_are_written_as_comments_and_read_back() {
         "the comments are read, not dropped"
     );
     assert!(
-        read.issues
-            .iter()
-            .any(|i| i.message.contains("4 relations and 2 locks were read")),
+        read.issues.iter().any(|i| i
+            .message
+            .to_string()
+            .contains("4 relations and 2 locks were read")),
         "{:?}",
         read.issues
     );
@@ -137,11 +138,11 @@ fn comments_naming_what_is_not_there_are_reported_and_skipped() {
 // gui4blockMesh relation perpendicular (0 3) (0 1)"
     );
     let read = OpenFoam14.read(&text, &foam_dict::NoIncludes).unwrap();
-    let skipped: Vec<&str> = read
+    let skipped: Vec<String> = read
         .issues
         .iter()
-        .filter(|i| i.message.contains("was skipped"))
-        .map(|i| i.message.as_str())
+        .filter(|i| i.message.to_string().contains("was skipped"))
+        .map(|i| i.message.to_string())
         .collect();
     assert_eq!(skipped.len(), 5, "{skipped:#?}");
     assert!(skipped[0].contains("an edge that does not exist"));
@@ -375,7 +376,8 @@ fn an_anchor_comment_naming_a_missing_point_is_reported_and_skipped() {
     assert!(
         read.issues
             .iter()
-            .any(|i| i.message.contains("anchor 0 99") && i.message.contains("does not exist")),
+            .any(|i| i.message.to_string().contains("anchor 0 99")
+                && i.message.to_string().contains("does not exist")),
         "{:?}",
         read.issues
     );

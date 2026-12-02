@@ -21,6 +21,7 @@ use mesh_model::{
 
 use super::ExportPlan;
 use crate::{Issue, IssueKind, Severity};
+use text_src::{Message, ReportId, report};
 
 /// OpenFOAM's default `matchTolerance` of coupled and mapped patches.
 pub const DEFAULT_MATCH_TOLERANCE: f64 = 1e-4;
@@ -404,7 +405,7 @@ fn settle_side(
     neighbour: Side,
     tolerance: f64,
     factor: f64,
-) -> Result<Settled, (IssueKind, String)> {
+) -> Result<Settled, (IssueKind, Message<ReportId>)> {
     let (own_name, own_transform, neighbour_name, neighbour_transform) =
         (own.name, own.transform, neighbour.name, neighbour.transform);
     let (own, neighbour) = (own.geometry, neighbour.geometry);
@@ -414,11 +415,14 @@ fn settle_side(
         if !settled.set(neighbour_transform.inverse(), length_scale, tolerance) {
             return Err((
                 IssueKind::IncompatibleTransforms,
-                format!(
-                    "Patch `{own_name}` and its neighbour `{neighbour_name}` have incompatible transforms ({} against {}); OpenFOAM 14 stops on this. Use \"Couple both sides\" in the patch editor to give the neighbour the inverse.",
-                    describe(&own_transform, factor),
-                    describe(&neighbour_transform, factor)
-                ),
+                Message::new(report::check::INCOMPATIBLE_TRANSFORMS)
+                    .with("own_name", own_name)
+                    .with("neighbour_name", neighbour_name)
+                    .with("own_transform", describe(&own_transform, factor))
+                    .with(
+                        "neighbour_transform",
+                        describe(&neighbour_transform, factor),
+                    ),
             ));
         }
     }
@@ -431,12 +435,13 @@ fn settle_side(
     if distance.is_nan() || distance > length_scale * tolerance {
         return Err((
             IssueKind::CyclicGeometryMismatch,
-            format!(
-                "Patches `{own_name}` and `{neighbour_name}` are not geometrically similar enough to be coupled: the transform ({}) carries the centre of `{neighbour_name}` {:.3e} away from that of `{own_name}`, more than the patch length scale ({:.3e}) times the match tolerance ({tolerance}). OpenFOAM 14 stops on this; check the faces of the two patches and the transform.",
-                describe(&settled, factor),
-                distance / factor,
-                length_scale / factor
-            ),
+            Message::new(report::check::CYCLIC_GEOMETRY_MISMATCH)
+                .with("own_name", own_name)
+                .with("neighbour_name", neighbour_name)
+                .with("transform", describe(&settled, factor))
+                .with("distance", format!("{:.3e}", distance / factor))
+                .with("length_scale", format!("{:.3e}", length_scale / factor))
+                .with("tolerance", tolerance),
         ));
     }
     Ok(settled)
@@ -450,14 +455,15 @@ pub(crate) fn check_couplings(
     order: &[&Patch],
     issues: &mut Vec<Issue>,
 ) {
-    let push = |issues: &mut Vec<Issue>, severity, kind, patch: &str, message: String| {
-        issues.push(Issue {
-            severity,
-            kind,
-            subject: Some(ElementKey::Patch(patch.to_string())),
-            message,
-        });
-    };
+    let push =
+        |issues: &mut Vec<Issue>, severity, kind, patch: &str, message: Message<ReportId>| {
+            issues.push(Issue {
+                severity,
+                kind,
+                subject: Some(ElementKey::Patch(patch.to_string())),
+                message,
+            });
+        };
     let mut settled: std::collections::BTreeMap<&str, Settled> = std::collections::BTreeMap::new();
     for patch in order {
         let name = patch.name.as_str();
@@ -473,9 +479,7 @@ pub(crate) fn check_couplings(
                     Severity::Warning,
                     IssueKind::CouplingMismatch,
                     name,
-                    format!(
-                        "Patch `{name}` (mappedInternal) samples at its own faces: give it an offset into the mesh (a negative distance along the outward normals)."
-                    ),
+                    Message::new(report::check::MAPPED_INTERNAL_NO_OFFSET).with("name", name),
                 );
             }
         }
@@ -491,7 +495,7 @@ pub(crate) fn check_couplings(
                 Severity::Error,
                 IssueKind::CouplingMismatch,
                 name,
-                format!("Patch `{name}` names itself as its neighbour; OpenFOAM 14 stops on this."),
+                Message::new(report::check::NEIGHBOUR_IS_ITSELF).with("name", name),
             );
             continue;
         }
@@ -501,10 +505,10 @@ pub(crate) fn check_couplings(
                 Severity::Error,
                 IssueKind::CyclicNeighbourMissing,
                 name,
-                format!(
-                    "Patch `{name}` ({}) names the missing neighbour `{partner_name}`.",
-                    patch.patch_type.type_word()
-                ),
+                Message::new(report::check::NEIGHBOUR_MISSING)
+                    .with("name", name)
+                    .with("patch_type", patch.patch_type.type_word())
+                    .with("partner_name", partner_name),
             );
             continue;
         };
@@ -521,10 +525,11 @@ pub(crate) fn check_couplings(
                     Severity::Note,
                     IssueKind::CouplingMismatch,
                     name,
-                    format!(
-                        "Patch `{name}` maps from `{partner_name}`, which has {} mesh faces against its {}; without a `method` entry OpenFOAM 14 takes the patches as conforming (give `method intersection` for non-conforming ones).",
-                        partner_geometry.n_faces, own_geometry.n_faces
-                    ),
+                    Message::new(report::check::MAPPED_FACE_COUNT_MISMATCH)
+                        .with("name", name)
+                        .with("partner_name", partner_name)
+                        .with("n_partner_faces", partner_geometry.n_faces)
+                        .with("n_own_faces", own_geometry.n_faces),
                 );
             }
             continue;
@@ -535,11 +540,11 @@ pub(crate) fn check_couplings(
                 Severity::Error,
                 IssueKind::CouplingMismatch,
                 name,
-                format!(
-                    "Patch `{name}` is {} with neighbour `{partner_name}`, which is {}; the neighbour of a cyclic must be cyclic too (OpenFOAM 14 stops on this).",
-                    patch.patch_type.type_word(),
-                    partner.patch_type.type_word()
-                ),
+                Message::new(report::check::NEIGHBOUR_TYPE_DIFFERS)
+                    .with("name", name)
+                    .with("patch_type", patch.patch_type.type_word())
+                    .with("partner_name", partner_name)
+                    .with("partner_type", partner.patch_type.type_word()),
             );
             continue;
         }
@@ -549,11 +554,11 @@ pub(crate) fn check_couplings(
                 Severity::Warning,
                 IssueKind::CouplingMismatch,
                 name,
-                format!(
-                    "Patch `{name}` is {} but its neighbour `{partner_name}` is {}; both sides are normally of the same type.",
-                    patch.patch_type.type_word(),
-                    partner.patch_type.type_word()
-                ),
+                Message::new(report::check::NEIGHBOUR_TYPE_UNCOUPLED)
+                    .with("name", name)
+                    .with("patch_type", patch.patch_type.type_word())
+                    .with("partner_name", partner_name)
+                    .with("partner_type", partner.patch_type.type_word()),
             );
         }
         if partner.patch_type.neighbour_patch() != Some(name) {
@@ -562,10 +567,13 @@ pub(crate) fn check_couplings(
                 Severity::Warning,
                 IssueKind::CouplingMismatch,
                 name,
-                format!(
-                    "Patch `{name}` names `{partner_name}` as its neighbour, but that names `{}`; OpenFOAM 14 warns about this.",
-                    partner.patch_type.neighbour_patch().unwrap_or("?")
-                ),
+                Message::new(report::check::NEIGHBOUR_NAMES_OTHER)
+                    .with("name", name)
+                    .with("partner_name", partner_name)
+                    .with(
+                        "partner_neighbour",
+                        partner.patch_type.neighbour_patch().unwrap_or("?"),
+                    ),
             );
             continue;
         }
@@ -575,10 +583,11 @@ pub(crate) fn check_couplings(
                 Severity::Error,
                 IssueKind::CyclicFaceCountMismatch,
                 name,
-                format!(
-                    "The cyclic patches `{name}` and `{partner_name}` have {} and {} mesh faces; a cyclic couples its faces one to one, so the cell counts on the two sides must match.",
-                    own_geometry.n_faces, partner_geometry.n_faces
-                ),
+                Message::new(report::check::CYCLIC_FACE_COUNT_MISMATCH)
+                    .with("name", name)
+                    .with("partner_name", partner_name)
+                    .with("n_own_faces", own_geometry.n_faces)
+                    .with("n_partner_faces", partner_geometry.n_faces),
             );
             continue;
         }
@@ -685,10 +694,8 @@ fn check_transform_values(patch: &Patch, issues: &mut Vec<Issue>) {
             severity: Severity::Error,
             kind: IssueKind::IncompatibleTransforms,
             subject: Some(ElementKey::Patch(patch.name.clone())),
-            message: format!(
-                "Patch `{}` has a rotational transform with a zero axis.",
-                patch.name
-            ),
+            message: Message::new(report::check::ZERO_ROTATION_AXIS)
+                .with("patch_name", &patch.name),
         });
     }
 }

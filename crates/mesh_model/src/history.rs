@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::command::{CommandError, ModelCommand};
 use crate::model::BlockMeshModel;
+use text_src::{Message, ReportId};
 
 /// One undoable step: the commands that were applied and the commands that undo them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -25,14 +26,18 @@ pub struct StepError {
     pub error: CommandError,
 }
 
+impl StepError {
+    /// What went wrong, as a message.
+    pub fn message(&self) -> Message<ReportId> {
+        Message::new(text_src::report::edit::COMMAND_FAILED)
+            .with("index", self.command_index + 1)
+            .with_text("reason", self.error.message())
+    }
+}
+
 impl std::fmt::Display for StepError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "command {} failed: {}",
-            self.command_index + 1,
-            self.error
-        )
+        f.write_str(&self.message().resolve())
     }
 }
 

@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::StoreError;
+use text_src::{Message, ReportId, report};
 
 /// Implemented by every stored file type.
 pub(crate) trait Versioned {
@@ -29,7 +30,7 @@ fn io_error(path: &Path, error: &std::io::Error) -> StoreError {
 }
 
 /// Moves a damaged file next to itself as `<name>.corrupt` and builds the error.
-fn set_aside(path: &Path, message: String) -> StoreError {
+fn set_aside(path: &Path, message: Message<ReportId>) -> StoreError {
     let mut target: PathBuf = path.to_path_buf();
     let mut name = target
         .file_name()
@@ -56,11 +57,15 @@ pub(crate) fn read_ron<T: DeserializeOwned + Versioned>(
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-            return Err(set_aside(path, "not valid text".to_string()));
+            return Err(set_aside(
+                path,
+                Message::new(report::program::NOT_VALID_TEXT),
+            ));
         }
         Err(e) => return Err(io_error(path, &e)),
     };
-    let probe: VersionProbe = ron::from_str(&text).map_err(|e| set_aside(path, e.to_string()))?;
+    let probe: VersionProbe = ron::from_str(&text)
+        .map_err(|e| set_aside(path, Message::new(report::common::AS_GIVEN).with("text", e)))?;
     if probe.format_version > T::FORMAT_VERSION {
         return Err(StoreError::UnsupportedVersion {
             path: path.to_path_buf(),
@@ -70,7 +75,7 @@ pub(crate) fn read_ron<T: DeserializeOwned + Versioned>(
     }
     ron::from_str(&text)
         .map(Some)
-        .map_err(|e| set_aside(path, e.to_string()))
+        .map_err(|e| set_aside(path, Message::new(report::common::AS_GIVEN).with("text", e)))
 }
 
 /// Writes a file atomically: the new content goes to a temporary file in the same folder,

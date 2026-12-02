@@ -24,6 +24,7 @@ use mesh_model::{
 use super::format::{BANNER, FOOTER, direction, exact, is_valid_word, point};
 use super::read::entry_text;
 use crate::{ImportIssue, Issue, IssueKind, Severity};
+use text_src::{Message, ReportId, report};
 
 /// The file name of the dictionary createNonConformalCouples reads.
 pub const NON_CONFORMAL_DICT: &str = "createNonConformalCouplesDict";
@@ -62,9 +63,9 @@ pub(crate) fn read_setup(text: &str) -> (NonConformalSetup, Vec<ImportIssue>) {
         Err(error) => {
             issues.push(ImportIssue {
                 severity: Severity::Error,
-                message: format!(
-                    "`{NON_CONFORMAL_DICT}` could not be read ({error}); it is left out and an export would replace it."
-                ),
+                message: Message::new(report::import::COUPLES_DICT_UNREADABLE)
+                    .with("file", NON_CONFORMAL_DICT)
+                    .with_text("error", error.message()),
             });
             return (setup, issues);
         }
@@ -83,22 +84,23 @@ pub(crate) fn read_setup(text: &str) -> (NonConformalSetup, Vec<ImportIssue>) {
     let n_kept = setup.kept_couples.len();
     issues.push(ImportIssue {
         severity: Severity::Note,
-        message: format!(
-            "`{NON_CONFORMAL_DICT}` read with the dictionary: {}{}.",
-            diagnostics::count_text(
-                setup.couples.len(),
-                "non-conformal couple",
-                "non-conformal couples"
-            ),
+        message: {
+            let couples =
+                Message::new(report::count::NON_CONFORMAL_COUPLES).with("n", setup.couples.len());
             if n_kept > 0 {
-                format!(
-                    ", and {} kept as written (between regions or with patch fields)",
-                    diagnostics::count_text(n_kept, "couple", "couples")
-                )
+                Message::new(report::import::COUPLES_READ_KEPT)
+                    .with("file", NON_CONFORMAL_DICT)
+                    .with_text("couples", couples)
+                    .with_text(
+                        "kept",
+                        Message::new(report::count::COUPLES).with("n", n_kept),
+                    )
             } else {
-                String::new()
+                Message::new(report::import::COUPLES_READ)
+                    .with("file", NON_CONFORMAL_DICT)
+                    .with_text("couples", couples)
             }
-        ),
+        },
     });
     (setup, issues)
 }
@@ -212,7 +214,7 @@ pub(crate) fn check_couples(model: &BlockMeshModel, issues: &mut Vec<Issue>) {
     let setup = &model.settings().non_conformal;
     let mut names = std::collections::BTreeSet::new();
     for couple in &setup.couples {
-        let mut push = |severity, kind, message: String| {
+        let mut push = |severity, kind, message: Message<ReportId>| {
             issues.push(Issue {
                 severity,
                 kind,
@@ -225,19 +227,16 @@ pub(crate) fn check_couples(model: &BlockMeshModel, issues: &mut Vec<Issue>) {
             push(
                 Severity::Error,
                 IssueKind::InvalidName,
-                format!(
-                    "The non-conformal couple name `{name}` is empty, used twice or not a dictionary word."
-                ),
+                Message::new(report::check::COUPLE_NAME_INVALID).with("name", name),
             );
         }
         if couple.owner_patch == couple.neighbour_patch {
             push(
                 Severity::Error,
                 IssueKind::CouplingMismatch,
-                format!(
-                    "The non-conformal couple `{name}` couples `{}` with itself.",
-                    couple.owner_patch
-                ),
+                Message::new(report::check::COUPLE_WITH_ITSELF)
+                    .with("name", name)
+                    .with("patch", &couple.owner_patch),
             );
             continue;
         }
@@ -246,17 +245,17 @@ pub(crate) fn check_couples(model: &BlockMeshModel, issues: &mut Vec<Issue>) {
                 None => push(
                     Severity::Error,
                     IssueKind::CyclicNeighbourMissing,
-                    format!(
-                        "The non-conformal couple `{name}` names the missing patch `{side}`; createNonConformalCouples stops on it."
-                    ),
+                    Message::new(report::check::COUPLE_PATCH_MISSING)
+                        .with("name", name)
+                        .with("side", side),
                 ),
                 Some(patch) if patch.patch_type.is_coupled() => push(
                     Severity::Warning,
                     IssueKind::CouplingMismatch,
-                    format!(
-                        "The non-conformal couple `{name}` uses `{side}`, which is {} already; the original patches of a couple are normally plain patch or wall.",
-                        patch.patch_type.type_word()
-                    ),
+                    Message::new(report::check::COUPLE_PATCH_COUPLED)
+                        .with("name", name)
+                        .with("side", side)
+                        .with("patch_type", patch.patch_type.type_word()),
                 ),
                 Some(_) => {}
             }
@@ -267,9 +266,7 @@ pub(crate) fn check_couples(model: &BlockMeshModel, issues: &mut Vec<Issue>) {
             push(
                 Severity::Error,
                 IssueKind::IncompatibleTransforms,
-                format!(
-                    "The non-conformal couple `{name}` has a rotational transform with a zero axis."
-                ),
+                Message::new(report::check::COUPLE_ZERO_AXIS).with("name", name),
             );
         }
     }
@@ -278,10 +275,13 @@ pub(crate) fn check_couples(model: &BlockMeshModel, issues: &mut Vec<Issue>) {
             severity: Severity::Note,
             kind: IssueKind::CouplingMismatch,
             subject: Some(ElementKey::Settings),
-            message: format!(
-                "{} written to `{NON_CONFORMAL_DICT}`: run createNonConformalCouples after blockMesh, and give the fields `#includeEtc \"caseDicts/setConstraintTypes\"` so the coupled patches get their conditions.",
-                diagnostics::count_text(setup.couples.len(), "non-conformal couple is", "non-conformal couples are")
-            ),
+            message: Message::new(report::check::COUPLES_WRITTEN)
+                .with_text(
+                    "couples",
+                    Message::new(report::count::NON_CONFORMAL_COUPLES_ARE)
+                        .with("n", setup.couples.len()),
+                )
+                .with("file", NON_CONFORMAL_DICT),
         });
     }
 }
@@ -332,7 +332,7 @@ nonConformalCouples
         assert!(
             issues
                 .iter()
-                .any(|i| i.message.contains("older keyword `transform`"))
+                .any(|i| i.message.to_string().contains("older keyword `transform`"))
         );
         let text = render(&setup).unwrap();
         let (again, _) = read_setup(&text);

@@ -7,6 +7,7 @@
 //! What can be overridden per project: everything about tool behaviour, units and what is
 //! written to the dictionary; appearance, view, navigation and keys are the user's alone.
 
+use crate::ui::help::HelpHover;
 use mesh_model::Scaling;
 use project_storage::{
     DialectSetting, GIZMO_SCALE_RANGE, OrbitModeSetting, OrientationGizmoSetting, ProjectOverrides,
@@ -23,6 +24,7 @@ use diagnostics::Severity;
 use dialects::openfoam14::{
     KNOWN_UNITS, SIGNIFICANT_DIGITS_RANGE, metres_per_unit, unit_display_name,
 };
+use text_src::{Message, help, labels, report, status};
 
 /// The tabs of the preferences window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -53,11 +55,11 @@ impl PreferencesTab {
     /// Its name.
     fn label(self) -> &'static str {
         match self {
-            PreferencesTab::General => "General",
-            PreferencesTab::Appearance => "Appearance",
-            PreferencesTab::Navigation => "Navigation",
-            PreferencesTab::Editing => "Editing",
-            PreferencesTab::Keys => "Keys",
+            PreferencesTab::General => text_src::label(labels::preferences::GENERAL),
+            PreferencesTab::Appearance => text_src::label(labels::preferences::APPEARANCE),
+            PreferencesTab::Navigation => text_src::label(labels::preferences::NAVIGATION),
+            PreferencesTab::Editing => text_src::label(labels::preferences::EDITING),
+            PreferencesTab::Keys => text_src::label(labels::preferences::KEYS),
         }
     }
 }
@@ -76,7 +78,9 @@ pub(super) struct PreferencesWindow {
 /// The name of a unit setting in a list.
 fn unit_text(unit: &UnitSetting) -> String {
     match unit {
-        UnitSetting::AsDictionary => "as the dictionary has it".to_string(),
+        UnitSetting::AsDictionary => {
+            text_src::label(labels::preferences::AS_DICTIONARY_HAS_IT).to_string()
+        }
         UnitSetting::Unit(name) => unit_display_name(name).to_string(),
     }
 }
@@ -169,18 +173,15 @@ fn source_mark(ui: &mut egui::Ui, is_own: bool, is_same: bool) -> egui::Response
         ui.painter()
             .line_segment([r.right_top(), r.left_bottom()], stroke);
     }
-    let text = match (is_own, is_same) {
-        (true, false) => "This project's own value applies. Click to use your default instead.",
-        (true, true) => {
-            "This project's own value applies (the same as your default). Click to follow \
-             your default."
-        }
-        (false, _) => "Your default applies. Change the value to set this project's own.",
+    let tip_id = match (is_own, is_same) {
+        (true, false) => help::preferences::SOURCE_MARK_OWN,
+        (true, true) => help::preferences::SOURCE_MARK_OWN_SAME,
+        (false, _) => help::preferences::SOURCE_MARK_DEFAULT,
     };
     if is_own && response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    response.on_hover_text(text)
+    response.help(tip_id)
 }
 
 /// True if `tab` has rows a project can set for itself.
@@ -274,32 +275,39 @@ fn project_page_foot(
     ui.separator();
     if !has_project {
         ui.label(
-            egui::RichText::new("No dictionary open: changes here are your defaults.")
-                .small()
-                .weak(),
+            egui::RichText::new(text_src::label(
+                labels::preferences::NO_DICTIONARY_OPEN_CHANGES_HERE,
+            ))
+            .small()
+            .weak(),
         );
         return;
     }
     let scope = match tab {
         PreferencesTab::General => {
-            "Units and dialect: changes apply to the open project only (kept in its sidecar). \
-             Language, autosave and undo are always your defaults."
+            text_src::label(labels::preferences::UNITS_AND_DIALECT_CHANGES_APPLY)
         }
-        _ => "Changes on this page apply to the open project only (kept in its sidecar).",
+        _ => text_src::label(labels::preferences::CHANGES_ON_THIS_PAGE_APPLY),
     };
     ui.label(egui::RichText::new(scope).small().weak());
     let has_own = page_has_overrides(tab, project);
     ui.horizontal(|ui| {
         if ui
-            .add_enabled(has_own, egui::Button::new("Apply as default"))
-            .on_hover_text("Make this page's values your defaults for every project")
+            .add_enabled(
+                has_own,
+                egui::Button::new(text_src::label(labels::preferences::APPLY_AS_DEFAULT)),
+            )
+            .help(help::preferences::APPLY_AS_DEFAULT)
             .clicked()
         {
             apply_page_as_default(tab, project, user);
         }
         if ui
-            .add_enabled(has_own, egui::Button::new("Use defaults"))
-            .on_hover_text("This project follows your defaults again on this page")
+            .add_enabled(
+                has_own,
+                egui::Button::new(text_src::label(labels::preferences::USE_DEFAULTS)),
+            )
+            .help(help::preferences::USE_DEFAULTS)
             .clicked()
         {
             clear_page(tab, project);
@@ -317,7 +325,7 @@ fn placeholder(ui: &mut egui::Ui, label: &str, shown: &str) {
             .show_ui(ui, |_| {});
     })
     .response
-    .on_hover_text("Later");
+    .help(help::common::LATER);
     ui.end_row();
 }
 
@@ -511,16 +519,12 @@ impl ViewportApp {
                 .update_editing_preferences(|p| p.closes_automatically = is_on);
             self.reports.extend(problem);
         }
-        let state = if is_on {
-            "on: a new edge that closes a loop makes the face, a new face that closes a shell \
-             makes the block"
+        let message_id = if is_on {
+            report::preferences::CLOSING_ON
         } else {
-            "off"
+            report::preferences::CLOSING_OFF
         };
-        self.notices.post(
-            Severity::Note,
-            format!("Closing faces and blocks automatically is {state}."),
-        );
+        self.notices.post(Severity::Note, Message::new(message_id));
     }
 
     /// Makes `overrides` the open project's and saves them in its sidecar.
@@ -597,13 +601,14 @@ impl ViewportApp {
         let mut project = self.project_overrides.clone();
         let mut keymap = self.keymap.clone();
         let mut is_open = true;
-        egui::Window::new("Preferences")
+        egui::Window::new(text_src::label(labels::preferences::PREFERENCES))
             .id(egui::Id::new("preferences_window"))
             .open(&mut is_open)
             .collapsible(false)
             .resizable(false)
             .default_width(520.0)
             .show(ctx, |ui| {
+                crate::ui::help::window_area(ui, text_src::help::preferences::WINDOW);
                 ui.horizontal(|ui| {
                     for tab in PreferencesTab::ALL {
                         ui.selectable_value(&mut window.tab, tab, tab.label());
@@ -619,10 +624,8 @@ impl ViewportApp {
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| match window.tab {
                         PreferencesTab::General => {
-                            ui.label("Display unit").on_hover_text(
-                                "What you see and type in everywhere; the model stays in \
-                                 metres underneath",
-                            );
+                            ui.label(text_src::label(labels::preferences::DISPLAY_UNIT))
+                                .help(help::preferences::DISPLAY_UNIT);
                             overridable(
                                 ui,
                                 has_project,
@@ -631,8 +634,8 @@ impl ViewportApp {
                                 |ui, unit| unit_combo(ui, "display_unit", unit),
                             );
                             ui.end_row();
-                            ui.label("Write-back unit")
-                                .on_hover_text("The scale the dictionary gets on export");
+                            ui.label(text_src::label(labels::preferences::WRITE_BACK_UNIT))
+                                .help(help::preferences::WRITE_BACK_UNIT);
                             overridable(
                                 ui,
                                 has_project,
@@ -641,10 +644,8 @@ impl ViewportApp {
                                 |ui, unit| unit_combo(ui, "write_back_unit", unit),
                             );
                             ui.end_row();
-                            ui.label("Significant digits").on_hover_text(
-                                "Digits kept of every written coordinate; relative, so small \
-                                 geometry keeps its detail in any unit",
-                            );
+                            ui.label(text_src::label(labels::preferences::SIGNIFICANT_DIGITS))
+                                .help(help::preferences::SIGNIFICANT_DIGITS);
                             overridable(
                                 ui,
                                 has_project,
@@ -659,7 +660,7 @@ impl ViewportApp {
                                 },
                             );
                             ui.end_row();
-                            ui.label("OpenFOAM dialect");
+                            ui.label(text_src::label(labels::preferences::OPENFOAM_DIALECT));
                             overridable(
                                 ui,
                                 has_project,
@@ -678,35 +679,40 @@ impl ViewportApp {
                                             ui.selectable_value(
                                                 dialect,
                                                 DialectSetting::OpenFoam14Foundation,
-                                                "OpenFOAM 14 (Foundation)",
+                                                text_src::label(
+                                                    labels::preferences::OPENFOAM_14_FOUNDATION,
+                                                ),
                                             );
                                             ui.add_enabled(
                                                 false,
                                                 egui::Button::selectable(false, "OpenFOAM (ESI)"),
                                             )
-                                            .on_disabled_hover_text("Later");
+                                            .disabled_help(help::common::LATER);
                                         });
                                 },
                             );
                             ui.end_row();
-                            ui.label("Language");
+                            ui.label(text_src::label(labels::preferences::LANGUAGE));
+                            let shown_language = language_of(&user.language);
                             egui::ComboBox::from_id_salt("language")
-                                .selected_text("English")
+                                .selected_text(shown_language.native_name())
                                 .width(170.0)
                                 .show_ui(ui, |ui| {
-                                    ui.selectable_value(
-                                        &mut user.locale,
-                                        "en".to_string(),
-                                        "English",
-                                    );
+                                    for language in text_src::Language::ALL {
+                                        ui.selectable_value(
+                                            &mut user.language,
+                                            language.code().to_string(),
+                                            language.native_name(),
+                                        );
+                                    }
                                     ui.add_enabled(
                                         false,
                                         egui::Button::selectable(false, "Deutsch"),
                                     )
-                                    .on_disabled_hover_text("Later");
+                                    .disabled_help(help::common::LATER);
                                 });
                             ui.end_row();
-                            ui.label("Autosave every");
+                            ui.label(text_src::label(labels::preferences::AUTOSAVE_EVERY));
                             ui.add(
                                 egui::DragValue::new(&mut user.autosave_interval_seconds)
                                     .range(30..=3600)
@@ -714,7 +720,7 @@ impl ViewportApp {
                                     .suffix(" s"),
                             );
                             ui.end_row();
-                            ui.label("Undo steps kept");
+                            ui.label(text_src::label(labels::preferences::UNDO_STEPS_KEPT));
                             ui.add(
                                 egui::DragValue::new(&mut user.history_limit)
                                     .range(10..=10_000)
@@ -723,7 +729,7 @@ impl ViewportApp {
                             ui.end_row();
                         }
                         PreferencesTab::Appearance => {
-                            ui.label("Theme");
+                            ui.label(text_src::label(labels::preferences::THEME));
                             egui::ComboBox::from_id_salt("theme")
                                 .selected_text(theme_text(user.appearance.theme))
                                 .width(170.0)
@@ -743,10 +749,8 @@ impl ViewportApp {
                                     }
                                 });
                             ui.end_row();
-                            ui.label("Gizmo size").on_hover_text(
-                                "A magnifier for the transform gizmo, the view axes, view cube \
-                                 and view ball, and the direction marks",
-                            );
+                            ui.label(text_src::label(labels::preferences::GIZMO_SIZE))
+                                .help(help::preferences::GIZMO_SIZE);
                             ui.add(
                                 egui::Slider::new(
                                     &mut user.appearance.gizmo_scale,
@@ -756,47 +760,69 @@ impl ViewportApp {
                                 .suffix("×"),
                             );
                             ui.end_row();
-                            ui.label("Controls");
+                            ui.label(text_src::label(labels::preferences::CONTROLS));
                             ui.horizontal(|ui| {
                                 ui.selectable_value(
                                     &mut user.viewport.has_controls_on_right,
                                     false,
-                                    "on the left",
+                                    text_src::label(labels::preferences::ON_LEFT),
                                 );
                                 ui.selectable_value(
                                     &mut user.viewport.has_controls_on_right,
                                     true,
-                                    "on the right",
+                                    text_src::label(labels::preferences::ON_RIGHT),
                                 );
                             });
                             ui.end_row();
-                            ui.label("View cube");
-                            ui.checkbox(&mut user.viewport.shows_view_cube, "shown");
+                            ui.label(text_src::label(labels::preferences::VIEW_CUBE));
+                            ui.checkbox(
+                                &mut user.viewport.shows_view_cube,
+                                text_src::label(labels::preferences::SHOWN),
+                            );
                             ui.end_row();
-                            ui.label("3D view gizmo");
+                            ui.label(text_src::label(labels::preferences::N_3D_VIEW_GIZMO));
                             ui.horizontal(|ui| {
                                 ui.selectable_value(
                                     &mut user.viewport.orientation_gizmo,
                                     OrientationGizmoSetting::Axes,
-                                    "axes",
+                                    text_src::label(labels::preferences::AXES),
                                 );
                                 ui.selectable_value(
                                     &mut user.viewport.orientation_gizmo,
                                     OrientationGizmoSetting::ViewBall,
-                                    "view ball",
+                                    text_src::label(labels::preferences::VIEW_BALL),
                                 );
                             });
                             ui.end_row();
-                            ui.label("View changes");
-                            ui.checkbox(&mut user.viewport.has_transitions, "animated");
+                            ui.label(text_src::label(labels::preferences::VIEW_CHANGES));
+                            ui.checkbox(
+                                &mut user.viewport.has_transitions,
+                                text_src::label(labels::preferences::ANIMATED),
+                            );
                             ui.end_row();
-                            placeholder(ui, "Colour-blind palette", "none (later)");
-                            placeholder(ui, "Patch colours", "standard (later)");
-                            placeholder(ui, "Line width", "standard (later)");
-                            placeholder(ui, "Point size", "standard (later)");
+                            placeholder(
+                                ui,
+                                text_src::label(labels::preferences::COLOUR_BLIND_PALETTE),
+                                text_src::label(labels::preferences::NONE_LATER),
+                            );
+                            placeholder(
+                                ui,
+                                text_src::label(labels::preferences::PATCH_COLOURS),
+                                text_src::label(labels::preferences::STANDARD_LATER),
+                            );
+                            placeholder(
+                                ui,
+                                text_src::label(labels::preferences::LINE_WIDTH),
+                                text_src::label(labels::preferences::STANDARD_LATER),
+                            );
+                            placeholder(
+                                ui,
+                                text_src::label(labels::preferences::POINT_SIZE),
+                                text_src::label(labels::preferences::STANDARD_LATER),
+                            );
                         }
                         PreferencesTab::Navigation => {
-                            ui.label("Mouse");
+                            ui.label(text_src::label(labels::preferences::MOUSE));
                             let mut preset =
                                 NavigationPreset::from_setting(user.viewport.navigation);
                             ui.vertical(|ui| {
@@ -816,7 +842,7 @@ impl ViewportApp {
                             });
                             user.viewport.navigation = preset.to_setting();
                             ui.end_row();
-                            ui.label("Orbit");
+                            ui.label(text_src::label(labels::preferences::ORBIT));
                             egui::ComboBox::from_id_salt("orbit_mode")
                                 .selected_text(orbit_text(user.viewport.orbit_mode))
                                 .width(170.0)
@@ -835,83 +861,89 @@ impl ViewportApp {
                                     }
                                 });
                             ui.end_row();
-                            ui.label("Up axis");
-                            ui.label(format!(
-                                "{} (the axis of the last turntable; the trackball keeps it)",
-                                match user.viewport.up_axis {
-                                    UpAxisSetting::X => "X",
-                                    UpAxisSetting::Y => "Y",
-                                    UpAxisSetting::Z => "Z",
-                                }
-                            ));
+                            ui.label(text_src::label(labels::preferences::UP_AXIS));
+                            ui.label(
+                                Message::new(status::window::preferences::UP_AXIS)
+                                    .with(
+                                        "axis",
+                                        match user.viewport.up_axis {
+                                            UpAxisSetting::X => "X",
+                                            UpAxisSetting::Y => "Y",
+                                            UpAxisSetting::Z => "Z",
+                                        },
+                                    )
+                                    .resolve(),
+                            );
                             ui.end_row();
-                            ui.label("Side views shown alone");
+                            ui.label(text_src::label(labels::preferences::SIDE_VIEWS_SHOWN_ALONE));
                             ui.checkbox(
                                 &mut user.viewport.is_orthographic_orbit_locked,
-                                "stay fixed (orbiting pans)",
+                                text_src::label(labels::preferences::STAY_FIXED_ORBITING_PANS),
                             );
                             ui.end_row();
                         }
                         PreferencesTab::Editing => {
-                            ui.label("Close faces and blocks").on_hover_text(
-                                "A new edge that closes a loop makes the face, a new face that \
-                                 closes a shell makes the block",
-                            );
+                            ui.label(text_src::label(labels::preferences::CLOSE_FACES_AND_BLOCKS))
+                                .help(help::preferences::CLOSE_AUTOMATICALLY);
                             overridable(
                                 ui,
                                 has_project,
                                 &mut user.editing.closes_automatically,
                                 &mut project.closes_automatically,
                                 |ui, value| {
-                                    ui.checkbox(value, "automatically");
+                                    ui.checkbox(
+                                        value,
+                                        text_src::label(labels::preferences::AUTOMATICALLY),
+                                    );
                                 },
                             );
                             ui.end_row();
-                            ui.label("Merge coincident points").on_hover_text(
-                                "A point dropped exactly onto another (as a Ctrl snap does) \
-                                 merges into the one already there",
-                            );
+                            ui.label(text_src::label(
+                                labels::preferences::MERGE_COINCIDENT_POINTS,
+                            ))
+                            .help(help::preferences::MERGE_COINCIDENT_POINTS);
                             overridable(
                                 ui,
                                 has_project,
                                 &mut user.editing.merges_coincident_points,
                                 &mut project.merges_coincident_points,
                                 |ui, value| {
-                                    ui.checkbox(value, "automatically");
+                                    ui.checkbox(
+                                        value,
+                                        text_src::label(labels::preferences::AUTOMATICALLY),
+                                    );
                                 },
                             );
                             ui.end_row();
-                            ui.label("Anchor placed points").on_hover_text(
-                                "A point you type or snap into place is anchored: relations \
-                                 never move it, only you do. Anchor and release by hand in \
-                                 the Relations window",
-                            );
+                            ui.label(text_src::label(labels::preferences::ANCHOR_PLACED_POINTS))
+                                .help(help::preferences::ANCHOR_PLACED_POINTS);
                             overridable(
                                 ui,
                                 has_project,
                                 &mut user.editing.anchors_placed_points,
                                 &mut project.anchors_placed_points,
                                 |ui, value| {
-                                    ui.checkbox(value, "typed or snapped");
+                                    ui.checkbox(
+                                        value,
+                                        text_src::label(labels::preferences::TYPED_OR_SNAPPED),
+                                    );
                                 },
                             );
                             ui.end_row();
-                            ui.label("Check while dragging").on_hover_text(
-                                "Off: the check runs when the drag ends (faster on big models)",
-                            );
+                            ui.label(text_src::label(labels::preferences::CHECK_WHILE_DRAGGING))
+                                .help(help::preferences::CHECK_WHILE_DRAGGING);
                             overridable(
                                 ui,
                                 has_project,
                                 &mut user.editing.has_live_check,
                                 &mut project.has_live_check,
                                 |ui, value| {
-                                    ui.checkbox(value, "live");
+                                    ui.checkbox(value, text_src::label(labels::preferences::LIVE));
                                 },
                             );
                             ui.end_row();
-                            ui.label("Cells of a new block").on_hover_text(
-                                "Per direction, where no neighbouring block decides",
-                            );
+                            ui.label(text_src::label(labels::preferences::CELLS_OF_NEW_BLOCK))
+                                .help(help::preferences::CELLS_OF_NEW_BLOCK);
                             overridable(
                                 ui,
                                 has_project,
@@ -924,12 +956,10 @@ impl ViewportApp {
                                 },
                             );
                             ui.end_row();
-                            ui.label("Edits that conflict with relations")
-                                .on_hover_text(
-                                    "When the relations between edges cannot give way to an edit. \
-                                 A broken relation is removed (undo brings it back), and the \
-                                 notice names it. Locks never break.",
-                                );
+                            ui.label(text_src::label(
+                                labels::preferences::EDITS_THAT_CONFLICT_WITH_RELATIONS,
+                            ))
+                            .help(help::preferences::RELATION_CONFLICTS);
                             overridable(
                                 ui,
                                 has_project,
@@ -982,11 +1012,9 @@ impl ViewportApp {
         if self.keymap.preset() == KeymapPreset::Custom {
             self.notices.post(
                 Severity::Note,
-                format!(
-                    "Mouse: {}. Your own keys stay; the {} keymap is in the Keys tab.",
-                    preset.label(),
-                    matching.label()
-                ),
+                Message::new(report::preferences::MOUSE_PRESET_OWN_KEYS)
+                    .with("preset", preset.label())
+                    .with("matching", matching.label()),
             );
         } else {
             if self.keymap.preset() != matching {
@@ -994,11 +1022,9 @@ impl ViewportApp {
             }
             self.notices.post(
                 Severity::Note,
-                format!(
-                    "Mouse: {}, with the {} keys.",
-                    preset.label(),
-                    matching.label()
-                ),
+                Message::new(report::preferences::MOUSE_PRESET)
+                    .with("preset", preset.label())
+                    .with("matching", matching.label()),
             );
         }
     }
@@ -1006,6 +1032,9 @@ impl ViewportApp {
     /// Stores changed user settings and carries out what follows from them right away.
     fn apply_user_settings(&mut self, before: &UserSettings, user: UserSettings) {
         let orbit_changed = user.viewport.orbit_mode != before.viewport.orbit_mode;
+        if user.language != before.language {
+            text_src::set_language(language_of(&user.language));
+        }
         let history_limit = user.history_limit;
         let mut user = user;
         if orbit_changed {
@@ -1021,14 +1050,21 @@ impl ViewportApp {
     }
 }
 
+/// The interface language a settings code names; English for a code no language has.
+pub(super) fn language_of(code: &str) -> text_src::Language {
+    text_src::Language::from_code(code).unwrap_or_default()
+}
+
 /// The name of a theme.
 fn theme_text(theme: ThemeSetting) -> &'static str {
     match theme {
-        ThemeSetting::System => "as the system",
+        ThemeSetting::System => text_src::label(labels::preferences::AS_SYSTEM),
         ThemeSetting::Dark => "dark",
         ThemeSetting::Light => "light",
-        ThemeSetting::DarkHighContrast => "dark, high contrast",
-        ThemeSetting::LightHighContrast => "light, high contrast",
+        ThemeSetting::DarkHighContrast => text_src::label(labels::preferences::DARK_HIGH_CONTRAST),
+        ThemeSetting::LightHighContrast => {
+            text_src::label(labels::preferences::LIGHT_HIGH_CONTRAST)
+        }
     }
 }
 
@@ -1036,9 +1072,9 @@ fn theme_text(theme: ThemeSetting) -> &'static str {
 fn orbit_text(mode: OrbitModeSetting) -> &'static str {
     match mode {
         OrbitModeSetting::Trackball => "trackball",
-        OrbitModeSetting::TurntableX => "turntable, X up",
-        OrbitModeSetting::TurntableY => "turntable, Y up",
-        OrbitModeSetting::TurntableZ => "turntable, Z up",
+        OrbitModeSetting::TurntableX => text_src::label(labels::preferences::TURNTABLE_X_UP),
+        OrbitModeSetting::TurntableY => text_src::label(labels::preferences::TURNTABLE_Y_UP),
+        OrbitModeSetting::TurntableZ => text_src::label(labels::preferences::TURNTABLE_Z_UP),
     }
 }
 

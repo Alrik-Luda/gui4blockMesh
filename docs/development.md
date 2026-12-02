@@ -1,6 +1,6 @@
 # Building from source
 
-_Last changed: 2026-11-30_
+_Last changed: 2026-12-02_
 
 gui4blockMesh is written in Rust with [egui](https://github.com/emilk/egui). The toolchain
 version is pinned in `rust-toolchain.toml`; [rustup](https://rustup.rs) installs it on the
@@ -30,6 +30,28 @@ it is out of date. Rewrite it with:
 
 ```sh
 GUI4BLOCKMESH_UPDATE_DOCS=1 cargo test -p gui4blockmesh key_reference
+```
+
+`docs/user/tools.md`, `reference.md`, `glossary.md` and `reports.md` are generated from the
+help texts in `crates/text_src/en/help` by `src/user_docs.rs`, which also checks that its
+outline lists every window and command once, that every picture is used, and that links
+between the user docs reach an anchor. Change the help texts, not these pages, and rewrite
+them with:
+
+```sh
+GUI4BLOCKMESH_UPDATE_DOCS=1 cargo test -p gui4blockmesh user_docs
+```
+
+A new window or command needs a place in the outline (`SECTIONS` in `src/user_docs.rs`); a
+new control with a help entry goes into `OPTIONS` under its window, paired with the label it
+shows (or with a `title:` in its entry when it has no label), or into `NOT_OPTIONS`; a new
+picture in `tools.md` needs its caption in `labels/user_docs/picture.md`.
+
+The help coverage table in `docs/help-coverage.md` works the same way. Rewrite it after
+adding or changing help texts with:
+
+```sh
+GUI4BLOCKMESH_UPDATE_DOCS=1 cargo test --test help_coverage
 ```
 
 ## Diagnosing problems on Windows
@@ -64,6 +86,24 @@ explicitly, and `GUI4BLOCKMESH_RENDERER=glow` uses the OpenGL renderer directly.
 | `project_storage` | The settings folder: settings, recent files, per-project records, autosaves |
 | `foam_io` | OpenFOAM case files: finding dictionaries, `#include` files, safe writing with a backup |
 | `diagnostics` | The report type every part of the program uses |
+| `text_src` | Every text the interface shows, by id, in each language |
+
+## Texts
+
+Every text the interface shows is written in `crates/text_src/<language>/` and named in
+code by id; the format is described in `crates/text_src/README.md`. The build turns the
+English entries into id constants and stops on any malformed entry, and
+`tests/text_in_code.rs` fails on a text typed into the code and on an entry nothing refers
+to. A new text therefore gets its entry first:
+
+- fixed text of widgets and menus: `text_src::label(labels::family::NAME)`;
+- hover texts: `text_src::tip(help::family::NAME)`, or the `HelpHover` helpers in
+  `src/ui/help`, which also give the longer hint and the Help window entry;
+- reports, notices and failure texts: a `Message<ReportId>`, an id with values. Give
+  counted phrases and reasons as texts (`with_text`), never as words joined in code, and
+  use `diagnostics::joined_sentences` for a report of several sentences;
+- undo step names and texts that change with the state (status bar, window summaries):
+  `status::...` ids.
 
 ## Testing against OpenFOAM
 
@@ -78,3 +118,33 @@ cargo test -p dialects --test blockmesh_harness tutorial -- --ignored --nocaptur
 ```
 
 Results land in `target/tmp/blockmesh_harness/`.
+
+## Screenshots for the user docs
+
+The pictures in `docs/user/images` are taken by the program itself: the `screenshots` binary
+(feature `screenshots`) opens the test dictionaries, plays the steps of each shot
+(`src/app/screenshots/scenes.rs`) and saves what it draws. On Linux without a screen it runs
+under Xvfb with software OpenGL:
+
+```sh
+cargo build --features screenshots --bin screenshots
+mkdir -p /tmp/shots-home
+LIBGL_ALWAYS_SOFTWARE=1 HOME=/tmp/shots-home \
+  xvfb-run -a -s "-screen 0 1400x900x24" target/debug/screenshots              # all shots
+LIBGL_ALWAYS_SOFTWARE=1 HOME=/tmp/shots-home \
+  xvfb-run -a -s "-screen 0 1400x900x24" target/debug/screenshots tools-split  # some, by name
+```
+
+`HOME` points to a scratch folder: the shots copy the dictionaries into its `cases` folder
+and keep their settings in its `.gui4blockMesh`, wiped before every shot, so nothing of
+your own settings shows. The pictures in the repository were taken with `HOME=/home/user`,
+which is the path they show. If anything in the windows change during development, the script
+can be run again and the new shots will be committed.
+
+The pictures are in two folders. `images/tools/` holds the pictures of the tools, named
+after their shot, for `tools.md` and the getting-started page. `images/workflow/` holds the
+step pictures of the workflows, named `<workflow>-<index>-<operation>.png`, such as
+`basic-01-new.png`: each workflow is one shot chain on one model that grows from step to
+step (`Step::SnapAs`), and a moment that both pages show is saved into both folders. A shot
+can also hold modifier keys (`Step::Hold`). Every picture is used by a page in
+`docs/user`, which a test checks.

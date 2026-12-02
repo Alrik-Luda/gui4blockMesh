@@ -27,6 +27,7 @@ use crate::curve::{ArcGeometry, arc_geometry, end_direction, end_handle, interio
 use crate::element::LineShape;
 use crate::ids::{LineId, VertexId};
 use crate::model::BlockMeshModel;
+use text_src::{Message, ReportId, report};
 
 /// Where a measurement reads positions: the model itself, or the solver's trial positions
 /// laid over it.
@@ -435,16 +436,16 @@ pub fn shared_point(model: &BlockMeshModel, one: LineId, other: LineId) -> Optio
 /// It must name existing, distinct elements, as many as its kind takes, of the shapes it
 /// takes (lengths for straight edges, radii for arcs; the direction relations take any edge
 /// and look at its chord), with a sensible value.
-pub fn fit_problem(relation: &Relation, model: &BlockMeshModel) -> Option<String> {
+pub fn fit_problem(relation: &Relation, model: &BlockMeshModel) -> Option<Message<ReportId>> {
     if let Some(id) = relation.edges.iter().find(|id| model.line(**id).is_none()) {
-        return Some(format!("edge {id} does not exist"));
+        return Some(Message::new(report::relations::EDGE_MISSING).with("edge", id));
     }
     if let Some(id) = relation
         .points
         .iter()
         .find(|id| model.vertex(**id).is_none())
     {
-        return Some(format!("point {id} does not exist"));
+        return Some(Message::new(report::edit::POINT_MISSING).with("point", id));
     }
     let mut edges = relation.edges.clone();
     edges.sort();
@@ -453,7 +454,7 @@ pub fn fit_problem(relation: &Relation, model: &BlockMeshModel) -> Option<String
     points.sort();
     points.dedup();
     if edges.len() != relation.edges.len() || points.len() != relation.points.len() {
-        return Some("an element is named twice".to_string());
+        return Some(Message::new(report::relations::NAMED_TWICE));
     }
     let (n_edges, n_points) = (relation.edges.len(), relation.points.len());
     let wanted = match relation.kind {
@@ -483,11 +484,11 @@ pub fn fit_problem(relation: &Relation, model: &BlockMeshModel) -> Option<String
         }
     };
     if wanted.is_none() {
-        return Some(format!(
-            "{} takes {}",
-            relation.kind.label(),
-            relation.kind.takes()
-        ));
+        return Some(
+            Message::new(report::relations::KIND_TAKES)
+                .with("relation", relation.kind.label())
+                .with_text("picks", relation.kind.takes()),
+        );
     }
     let class_of = |id: &LineId| model.line(*id).map(|line| ShapeClass::of(&line.shape));
     let needed = match relation.kind {
@@ -502,8 +503,8 @@ pub fn fit_problem(relation: &Relation, model: &BlockMeshModel) -> Option<String
         && relation.edges.iter().any(|id| class_of(id) != Some(needed))
     {
         return Some(match needed {
-            ShapeClass::Arc => "it is for arcs, and an edge is no arc".to_string(),
-            _ => "it is for straight edges, and an edge is curved".to_string(),
+            ShapeClass::Arc => Message::new(report::relations::FOR_ARCS),
+            _ => Message::new(report::relations::FOR_STRAIGHT),
         });
     }
     let on_curves = match relation.kind {
@@ -516,12 +517,12 @@ pub fn fit_problem(relation: &Relation, model: &BlockMeshModel) -> Option<String
         .iter()
         .any(|id| class_of(id) == Some(ShapeClass::OtherCurve))
     {
-        return Some("it is for straight edges and arcs, not other curves".to_string());
+        return Some(Message::new(report::relations::FOR_STRAIGHT_AND_ARCS));
     }
     if let [one, other] = on_curves
         && class_of(one) != class_of(other)
     {
-        return Some("a straight edge cannot mirror an arc".to_string());
+        return Some(Message::new(report::relations::CANNOT_MIRROR_ARC));
     }
     if matches!(
         relation.kind,
@@ -531,14 +532,14 @@ pub fn fit_problem(relation: &Relation, model: &BlockMeshModel) -> Option<String
         .iter()
         .any(|p| relation.touches_point_through_edges(model, *p))
     {
-        return Some("the point is an end of the edge".to_string());
+        return Some(Message::new(report::relations::POINT_IS_EDGE_END));
     }
     if relation.kind == RelationKind::Tangent {
         let [one, other] = relation.edges[..] else {
-            return Some("tangent takes two edges".to_string());
+            return Some(Message::new(report::relations::TANGENT_TWO_EDGES));
         };
         if shared_point(model, one, other).is_none() {
-            return Some("the edges do not share exactly one point".to_string());
+            return Some(Message::new(report::relations::EDGES_SHARE_NO_POINT));
         }
         let shape = |id: LineId| model.line(id).map(|line| &line.shape);
         let is_projected = |id: LineId| {
@@ -548,12 +549,12 @@ pub fn fit_problem(relation: &Relation, model: &BlockMeshModel) -> Option<String
             )
         };
         if is_projected(one) || is_projected(other) {
-            return Some("a projected edge's way depends on its surface".to_string());
+            return Some(Message::new(report::relations::PROJECTED_EDGE));
         }
         if class_of(&one) == Some(ShapeClass::Straight)
             && class_of(&other) == Some(ShapeClass::Straight)
         {
-            return Some("two straight edges are tangent only when collinear".to_string());
+            return Some(Message::new(report::relations::STRAIGHT_TANGENT_COLLINEAR));
         }
     }
     let is_value_sensible = match relation.kind {
@@ -562,7 +563,7 @@ pub fn fit_problem(relation: &Relation, model: &BlockMeshModel) -> Option<String
         _ => true,
     };
     if !is_value_sensible {
-        return Some("its value must be above 0".to_string());
+        return Some(Message::new(report::relations::VALUE_NOT_POSITIVE));
     }
     None
 }
@@ -683,16 +684,36 @@ mod tests {
     fn relations_that_do_not_fit_say_why() {
         let (model, lines) = model_with_lines(&[DVec3::ZERO, DVec3::X, DVec3::Y, DVec3::Z]);
         let radius = Relation::new(RelationKind::EqualRadius, lines.clone(), vec![]);
-        assert!(fit_problem(&radius, &model).unwrap().contains("arcs"));
+        assert!(
+            fit_problem(&radius, &model)
+                .unwrap()
+                .to_string()
+                .contains("arcs")
+        );
         let lonely = Relation::new(RelationKind::Parallel, vec![lines[0]], vec![]);
         assert!(fit_problem(&lonely, &model).is_some());
         let fixed = Relation::new(RelationKind::FixedLength, vec![lines[0]], vec![]);
-        assert!(fit_problem(&fixed, &model).unwrap().contains("above 0"));
+        assert!(
+            fit_problem(&fixed, &model)
+                .unwrap()
+                .to_string()
+                .contains("above 0")
+        );
         assert_eq!(fit_problem(&fixed.with_value(1.0), &model), None);
         let twice = Relation::new(RelationKind::Parallel, vec![lines[0], lines[0]], vec![]);
-        assert!(fit_problem(&twice, &model).unwrap().contains("twice"));
+        assert!(
+            fit_problem(&twice, &model)
+                .unwrap()
+                .to_string()
+                .contains("twice")
+        );
         let apart = Relation::new(RelationKind::Tangent, vec![lines[0], lines[1]], vec![]);
-        assert!(fit_problem(&apart, &model).unwrap().contains("share"));
+        assert!(
+            fit_problem(&apart, &model)
+                .unwrap()
+                .to_string()
+                .contains("share")
+        );
     }
 
     #[test]
@@ -721,7 +742,10 @@ mod tests {
         let tangent = Relation::new(RelationKind::Tangent, vec![arc, tail], vec![]);
         assert_eq!(shared_point(&model, arc, tail), Some(ids[0]));
         assert!(
-            fit_problem(&tangent, &model).unwrap().contains("straight"),
+            fit_problem(&tangent, &model)
+                .unwrap()
+                .to_string()
+                .contains("straight"),
             "two straight edges have nothing to be tangent to"
         );
         let mut curved = model.line(arc).unwrap().clone();

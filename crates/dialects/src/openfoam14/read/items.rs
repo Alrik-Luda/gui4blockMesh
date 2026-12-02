@@ -13,6 +13,7 @@ use foam_dict::{Dict, Entry, Value};
 
 use super::coupled::{TypeMessages, read_coupled_type, report_foreign_type};
 use crate::Severity;
+use text_src::{Message, ReportId, report};
 
 /// A reference to a point or block: by position in its list, or by name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,13 +95,13 @@ pub(super) struct ParsedPatch {
 /// The items of the first value of an entry, which must be a `( ... )` list.
 pub(super) fn list_items<'a>(
     values: &'a [Value],
-    problems: &mut Vec<String>,
+    problems: &mut Vec<Message<ReportId>>,
     entry: &str,
 ) -> &'a [Value] {
     match values.first().and_then(Value::as_list) {
         Some(items) => items,
         None => {
-            problems.push(format!("`{entry}` is not a list and was skipped."));
+            problems.push(Message::new(report::import::NOT_A_LIST).with("entry", entry));
             &[]
         }
     }
@@ -161,7 +162,7 @@ fn take_name(items: &[Value], i: &mut usize) -> Option<String> {
 pub(super) fn parse_vertices(
     items: &[Value],
     factor: f64,
-    problems: &mut Vec<String>,
+    problems: &mut Vec<Message<ReportId>>,
 ) -> Vec<ParsedVertex> {
     let mut vertices = Vec::new();
     let mut i = 0;
@@ -178,10 +179,8 @@ pub(super) fn parse_vertices(
             i += 1;
         }
         let position = position.unwrap_or_else(|| {
-            problems.push(format!(
-                "Point {} is not `(x y z)`; it was placed at the origin, so the mesh will be wrong until it is fixed.",
-                vertices.len()
-            ));
+            problems
+                .push(Message::new(report::import::POINT_UNREADABLE).with("point", vertices.len()));
             DVec3::ZERO
         });
         vertices.push(ParsedVertex {
@@ -233,7 +232,7 @@ fn grading_of(keyword: &str, value: Option<&Value>) -> Option<Grading> {
 /// Reads the `blocks` list. Block shapes other than `hex` are reported and skipped.
 pub(super) fn parse_blocks(
     items: &[Value],
-    problems: &mut Vec<String>,
+    problems: &mut Vec<Message<ReportId>>,
 ) -> Vec<Option<ParsedBlock>> {
     let mut blocks = Vec::new();
     let mut i = 0;
@@ -241,9 +240,8 @@ pub(super) fn parse_blocks(
         let name = take_name(items, &mut i);
         let shape = items.get(i).and_then(Value::as_word).unwrap_or("?");
         if shape != "hex" {
-            problems.push(format!(
-                "Block shape `{shape}` is not supported (only `hex`); the entry was skipped."
-            ));
+            problems
+                .push(Message::new(report::import::BLOCK_SHAPE_UNSUPPORTED).with("shape", shape));
             // Skip to the next hex-looking entry so one odd block does not ruin the rest.
             i += 1;
             while i < items.len()
@@ -278,10 +276,7 @@ pub(super) fn parse_blocks(
                 let n = |v: &Value| v.as_usize().and_then(|n| u32::try_from(n).ok());
                 let cells = n(&items[i]).zip(n(&items[i + 1])).zip(n(&items[i + 2]));
                 i += 3;
-                problems.push(
-                    "A block uses the deprecated plain `nx ny nz` density; it is written as `(nx ny nz)` on export."
-                        .to_string(),
-                );
+                problems.push(Message::new(report::import::PLAIN_DENSITY));
                 cells.map(|((x, y), z)| [x, y, z])
             }
             _ => None,
@@ -302,10 +297,9 @@ pub(super) fn parse_blocks(
                 grading,
             })),
             _ => {
-                problems.push(format!(
-                    "Block {} could not be read (corners, cell counts or grading are malformed); it was skipped.",
-                    blocks.len()
-                ));
+                problems.push(
+                    Message::new(report::import::BLOCK_UNREADABLE).with("block", blocks.len()),
+                );
                 blocks.push(None);
             }
         }
@@ -317,7 +311,7 @@ pub(super) fn parse_blocks(
 pub(super) fn parse_edges(
     items: &[Value],
     factor: f64,
-    problems: &mut Vec<String>,
+    problems: &mut Vec<Message<ReportId>>,
 ) -> Vec<ParsedEdge> {
     let mut edges = Vec::new();
     let mut i = 0;
@@ -329,9 +323,7 @@ pub(super) fn parse_edges(
             .zip(items.get(i + 2).and_then(Ref::of));
         i += 3;
         let Some((start, end)) = ends else {
-            problems.push(format!(
-                "Edge `{keyword}` has no valid end points; skipped."
-            ));
+            problems.push(Message::new(report::import::EDGE_ENDS_INVALID).with("keyword", keyword));
             i = skip_to_next_edge(items, i);
             continue;
         };
@@ -374,14 +366,18 @@ pub(super) fn parse_edges(
                 })
             }
             _ => {
-                problems.push(format!("Edge type `{keyword}` is not supported; skipped."));
+                problems.push(
+                    Message::new(report::import::EDGE_TYPE_UNSUPPORTED).with("keyword", keyword),
+                );
                 i = skip_to_next_edge(items, i);
                 continue;
             }
         };
         match shape {
             Some(shape) => edges.push(ParsedEdge { start, end, shape }),
-            None => problems.push(format!("Edge `{keyword}` is malformed; skipped.")),
+            None => {
+                problems.push(Message::new(report::import::EDGE_MALFORMED).with("keyword", keyword))
+            }
         }
     }
     edges
@@ -396,7 +392,10 @@ fn skip_to_next_edge(items: &[Value], mut i: usize) -> usize {
 }
 
 /// Reads the `faces` list (`project` and `sweep`).
-pub(super) fn parse_faces(items: &[Value], problems: &mut Vec<String>) -> Vec<ParsedFace> {
+pub(super) fn parse_faces(
+    items: &[Value],
+    problems: &mut Vec<Message<ReportId>>,
+) -> Vec<ParsedFace> {
     let mut faces = Vec::new();
     let mut i = 0;
     while i + 3 <= items.len() {
@@ -410,14 +409,13 @@ pub(super) fn parse_faces(items: &[Value], problems: &mut Vec<String>) -> Vec<Pa
         };
         match (corners, kind) {
             (Some(corners), Some(kind)) => faces.push(ParsedFace { corners, kind }),
-            _ => problems.push(format!(
-                "Face entry `{keyword}` is malformed or unsupported; skipped."
-            )),
+            _ => problems
+                .push(Message::new(report::import::FACE_ENTRY_MALFORMED).with("keyword", keyword)),
         }
         i += 3;
     }
     if i < items.len() {
-        problems.push("The `faces` list ends in an incomplete entry; it was skipped.".to_string());
+        problems.push(Message::new(report::import::FACES_INCOMPLETE));
     }
     faces
 }
@@ -448,9 +446,13 @@ fn patch_face_of(value: &Value) -> Option<PatchFace> {
 }
 
 /// The face list of a patch.
-fn patch_faces_of(values: &[Value], patch: &str, problems: &mut Vec<String>) -> Vec<PatchFace> {
+fn patch_faces_of(
+    values: &[Value],
+    patch: &str,
+    problems: &mut Vec<Message<ReportId>>,
+) -> Vec<PatchFace> {
     let Some(items) = values.first().and_then(Value::as_list) else {
-        problems.push(format!("Patch `{patch}` has no readable `faces` list."));
+        problems.push(Message::new(report::import::PATCH_FACES_UNREADABLE).with("patch", patch));
         return Vec::new();
     };
     items
@@ -458,7 +460,8 @@ fn patch_faces_of(values: &[Value], patch: &str, problems: &mut Vec<String>) -> 
         .filter_map(|item| {
             let face = patch_face_of(item);
             if face.is_none() {
-                problems.push(format!("A face of patch `{patch}` is malformed; skipped."));
+                problems
+                    .push(Message::new(report::import::PATCH_FACE_MALFORMED).with("patch", patch));
             }
             face
         })
@@ -471,13 +474,13 @@ fn patch_faces_of(values: &[Value], patch: &str, problems: &mut Vec<String>) -> 
 pub(super) fn parse_boundary(
     items: &[Value],
     factor: f64,
-    problems: &mut Vec<String>,
+    problems: &mut Vec<Message<ReportId>>,
     messages: &mut TypeMessages,
 ) -> Vec<ParsedPatch> {
     let mut patches = Vec::new();
     for pair in items.chunks(2) {
         let (Some(name), Some(Value::Dict(body))) = (pair[0].as_word(), pair.get(1)) else {
-            problems.push("An entry of `boundary` is not `name { ... }`; skipped.".to_string());
+            problems.push(Message::new(report::import::BOUNDARY_ENTRY_MALFORMED));
             continue;
         };
         let type_word = body
@@ -538,7 +541,7 @@ fn groups_of(values: &[Value]) -> Option<Vec<String>> {
 /// second half `<name>_half1`, each the other's neighbour, with an automatic transform.
 pub(super) fn parse_legacy_patches(
     items: &[Value],
-    problems: &mut Vec<String>,
+    problems: &mut Vec<Message<ReportId>>,
     messages: &mut TypeMessages,
 ) -> Vec<ParsedPatch> {
     let mut patches = Vec::new();
@@ -548,8 +551,7 @@ pub(super) fn parse_legacy_patches(
             triple.get(1).and_then(Value::as_word),
             triple.get(2),
         ) else {
-            problems
-                .push("An entry of the legacy `patches` list is malformed; skipped.".to_string());
+            problems.push(Message::new(report::import::LEGACY_PATCH_MALFORMED));
             continue;
         };
         let faces = patch_faces_of(std::slice::from_ref(faces), name, problems);
@@ -557,9 +559,7 @@ pub(super) fn parse_legacy_patches(
             if faces.len() % 2 != 0 {
                 messages.push((
                     Severity::Error,
-                    format!(
-                        "The old-style cyclic `{name}` has an odd number of faces and cannot be split into two halves; it was read as type patch."
-                    ),
+                    Message::new(report::import::OLD_CYCLIC_ODD).with("name", name),
                 ));
                 patches.push(ParsedPatch {
                     name: name.to_string(),
@@ -573,10 +573,10 @@ pub(super) fn parse_legacy_patches(
             let halves = [format!("{name}_half0"), format!("{name}_half1")];
             messages.push((
                 Severity::Warning,
-                format!(
-                    "The old-style cyclic `{name}` (OpenFOAM 14's blockMesh refuses it) was split into `{}` and `{}`, the first and second half of its faces.",
-                    halves[0], halves[1]
-                ),
+                Message::new(report::import::OLD_CYCLIC_SPLIT)
+                    .with("name", name)
+                    .with("first_half", &halves[0])
+                    .with("second_half", &halves[1]),
             ));
             let (first, second) = faces.split_at(faces.len() / 2);
             for (index, half) in [first, second].into_iter().enumerate() {
@@ -672,7 +672,11 @@ fn geometry_shape_of(dict: &Dict, factor: f64) -> Option<GeometryShape> {
 }
 
 /// The entry kept verbatim for geometry that is not understood natively.
-fn external_shape_of(dict: &Dict, factor: f64, problems: &mut Vec<String>) -> GeometryShape {
+fn external_shape_of(
+    dict: &Dict,
+    factor: f64,
+    problems: &mut Vec<Message<ReportId>>,
+) -> GeometryShape {
     let type_name = dict
         .find_values("type")
         .and_then(|v| v.first())
@@ -686,10 +690,9 @@ fn external_shape_of(dict: &Dict, factor: f64, problems: &mut Vec<String>) -> Ge
         .filter_map(|entry| match entry {
             Entry::Dict { keyword, dict } => {
                 if dict.entries.iter().any(|e| matches!(e, Entry::Dict { .. })) {
-                    problems.push(format!(
-                        "Geometry sub-dictionary `{keyword}` holds sub-dictionaries of its own; \
-                         only its `key value;` entries are kept."
-                    ));
+                    problems.push(
+                        Message::new(report::import::GEOMETRY_NESTED).with("keyword", keyword),
+                    );
                 }
                 Some((keyword.clone(), written_pairs(dict, "")))
             }
@@ -726,7 +729,7 @@ fn written_pairs(dict: &Dict, skipped: &str) -> Vec<(String, String)> {
 pub(super) fn parse_geometry(
     geometry: &Dict,
     factor: f64,
-    problems: &mut Vec<String>,
+    problems: &mut Vec<Message<ReportId>>,
 ) -> Vec<GeometryEntry> {
     let mut entries = Vec::new();
     for entry in &geometry.entries {
@@ -740,12 +743,13 @@ pub(super) fn parse_geometry(
                     .iter()
                     .any(|(current, older)| type_name == current || type_name == older);
                 problems.push(if is_shown {
-                    format!("Geometry `{keyword}` of type `{type_name}` is kept as written.")
+                    Message::new(report::import::GEOMETRY_KEPT)
+                        .with("keyword", keyword)
+                        .with("type_name", type_name)
                 } else {
-                    format!(
-                        "Geometry `{keyword}` of type `{type_name}` is kept as written and not \
-                         shown; what is projected onto it is drawn unprojected."
-                    )
+                    Message::new(report::import::GEOMETRY_KEPT_UNSHOWN)
+                        .with("keyword", keyword)
+                        .with("type_name", type_name)
                 });
             }
             shape

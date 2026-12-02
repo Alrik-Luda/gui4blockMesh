@@ -12,6 +12,7 @@
 pub mod transition;
 
 use glam::{DMat3, DQuat, DVec2, DVec3};
+use text_src::labels;
 
 /// Default distance from the camera to its orbit target, in model units.
 pub const DEFAULT_CAMERA_DISTANCE: f64 = 5.0;
@@ -62,12 +63,12 @@ impl StandardView {
     /// The name shown on the view cube and over a quad-view pane.
     pub fn label(self) -> &'static str {
         match self {
-            StandardView::Front => "Front",
-            StandardView::Back => "Back",
-            StandardView::Right => "Right",
-            StandardView::Left => "Left",
-            StandardView::Top => "Top",
-            StandardView::Bottom => "Bottom",
+            StandardView::Front => text_src::label(labels::view::FRONT),
+            StandardView::Back => text_src::label(labels::view::BACK),
+            StandardView::Right => text_src::label(labels::view::RIGHT),
+            StandardView::Left => text_src::label(labels::view::LEFT),
+            StandardView::Top => text_src::label(labels::view::TOP),
+            StandardView::Bottom => text_src::label(labels::view::BOTTOM),
         }
     }
 
@@ -140,9 +141,9 @@ impl UpAxis {
     /// The axis name: `X`, `Y` or `Z`.
     pub fn label(self) -> &'static str {
         match self {
-            UpAxis::X => "X",
-            UpAxis::Y => "Y",
-            UpAxis::Z => "Z",
+            UpAxis::X => text_src::label(labels::view::X),
+            UpAxis::Y => text_src::label(labels::view::Y),
+            UpAxis::Z => text_src::label(labels::view::Z),
         }
     }
 
@@ -188,10 +189,10 @@ impl OrbitMode {
     /// The name shown in the menu, notices and the status bar.
     pub fn label(self) -> &'static str {
         match self {
-            OrbitMode::Trackball => "trackball",
-            OrbitMode::Turntable(UpAxis::X) => "turntable, X up",
-            OrbitMode::Turntable(UpAxis::Y) => "turntable, Y up",
-            OrbitMode::Turntable(UpAxis::Z) => "turntable, Z up",
+            OrbitMode::Trackball => text_src::label(labels::view::TRACKBALL),
+            OrbitMode::Turntable(UpAxis::X) => text_src::label(labels::view::TURNTABLE_X_UP),
+            OrbitMode::Turntable(UpAxis::Y) => text_src::label(labels::view::TURNTABLE_Y_UP),
+            OrbitMode::Turntable(UpAxis::Z) => text_src::label(labels::view::TURNTABLE_Z_UP),
         }
     }
 

@@ -5,11 +5,12 @@
 //! surfaces (`Alt+G`) switches them all on or off; the Geometry window lists them with what
 //! they were read from and switches each one.
 
+use crate::ui::help::HelpHover;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use diagnostics::{Report, ReportSource, Severity, count_text};
+use diagnostics::{Report, ReportSource, Severity};
 use geometry::GeometryEntry;
 use glam::DVec3;
 
@@ -20,6 +21,7 @@ use crate::project::short_path;
 use crate::ui::file_dialog::FileDialog;
 use crate::viewport::geometry::{PreparedSurface, prepare_surfaces};
 use crate::viewport::scene::{ModelScene, ProjectionPreview};
+use text_src::{Message, ReportId, help, labels, report, status};
 
 /// Seconds between two looks at a running geometry job.
 const JOB_POLL_S: f32 = 0.05;
@@ -124,7 +126,7 @@ impl ViewportApp {
                 self.note_geometry_read();
             }
             Err(_) => {
-                let message = "Reading the geometry failed; no surface is shown.".to_string();
+                let message = Message::new(report::geometry::GEOMETRY_UNREADABLE);
                 self.notices.post(Severity::Error, message.clone());
                 self.reports.replace_source(
                     ReportSource::Geometry,
@@ -160,17 +162,14 @@ impl ViewportApp {
         self.view_options.show_geometry = !self.view_options.show_geometry;
         let hint = self.key_hint(ctx, InputAction::ToggleGeometry);
         let n_surfaces = self.geometry_layer.surfaces().len();
-        let text = match (self.view_options.show_geometry, n_surfaces) {
-            (true, 0) if self.is_reading_geometry() => {
-                format!("Geometry surfaces shown{hint}; still reading them.")
-            }
-            (true, 0) => format!(
-                "Geometry surfaces shown{hint}; this dictionary has none that can be shown."
-            ),
-            (true, _) => format!("Geometry surfaces shown{hint}."),
-            (false, _) => format!("Geometry surfaces hidden{hint}."),
+        let message_id = match (self.view_options.show_geometry, n_surfaces) {
+            (true, 0) if self.is_reading_geometry() => report::view::SURFACES_SHOWN_READING,
+            (true, 0) => report::view::SURFACES_SHOWN_NONE,
+            (true, _) => report::view::SURFACES_SHOWN,
+            (false, _) => report::view::SURFACES_HIDDEN,
         };
-        self.notices.post(Severity::Note, text);
+        self.notices
+            .post(Severity::Note, Message::new(message_id).with("hint", hint));
     }
 
     /// The Geometry window: every geometry entry with its colour, what it was read from or
@@ -184,31 +183,29 @@ impl ViewportApp {
         let mut shows_all = self.view_options.show_geometry;
         let mut switched: Vec<(usize, bool)> = Vec::new();
         let mut wants_file = false;
-        egui::Window::new("Geometry")
+        egui::Window::new(text_src::label(labels::geometry::GEOMETRY))
             .id(egui::Id::new("geometry_window"))
             .open(&mut is_open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
             .show(ctx, |ui| {
+                crate::ui::help::window_area(ui, text_src::help::geometry::WINDOW);
                 ui.label(
-                    egui::RichText::new(
-                        "The dictionary's geometry entries, read from the case \
-                         (constant/geometry, else constant/triSurface). They are shown and \
-                         snapped to, never changed.",
-                    )
+                    egui::RichText::new(text_src::label(
+                        labels::geometry::DICTIONARY_S_GEOMETRY_ENTRIES_READ,
+                    ))
                     .small()
                     .weak(),
                 );
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut shows_all, "Show the surfaces");
+                    ui.checkbox(
+                        &mut shows_all,
+                        text_src::label(labels::geometry::SHOW_SURFACES),
+                    );
                     if ui
-                        .button("Add a surface file…")
-                        .on_hover_text(
-                            "Pick an STL or OBJ file: it becomes a triSurface entry. A file \
-                             from outside the case is copied into its geometry folder, where \
-                             blockMesh looks for it.",
-                        )
+                        .button(text_src::label(labels::geometry::ADD_SURFACE_FILE))
+                        .help(help::geometry::ADD_SURFACE_FILE)
                         .clicked()
                     {
                         wants_file = true;
@@ -218,10 +215,15 @@ impl ViewportApp {
                 if self.is_reading_geometry() {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("Reading the geometry…");
+                        ui.label(text_src::label(labels::geometry::READING_GEOMETRY));
                     });
                 } else if geometry.is_empty() {
-                    ui.label(egui::RichText::new("This dictionary has no geometry.").weak());
+                    ui.label(
+                        egui::RichText::new(text_src::label(
+                            labels::geometry::THIS_DICTIONARY_HAS_NO_GEOMETRY,
+                        ))
+                        .weak(),
+                    );
                 }
                 for item in geometry.items() {
                     let position = self.geometry_layer.position_of(&item.name);
@@ -260,21 +262,30 @@ impl ViewportApp {
                             let n_drawn = position.and_then(|i| {
                                 self.geometry_layer.surfaces()[i].n_stand_in_triangles()
                             });
-                            let stand_in = n_drawn.map_or(String::new(), |n| {
-                                format!("; {n} while the view moves, if needed")
-                            });
-                            Some(format!(
-                                "{} ({}, {}{stand_in})",
-                                short_path(&source.path),
-                                source.format.label(),
-                                count_text(source.n_triangles, "triangle", "triangles")
-                            ))
+                            let triangles = Message::new(report::count::TRIANGLES)
+                                .with("n", source.n_triangles);
+                            let message = match n_drawn {
+                                Some(n) => Message::new(status::window::geometry::FILE_STAND_IN)
+                                    .with("n_drawn", n),
+                                None => Message::new(status::window::geometry::FILE),
+                            };
+                            Some(
+                                message
+                                    .with("file", short_path(&source.path))
+                                    .with("format", source.format.label())
+                                    .with_text("triangles", triangles)
+                                    .resolve(),
+                            )
                         }
                         GeometryState::Ready { source: None, .. } => None,
                         GeometryState::NotShown => {
-                            Some("kept as written; this type is not shown".to_string())
+                            Some(Message::new(status::window::geometry::NOT_SHOWN_TYPE).resolve())
                         }
-                        GeometryState::Failed(problem) => Some(format!("not shown: {problem}")),
+                        GeometryState::Failed(problem) => Some(
+                            Message::new(status::window::geometry::NOT_SHOWN)
+                                .with_text("problem", problem.clone())
+                                .resolve(),
+                        ),
                     };
                     if let Some(detail) = detail {
                         ui.horizontal(|ui| {
@@ -319,12 +330,14 @@ impl ViewportApp {
         let plan = match plan_added_surface(&document.case_folder, path, &taken, scale) {
             Ok(plan) => plan,
             Err(problem) => {
-                self.notices
-                    .post(Severity::Warning, format!("Not added: {problem}."));
+                self.notices.post(
+                    Severity::Warning,
+                    Message::new(report::geometry::NOT_ADDED).with_text("problem", problem),
+                );
                 return;
             }
         };
-        let copied = match &plan.copy {
+        let copied: Option<Message<ReportId>> = match &plan.copy {
             Some((from, to)) => {
                 let result = to
                     .parent()
@@ -333,27 +346,32 @@ impl ViewportApp {
                 if let Err(error) = result {
                     self.notices.post(
                         Severity::Error,
-                        format!(
-                            "Not added: {} could not be copied: {error}.",
-                            short_path(from)
-                        ),
+                        Message::new(report::geometry::NOT_ADDED_COPY_FAILED)
+                            .with("file", short_path(from))
+                            .with("error", error),
                     );
                     return;
                 }
-                format!(" {} was copied to {}.", short_path(from), short_path(to))
+                Some(
+                    Message::new(report::geometry::FILE_COPIED)
+                        .with("file", short_path(from))
+                        .with("copy", short_path(to)),
+                )
             }
-            None => String::new(),
+            None => None,
         };
         let mut settings = settings.clone();
         let name = plan.entry.name.clone();
         settings.geometry.push(plan.entry);
         if self.apply_edit(
-            "Add geometry",
+            Message::new(status::step::ADD_GEOMETRY),
             vec![mesh_model::ModelCommand::set_settings(settings)],
         ) {
             self.view_options.show_geometry = true;
+            let added = Message::new(report::geometry::GEOMETRY_ADDED).with("name", name);
+            let message = diagnostics::joined_sentences([added].into_iter().chain(copied));
             self.notices
-                .post(Severity::Note, format!("Geometry `{name}` added.{copied}"));
+                .post(Severity::Note, message.expect("one sentence at least"));
         }
     }
 
@@ -380,17 +398,6 @@ impl ViewportApp {
         if n_triangles == 0 && n_errors + n_warnings == 0 {
             return;
         }
-        let mut text = format!(
-            "Geometry: {} of {} shown",
-            n_shown,
-            count_text(geometry.items().len(), "entry", "entries")
-        );
-        if n_triangles > 0 {
-            text.push_str(&format!(
-                ", {} read from the case",
-                count_text(n_triangles, "triangle", "triangles")
-            ));
-        }
         let severity = if n_errors > 0 {
             Severity::Error
         } else if n_warnings > 0 {
@@ -398,14 +405,32 @@ impl ViewportApp {
         } else {
             Severity::Note
         };
-        if n_errors + n_warnings > 0 {
-            text.push_str(&format!(
-                "; {} in the reports",
-                count_text(n_errors + n_warnings, "problem", "problems")
-            ));
+        let n_problems = n_errors + n_warnings;
+        if n_problems > 0 {
             self.reports_panel.is_open = true;
         }
-        text.push('.');
-        self.notices.post(severity, text);
+        let message_id = match (n_triangles > 0, n_problems > 0) {
+            (false, false) => report::geometry::READ,
+            (true, false) => report::geometry::READ_TRIANGLES,
+            (false, true) => report::geometry::READ_PROBLEMS,
+            (true, true) => report::geometry::READ_TRIANGLES_PROBLEMS,
+        };
+        let mut message = Message::new(message_id).with("n_shown", n_shown).with_text(
+            "entries",
+            Message::new(report::count::ENTRIES).with("n", geometry.items().len()),
+        );
+        if n_triangles > 0 {
+            message = message.with_text(
+                "triangles",
+                Message::new(report::count::TRIANGLES).with("n", n_triangles),
+            );
+        }
+        if n_problems > 0 {
+            message = message.with_text(
+                "problems",
+                Message::new(report::count::PROBLEMS).with("n", n_problems),
+            );
+        }
+        self.notices.post(severity, message);
     }
 }

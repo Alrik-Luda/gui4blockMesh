@@ -19,6 +19,7 @@ use geometry::{GeometryEntry, GeometryShape, SpecProblem, Surface, SurfaceSpec};
 use glam::DVec3;
 
 use super::format::metres_per_unit;
+use text_src::{Message, report};
 
 /// The type words of OpenFOAM 14 that are shown, each with the older name it still accepts.
 pub const SHOWN_GEOMETRY_TYPES: [(&str, &str); 5] = [
@@ -118,8 +119,11 @@ impl WrittenValues<'_> {
 
     /// The written value of `keyword`, or the problem that it is missing.
     fn required(&self, keyword: &str) -> Result<&str, SpecProblem> {
-        self.find(keyword)
-            .ok_or_else(|| SpecProblem::Invalid(format!("its `{keyword}` is missing")))
+        self.find(keyword).ok_or_else(|| {
+            SpecProblem::Invalid(
+                Message::new(report::geometry::KEYWORD_MISSING).with("keyword", keyword),
+            )
+        })
     }
 
     /// A plain number.
@@ -130,7 +134,11 @@ impl WrittenValues<'_> {
             .ok()
             .filter(|n| n.is_finite())
             .ok_or_else(|| {
-                SpecProblem::Invalid(format!("its `{keyword}` `{written}` is not a number"))
+                SpecProblem::Invalid(
+                    Message::new(report::geometry::KEYWORD_NOT_NUMBER)
+                        .with("keyword", keyword)
+                        .with("written", written),
+                )
             })
     }
 
@@ -143,9 +151,11 @@ impl WrittenValues<'_> {
     fn vector(&self, keyword: &str) -> Result<DVec3, SpecProblem> {
         let written = self.required(keyword)?;
         vector_of(written).ok_or_else(|| {
-            SpecProblem::Invalid(format!(
-                "its `{keyword}` `{written}` is not three numbers in brackets"
-            ))
+            SpecProblem::Invalid(
+                Message::new(report::geometry::KEYWORD_NOT_VECTOR)
+                    .with("keyword", keyword)
+                    .with("written", written),
+            )
         })
     }
 
@@ -176,22 +186,22 @@ impl WrittenValues<'_> {
                 let split = inner.find(')').map(|at| inner.split_at(at + 1));
                 let corners = split.and_then(|(min, max)| Some((vector_of(min)?, vector_of(max)?)));
                 let Some((min, max)) = corners else {
-                    return Err(SpecProblem::Invalid(format!(
-                        "its `box` `{written}` is not two points in brackets"
-                    )));
+                    return Err(SpecProblem::Invalid(
+                        Message::new(report::geometry::BOX_NOT_TWO_POINTS).with("written", written),
+                    ));
                 };
                 (min * self.metres_per_unit, max * self.metres_per_unit)
             }
             (None, true) => (self.point("min")?, self.point("max")?),
             (Some(_), true) => {
-                return Err(SpecProblem::Invalid(
-                    "it has both `box` and `min`/`max`; OpenFOAM 14 takes one of them".to_string(),
-                ));
+                return Err(SpecProblem::Invalid(Message::new(
+                    report::geometry::BOX_AND_MIN_MAX,
+                )));
             }
             (None, false) => {
-                return Err(SpecProblem::Invalid(
-                    "it has neither `box` nor `min` and `max`".to_string(),
-                ));
+                return Err(SpecProblem::Invalid(Message::new(
+                    report::geometry::BOX_MISSING,
+                )));
             }
         };
         Surface::new_box(min, max).map_err(SpecProblem::Invalid)
@@ -212,29 +222,25 @@ impl WrittenValues<'_> {
                     _ => has_point_and_normal,
                 };
                 if !is_here {
-                    return Err(SpecProblem::Invalid(format!(
-                        "its `{form}` values are missing, both in the entry and in a \
-                         `{form}Dict` sub-dictionary"
-                    )));
+                    return Err(SpecProblem::Invalid(
+                        Message::new(report::geometry::PLANE_VALUES_MISSING).with("form", form),
+                    ));
                 }
                 form
             }
             Some(other) => {
-                return Err(SpecProblem::Invalid(format!(
-                    "its `planeType` `{other}` is not one of planeEquation, embeddedPoints \
-                     and pointAndNormal"
-                )));
+                return Err(SpecProblem::Invalid(
+                    Message::new(report::geometry::PLANE_TYPE_UNKNOWN).with("other", other),
+                ));
             }
             None => match (has_equation, has_points, has_point_and_normal) {
                 (true, false, false) => "planeEquation",
                 (false, true, false) => "embeddedPoints",
                 (false, false, true) => "pointAndNormal",
                 _ => {
-                    return Err(SpecProblem::Invalid(
-                        "it needs `planeType`, or the keywords of exactly one form: `point` \
-                         and `normal`; `point1`, `point2` and `point3`; or `a`, `b`, `c` and `d`"
-                            .to_string(),
-                    ));
+                    return Err(SpecProblem::Invalid(Message::new(
+                        report::geometry::PLANE_FORM_UNCLEAR,
+                    )));
                 }
             },
         };
@@ -269,27 +275,31 @@ impl WrittenValues<'_> {
             None => entry_name.to_string(),
         };
         if file_name.is_empty() {
-            return Err(SpecProblem::Invalid("its `file` is empty".to_string()));
+            return Err(SpecProblem::Invalid(Message::new(
+                report::geometry::FILE_EMPTY,
+            )));
         }
         let own_scale = match (self.find("scale"), self.find("units")) {
             (Some(_), Some(_)) => {
-                return Err(SpecProblem::Invalid(
-                    "it has both `scale` and `units`; OpenFOAM 14 takes one of them".to_string(),
-                ));
+                return Err(SpecProblem::Invalid(Message::new(
+                    report::geometry::SCALE_AND_UNITS,
+                )));
             }
             (Some(_), None) => self.number("scale")?,
             (None, Some(written)) => {
                 let unit = written.trim_start_matches('[').trim_end_matches(']').trim();
                 metres_per_unit(unit).ok_or_else(|| {
-                    SpecProblem::Invalid(format!("its `units` `{written}` is not a known length"))
+                    SpecProblem::Invalid(
+                        Message::new(report::geometry::UNITS_UNKNOWN).with("written", written),
+                    )
                 })?
             }
             (None, None) => 1.0,
         };
         if own_scale <= 0.0 {
-            return Err(SpecProblem::Invalid(format!(
-                "its scale {own_scale} is not a positive number"
-            )));
+            return Err(SpecProblem::Invalid(
+                Message::new(report::geometry::SCALE_NOT_POSITIVE).with("scale", own_scale),
+            ));
         }
         Ok(SurfaceSpec::File {
             file_name,
@@ -339,7 +349,7 @@ mod tests {
 
     fn problem_of(type_name: &str, pairs: &[(&str, &str)]) -> String {
         match surface_spec(&written(type_name, pairs)) {
-            Err(SpecProblem::Invalid(message)) => message,
+            Err(SpecProblem::Invalid(message)) => message.to_string(),
             other => panic!("expected a problem, got {other:?}"),
         }
     }

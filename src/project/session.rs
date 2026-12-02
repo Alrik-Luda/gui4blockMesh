@@ -1,17 +1,20 @@
 //! What the app remembers between runs: user settings, recent projects and, per dictionary,
-//! the view it was left in. Backed by the `project_storage` crate; without a home folder
-//! nothing is remembered and everything else works as before.
+//! the view it was left in and the autosave of work not yet exported. Backed by the
+//! `project_storage` crate; without a home folder nothing is remembered and everything else
+//! works as before.
 
 use std::path::Path;
 
-use diagnostics::{Report, ReportSource, Severity, count_text};
+use diagnostics::{Report, ReportSource, Severity};
 
 use super::resolved_path;
+use mesh_model::BlockMeshModel;
 use project_storage::{
-    DictStatus, EditingPreferences, KeymapSettings, ProjectId, ProjectOverrides, ProjectRecord,
-    ProjectStore, RecentProject, RecentProjects, StoreError, StoreRoot, UserSettings, ViewState,
-    ViewportPreferences, dict_status, fingerprint_file, now_unix_seconds,
+    AutosaveFile, DictStatus, EditingPreferences, KeymapSettings, ProjectId, ProjectOverrides,
+    ProjectRecord, ProjectStore, RecentProject, RecentProjects, StoreError, StoreRoot,
+    UserSettings, ViewState, ViewportPreferences, dict_status, fingerprint_file, now_unix_seconds,
 };
+use text_src::{Message, ReportId, report, status};
 
 /// The remembered state of one dictionary, found when it is opened.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -20,6 +23,17 @@ pub struct RestoredState {
     pub view: Option<ViewState>,
     /// Something worth telling the user (for example that the file changed in the meantime).
     pub report: Option<Report>,
+}
+
+/// Work on a dictionary that was autosaved but never exported, found when it opens.
+#[derive(Clone, Debug)]
+pub struct Recovery {
+    /// The model as it was autosaved, with its change flags.
+    pub model: BlockMeshModel,
+    /// When it was autosaved, in seconds since 1970.
+    pub saved_unix_seconds: u64,
+    /// True if the file on disk is no longer the one the work started from.
+    pub is_dict_changed: bool,
 }
 
 /// User settings, recent projects and per-dictionary records.
@@ -31,11 +45,11 @@ pub struct ProjectSession {
 }
 
 /// A store problem as a report: the program goes on without that file.
-fn store_report(what: &str, error: &StoreError) -> Report {
+fn store_report(what: ReportId, error: &StoreError) -> Report {
     Report::new(
         Severity::Warning,
         ReportSource::Program,
-        format!("{what}: {error}."),
+        Message::new(what).with_text("error", error.message()),
     )
 }
 
@@ -55,14 +69,11 @@ impl ProjectSession {
         let store = ProjectStore::new(root);
         let mut reports = Vec::new();
         let settings = store.load_settings().unwrap_or_else(|error| {
-            reports.push(store_report("The settings could not be loaded", &error));
+            reports.push(store_report(report::program::SETTINGS_NOT_LOADED, &error));
             UserSettings::default()
         });
         let recent = store.load_recent().unwrap_or_else(|error| {
-            reports.push(store_report(
-                "The recent projects could not be loaded",
-                &error,
-            ));
+            reports.push(store_report(report::program::RECENT_NOT_LOADED, &error));
             RecentProjects::default()
         });
         (
@@ -95,7 +106,7 @@ impl ProjectSession {
         store
             .save_settings(&self.settings)
             .err()
-            .map(|e| store_report("The settings could not be saved", &e))
+            .map(|e| store_report(report::program::SETTINGS_NOT_SAVED, &e))
     }
 
     /// Changes the editing preferences and saves the settings.
@@ -108,7 +119,7 @@ impl ProjectSession {
         store
             .save_settings(&self.settings)
             .err()
-            .map(|e| store_report("The settings could not be saved", &e))
+            .map(|e| store_report(report::program::SETTINGS_NOT_SAVED, &e))
     }
 
     /// Changes any of the user settings and saves them (the preferences window).
@@ -118,7 +129,7 @@ impl ProjectSession {
         store
             .save_settings(&self.settings)
             .err()
-            .map(|e| store_report("The settings could not be saved", &e))
+            .map(|e| store_report(report::program::SETTINGS_NOT_SAVED, &e))
     }
 
     /// The overrides the project of the dictionary at `dict_path` keeps in its sidecar;
@@ -151,7 +162,7 @@ impl ProjectSession {
         store
             .save_record(&id, &record)
             .err()
-            .map(|e| store_report("The project settings could not be saved", &e))
+            .map(|e| store_report(report::program::PROJECT_SETTINGS_NOT_SAVED, &e))
     }
 
     /// Changes the key bindings and saves the settings.
@@ -164,7 +175,7 @@ impl ProjectSession {
         store
             .save_settings(&self.settings)
             .err()
-            .map(|e| store_report("The settings could not be saved", &e))
+            .map(|e| store_report(report::program::SETTINGS_NOT_SAVED, &e))
     }
 
     /// Recently opened dictionaries, newest first.
@@ -190,7 +201,7 @@ impl ProjectSession {
         store
             .save_recent(&self.recent)
             .err()
-            .map(|e| store_report("The recent projects could not be saved", &e))
+            .map(|e| store_report(report::program::RECENT_NOT_SAVED, &e))
     }
 
     /// What was remembered about the dictionary at `dict_path`. The view is only restored if
@@ -207,7 +218,7 @@ impl ProjectSession {
                 return RestoredState {
                     view: None,
                     report: Some(store_report(
-                        "The saved project state could not be read",
+                        report::program::PROJECT_STATE_UNREADABLE,
                         &error,
                     )),
                 };
@@ -224,8 +235,7 @@ impl ProjectSession {
                 report: Some(Report::new(
                     Severity::Note,
                     ReportSource::Program,
-                    "The dictionary was changed outside gui4blockMesh since it was last opened \
-                     here; its saved project state was not restored.",
+                    Message::new(report::program::DICTIONARY_CHANGED_OUTSIDE),
                 )),
             },
             DictStatus::Missing => RestoredState::default(),
@@ -256,7 +266,72 @@ impl ProjectSession {
         store
             .save_record(&id, &record)
             .err()
-            .map(|e| store_report("The project state could not be saved", &e))
+            .map(|e| store_report(report::program::PROJECT_STATE_NOT_SAVED, &e))
+    }
+}
+
+impl ProjectSession {
+    /// Writes the autosave of the dictionary at `dict_path`: `model` with its unexported
+    /// changes, and `base_fingerprint`, the fingerprint of the file the work started from.
+    pub fn write_autosave(
+        &self,
+        dict_path: &Path,
+        base_fingerprint: &str,
+        model: &BlockMeshModel,
+    ) -> Option<Report> {
+        let store = self.store.as_ref()?;
+        let path = resolved_path(dict_path);
+        let autosave = AutosaveFile::new(
+            model.clone(),
+            Some(path.display().to_string()),
+            Some(base_fingerprint.to_string()),
+            now_unix_seconds(),
+        );
+        store
+            .write_autosave(&ProjectId::for_path(&path), &autosave)
+            .err()
+            .map(|e| store_report(report::program::AUTOSAVE_NOT_SAVED, &e))
+    }
+
+    /// Removes the autosave of the dictionary at `dict_path`, if there is one: its work was
+    /// exported, or the user let it go.
+    pub fn discard_autosave(&self, dict_path: &Path) -> Option<Report> {
+        let store = self.store.as_ref()?;
+        let id = ProjectId::for_path(&resolved_path(dict_path));
+        store
+            .discard_autosave(&id)
+            .err()
+            .map(|e| store_report(report::program::AUTOSAVE_NOT_REMOVED, &e))
+    }
+
+    /// The unexported work autosaved for the dictionary at `dict_path`, if there is any;
+    /// `current_fingerprint` is the fingerprint of the file as it was just read. A damaged
+    /// autosave is moved aside and reported.
+    pub fn recovery(
+        &self,
+        dict_path: &Path,
+        current_fingerprint: &str,
+    ) -> (Option<Recovery>, Option<Report>) {
+        let Some(store) = &self.store else {
+            return (None, None);
+        };
+        let id = ProjectId::for_path(&resolved_path(dict_path));
+        match store.read_autosave(&id) {
+            Ok(Some(autosave)) => (
+                Some(Recovery {
+                    is_dict_changed: autosave.base_fingerprint.as_deref()
+                        != Some(current_fingerprint),
+                    saved_unix_seconds: autosave.saved_unix_seconds,
+                    model: autosave.model,
+                }),
+                None,
+            ),
+            Ok(None) => (None, None),
+            Err(error) => (
+                None,
+                Some(store_report(report::program::AUTOSAVE_UNREADABLE, &error)),
+            ),
+        }
     }
 }
 
@@ -266,15 +341,13 @@ pub fn describe_age(now_unix_seconds: u64, then_unix_seconds: u64) -> String {
     const HOUR: u64 = 60 * MINUTE;
     const DAY: u64 = 24 * HOUR;
     let age = now_unix_seconds.saturating_sub(then_unix_seconds);
-    let ago = |n: u64, singular: &str, plural: &str| {
-        format!("{} ago", count_text(n as usize, singular, plural))
-    };
+    let ago = |n: u64, message_id| Message::new(message_id).with("n", n).resolve();
     match age {
-        a if a < MINUTE => "just now".to_string(),
-        a if a < HOUR => ago(a / MINUTE, "minute", "minutes"),
-        a if a < DAY => ago(a / HOUR, "hour", "hours"),
-        a if a < 2 * DAY => "yesterday".to_string(),
-        a => ago(a / DAY, "day", "days"),
+        a if a < MINUTE => Message::new(status::window::welcome::JUST_NOW).resolve(),
+        a if a < HOUR => ago(a / MINUTE, status::window::welcome::MINUTES_AGO),
+        a if a < DAY => ago(a / HOUR, status::window::welcome::HOURS_AGO),
+        a if a < 2 * DAY => Message::new(status::window::welcome::YESTERDAY).resolve(),
+        a => ago(a / DAY, status::window::welcome::DAYS_AGO),
     }
 }
 
@@ -333,7 +406,14 @@ mod tests {
         std::fs::write(&dict, "vertices ((0 0 0));\n").unwrap();
         let restored = session.restore(&dict);
         assert_eq!(restored.view, None);
-        assert!(restored.report.unwrap().message.contains("changed outside"));
+        assert!(
+            restored
+                .report
+                .unwrap()
+                .message
+                .to_string()
+                .contains("changed outside")
+        );
     }
 
     #[test]
@@ -372,7 +452,33 @@ mod tests {
         let (session, reports) = ProjectSession::load(root);
         assert!(session.recent().is_empty());
         assert_eq!(reports.len(), 1, "{reports:?}");
-        assert!(reports[0].message.contains("recent projects"));
+        assert!(reports[0].message.to_string().contains("recent projects"));
+    }
+
+    #[test]
+    fn unexported_work_comes_back_until_it_is_discarded() {
+        let (root, dict) = scratch("autosave");
+        let (session, _) = ProjectSession::load(root);
+        let fingerprint = fingerprint_file(&dict).unwrap().unwrap();
+        let mut model = BlockMeshModel::new();
+        let id = model.allocate_vertex_id();
+        mesh_model::ModelCommand::add_vertex(id, mesh_model::Vertex::at(glam::DVec3::ZERO))
+            .apply(&mut model)
+            .unwrap();
+        assert!(
+            session
+                .write_autosave(&dict, &fingerprint, &model)
+                .is_none()
+        );
+        let (found, report) = session.recovery(&dict, &fingerprint);
+        let found = found.expect("an autosave");
+        assert!(report.is_none());
+        assert!(!found.is_dict_changed);
+        assert_eq!(found.model.iter_vertices().count(), 1);
+        let (changed, _) = session.recovery(&dict, "another fingerprint");
+        assert!(changed.expect("an autosave").is_dict_changed);
+        assert!(session.discard_autosave(&dict).is_none());
+        assert!(session.recovery(&dict, &fingerprint).0.is_none());
     }
 
     #[test]

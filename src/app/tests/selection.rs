@@ -304,7 +304,7 @@ fn shift_on_a_legend_row_or_report_adds_its_faces_or_takes_them_out() {
             mesh_model::ModelCommand::set_block(id, block)
         })
         .collect();
-    assert!(app.apply_edit("No regions", no_regions));
+    assert!(app.apply_edit(crate::editing::test_step("No regions"), no_regions));
     run_frames(&ctx, &mut app, 6);
     let regions = app.scene.region_rows(&app.view_options);
     assert_eq!(regions.len(), 1, "only the default region");

@@ -1,6 +1,6 @@
 # Keys and menus
 
-_Generated for gui4blockMesh 0.1.0_
+_Generated for gui4blockMesh 0.2.0_
 
 <!-- Generated from the program by a test; do not edit by hand. Rewrite with
 `GUI4BLOCKMESH_UPDATE_DOCS=1 cargo test -p gui4blockmesh key_reference`. -->
@@ -139,3 +139,10 @@ Commands marked "keys only" have no menu item.
 | Selection > Select none | `Shift+A` |
 | Selection > Invert selection | `I` |
 | Selection > Make implied explicit | `Shift+I` |
+
+## Help
+
+| Command | Keys |
+|---|---|
+| Help on what is under the pointer (keys only) | `F1` |
+| Help contents | – |

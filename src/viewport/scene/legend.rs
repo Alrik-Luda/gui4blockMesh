@@ -3,7 +3,8 @@
 //! and number of faces, plus the default patch (which takes the faces in no patch), loose
 //! faces and, in X-ray, the internal faces.
 
-use diagnostics::{Severity, count_text};
+use crate::ui::help::HelpHover;
+use diagnostics::Severity;
 
 use super::faces::FaceRole;
 use super::palette::{
@@ -13,6 +14,7 @@ use super::palette::{
 use super::{DisplayMode, ModelScene, ViewOptions};
 use crate::reports::severity_colour;
 use crate::ui::overlay::{OverlayEdge, OverlayLayout, OverlaySide};
+use text_src::{Message, ReportId, help, labels, report, status};
 
 /// Most rows shown; further patches are summed up in one line.
 const MAX_LEGEND_ROWS: usize = 12;
@@ -77,7 +79,7 @@ pub enum LegendEvent {
 /// none (a new group comes from "New group…" beside it). Returns the group chosen this frame.
 pub fn group_menu_items(ui: &mut egui::Ui, groups: &[String]) -> Option<String> {
     if groups.is_empty() {
-        ui.label(egui::RichText::new("(empty)").weak());
+        ui.label(egui::RichText::new(text_src::label(labels::common::EMPTY)).weak());
         return None;
     }
     let mut chosen = None;
@@ -102,10 +104,10 @@ impl ModelScene {
             .map(|(region, n_blocks)| RegionRow {
                 colour: region.map_or(DEFAULT_PATCH_COLOUR, patch_colour),
                 label: region.map_or_else(
-                    || "default region".to_string(),
+                    || text_src::label(labels::legend::DEFAULT_REGION).to_string(),
                     |i| self.region_names()[i].clone(),
                 ),
-                detail: count_text(n_blocks, "block", "blocks"),
+                detail: counted(report::count::BLOCKS, n_blocks),
                 region: region.map(|i| self.region_names()[i].clone()),
             })
             .collect()
@@ -123,17 +125,33 @@ impl ModelScene {
                 colours: vec![patch_colour(index)],
                 label: patch.name.clone(),
                 detail: {
-                    let mut detail = patch.type_word.clone();
+                    let has_couples = !patch.non_conformal_partners.is_empty();
+                    let message_id = match (&patch.partner, has_couples) {
+                        (None, false) => status::legend::PATCH,
+                        (Some(_), false) => status::legend::PATCH_WITH_PARTNER,
+                        (None, true) => status::legend::PATCH_NON_CONFORMAL,
+                        (Some(_), true) => status::legend::PATCH_WITH_PARTNER_NON_CONFORMAL,
+                    };
+                    let mut message = Message::new(message_id)
+                        .with("patch_type", &patch.type_word)
+                        .with_text(
+                            "faces",
+                            Message::new(report::count::FACES).with("n", patch.n_faces),
+                        );
                     if let Some(partner) = &patch.partner {
-                        detail += &format!(" with {partner}");
+                        message = message.with("partner", partner);
                     }
-                    if !patch.non_conformal_partners.is_empty() {
-                        detail += &format!(
-                            ", non-conformal with {}",
-                            patch.non_conformal_partners.join(", ")
+                    if has_couples {
+                        message = message.with_text(
+                            "couples",
+                            text_src::joined_names(
+                                &patch.non_conformal_partners,
+                                report::common::LIST_COMMA,
+                            )
+                            .expect("not empty"),
                         );
                     }
-                    format!("{detail}, {}", count_text(patch.n_faces, "face", "faces"))
+                    message.resolve()
                 },
                 is_warning: false,
                 is_patch: true,
@@ -163,11 +181,16 @@ impl ModelScene {
             rows.push(LegendRow {
                 colours: members.iter().take(2).map(|i| patch_colour(*i)).collect(),
                 label: group.to_string(),
-                detail: format!(
-                    "group, {}, {}",
-                    count_text(members.len(), "patch", "patches"),
-                    count_text(n_faces, "face", "faces")
-                ),
+                detail: Message::new(status::legend::GROUP)
+                    .with_text(
+                        "patches",
+                        Message::new(report::count::PATCHES).with("n", members.len()),
+                    )
+                    .with_text(
+                        "faces",
+                        Message::new(report::count::FACES).with("n", n_faces),
+                    )
+                    .resolve(),
                 is_warning: false,
                 is_patch: true,
                 role: FaceRole::Group(group.to_string()),
@@ -191,10 +214,13 @@ impl ModelScene {
             rows.push(LegendRow {
                 colours: vec![DEFAULT_PATCH_COLOUR],
                 label: name,
-                detail: format!(
-                    "{type_word}, default patch, {}",
-                    count_text(n_default, "face", "faces")
-                ),
+                detail: Message::new(status::legend::DEFAULT_PATCH)
+                    .with("patch_type", &type_word)
+                    .with_text(
+                        "faces",
+                        Message::new(report::count::FACES).with("n", n_default),
+                    )
+                    .resolve(),
                 // Faces going to blockMesh's `empty` defaultFaces need attention; none do not.
                 is_warning: self.default_patch.is_none() && n_default > 0,
                 is_patch: false,
@@ -206,8 +232,13 @@ impl ModelScene {
         if n_loose > 0 {
             rows.push(LegendRow {
                 colours: vec![LOOSE_FACE_COLOUR],
-                label: "Loose".to_string(),
-                detail: format!("in no block, {}", count_text(n_loose, "face", "faces")),
+                label: text_src::label(labels::legend::LOOSE).to_string(),
+                detail: Message::new(status::legend::LOOSE)
+                    .with_text(
+                        "faces",
+                        Message::new(report::count::FACES).with("n", n_loose),
+                    )
+                    .resolve(),
                 is_warning: false,
                 is_patch: false,
                 role: FaceRole::Loose,
@@ -218,8 +249,8 @@ impl ModelScene {
         if options.mode == DisplayMode::XRay && options.show_internal_faces && n_internal > 0 {
             rows.push(LegendRow {
                 colours: vec![INTERNAL_FACE_COLOUR],
-                label: "Internal".to_string(),
-                detail: count_text(n_internal, "face", "faces"),
+                label: text_src::label(labels::legend::INTERNAL).to_string(),
+                detail: counted(report::count::FACES, n_internal),
                 is_warning: false,
                 is_patch: false,
                 role: FaceRole::Internal,
@@ -248,6 +279,7 @@ pub fn show_legend(
     let place = overlay.place_area(ctx, id, OverlaySide::Information, OverlayEdge::Top);
     let mut clicked = None;
     egui::Area::new(id).fixed_pos(place.min).show(ctx, |ui| {
+        crate::ui::help::window_area(ui, text_src::help::legend::WINDOW);
         egui::Frame::popup(ui.style())
             .multiply_with_opacity(0.9)
             .show(ui, |ui| {
@@ -258,9 +290,9 @@ pub fn show_legend(
                 let warning_colour = severity_colour(ui.visuals(), Severity::Warning);
                 if !region_rows.is_empty() {
                     let heading = if colours_by_region {
-                        "Regions (colouring the faces, F3)"
+                        text_src::label(labels::legend::REGIONS_COLOURING_FACES_F3)
                     } else {
-                        "Regions (F3 colours the faces by them)"
+                        text_src::label(labels::legend::REGIONS_F3_COLOURS_FACES_BY)
                     };
                     ui.label(egui::RichText::new(heading).small().weak());
                     for row in region_rows {
@@ -278,18 +310,15 @@ pub fn show_legend(
                                 clicked = Some(LegendEvent::HoverRegion(row.region.clone()));
                             }
                         }
-                        if response
-                            .on_hover_text("Select these blocks (Shift: add them)")
-                            .clicked()
-                        {
+                        if response.help(help::legend::SELECT_REGION).clicked() {
                             clicked = Some(LegendEvent::SelectRegion(row.region.clone()));
                         }
                     }
                     ui.separator();
                     let heading = if colours_by_region {
-                        "Patches (F3 colours the faces by them)"
+                        text_src::label(labels::legend::PATCHES_F3_COLOURS_FACES_BY)
                     } else {
-                        "Patches (colouring the faces, F3)"
+                        text_src::label(labels::legend::PATCHES_COLOURING_FACES_F3)
                     };
                     ui.label(egui::RichText::new(heading).small().weak());
                 }
@@ -312,36 +341,54 @@ pub fn show_legend(
                     if response.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
-                    let response = response.on_hover_text(
-                        "Select these faces (Shift: add or take out; right-click: more)",
-                    );
+                    let response = response.help(help::legend::SELECT_PATCH_FACES);
                     if response.clicked() {
                         clicked = Some(LegendEvent::Select(row.role.clone()));
                     }
                     response.context_menu(|ui| {
-                        if ui.button("Select faces").clicked() {
+                        if ui
+                            .button(text_src::label(labels::legend::SELECT_FACES))
+                            .clicked()
+                        {
                             clicked = Some(LegendEvent::Select(row.role.clone()));
                         }
                         match row.role {
                             FaceRole::Patch(_) => {
-                                if ui.button("Edit patch…").clicked() {
+                                if ui
+                                    .button(text_src::label(labels::legend::EDIT_PATCH))
+                                    .clicked()
+                                {
                                     clicked = Some(LegendEvent::Edit(row.role.clone()));
                                 }
-                                ui.menu_button("Assign group", |ui| {
-                                    if let Some(group) = group_menu_items(ui, groups) {
-                                        clicked =
-                                            Some(LegendEvent::AssignGroup(row.role.clone(), group));
-                                    }
-                                });
-                                if ui.button("New group…").clicked() {
+                                ui.menu_button(
+                                    text_src::label(labels::common::ASSIGN_GROUP),
+                                    |ui| {
+                                        if let Some(group) = group_menu_items(ui, groups) {
+                                            clicked = Some(LegendEvent::AssignGroup(
+                                                row.role.clone(),
+                                                group,
+                                            ));
+                                        }
+                                    },
+                                );
+                                if ui
+                                    .button(text_src::label(labels::common::NEW_GROUP))
+                                    .clicked()
+                                {
                                     clicked = Some(LegendEvent::NewGroup(row.role.clone()));
                                 }
-                                if ui.button("Delete patch").clicked() {
+                                if ui
+                                    .button(text_src::label(labels::legend::DELETE_PATCH))
+                                    .clicked()
+                                {
                                     clicked = Some(LegendEvent::Delete(row.role.clone()));
                                 }
                             }
                             FaceRole::DefaultPatch => {
-                                if ui.button("Edit default patch…").clicked() {
+                                if ui
+                                    .button(text_src::label(labels::legend::EDIT_DEFAULT_PATCH))
+                                    .clicked()
+                                {
                                     clicked = Some(LegendEvent::Edit(row.role.clone()));
                                 }
                             }
@@ -353,8 +400,12 @@ pub fn show_legend(
                     show_row(ui, row);
                 }
                 if n_hidden > 0 {
-                    let text =
-                        format!("and {}", count_text(n_hidden, "more patch", "more patches"));
+                    let text = Message::new(status::legend::MORE_PATCHES)
+                        .with_text(
+                            "patches",
+                            Message::new(report::count::MORE_PATCHES).with("n", n_hidden),
+                        )
+                        .resolve();
                     ui.label(egui::RichText::new(text).small().weak());
                 }
                 for row in shown.iter().filter(|r| !r.is_patch) {
@@ -363,6 +414,11 @@ pub fn show_legend(
             });
     });
     clicked
+}
+
+/// A counted phrase such as "3 faces", resolved for a legend row.
+fn counted(count_id: ReportId, n: usize) -> String {
+    Message::new(count_id).with("n", n).resolve()
 }
 
 /// The rows that fit in the legend and how many patches are left out. Only patches are left

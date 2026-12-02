@@ -42,6 +42,7 @@ use mesh_model::{
 use super::format::number;
 use super::{ExportPlan, LOOSE_GEOMETRY_MARKER, LooseGeometry};
 use crate::{ImportIssue, Severity};
+use text_src::{Message, ReportId, report};
 
 /// The word after the marker that starts a relation comment.
 const RELATION_WORD: &str = "relation";
@@ -285,17 +286,20 @@ pub(super) fn read(
             })
         } else if let Some(rest) = rest.strip_prefix(ANCHOR_WORD) {
             rest.split_whitespace()
-                .map(|label| point(label).ok_or("it names a point that does not exist"))
+                .map(|label| {
+                    point(label).ok_or(Message::new(report::import::comments::REASON_POINT_MISSING))
+                })
                 .collect::<Result<Vec<_>, _>>()
                 .map(|points| read.anchored.extend(points))
-                .map_err(str::to_string)
         } else {
             continue;
         };
         if let Err(reason) = outcome {
             issues.push(ImportIssue {
                 severity: Severity::Warning,
-                message: format!("`{}` was skipped: {reason}.", line.trim()),
+                message: Message::new(report::import::comments::SKIPPED)
+                    .with("line", line.trim())
+                    .with_text("reason", reason),
             });
         }
     }
@@ -307,16 +311,18 @@ fn edge_of(
     group: &[&str],
     model: &BlockMeshModel,
     point: &dyn Fn(&str) -> Option<VertexId>,
-) -> Result<LineId, String> {
+) -> Result<LineId, Message<ReportId>> {
     let [a, b] = group else {
-        return Err("an edge needs two points".to_string());
+        return Err(Message::new(
+            report::import::comments::REASON_EDGE_NEEDS_POINTS,
+        ));
     };
     let (Some(a), Some(b)) = (point(a), point(b)) else {
-        return Err("it names a point that does not exist".to_string());
+        return Err(Message::new(report::import::comments::REASON_POINT_MISSING));
     };
     model
         .find_line_between(a, b)
-        .ok_or_else(|| "it names an edge that does not exist".to_string())
+        .ok_or_else(|| Message::new(report::import::comments::REASON_EDGE_MISSING))
 }
 
 /// One relation comment, after the `relation` word.
@@ -325,19 +331,22 @@ fn read_relation(
     model: &BlockMeshModel,
     point: &dyn Fn(&str) -> Option<VertexId>,
     factor: f64,
-) -> Result<Relation, String> {
-    let tokens = tokens(rest).ok_or("it cannot be read")?;
+) -> Result<Relation, Message<ReportId>> {
+    let tokens = tokens(rest).ok_or(Message::new(report::import::comments::REASON_UNREADABLE))?;
     let mut tokens = tokens.into_iter();
     let Some(Token::Word(word)) = tokens.next() else {
-        return Err("it names no kind".to_string());
+        return Err(Message::new(report::import::comments::REASON_NO_KIND));
     };
-    let kind = RelationKind::from_word(word).ok_or("its kind is unknown")?;
+    let kind = RelationKind::from_word(word)
+        .ok_or(Message::new(report::import::comments::REASON_KIND_UNKNOWN))?;
     let mut relation = Relation::new(kind, Vec::new(), Vec::new());
     if kind.has_value() {
         let Some(Token::Word(value)) = tokens.next() else {
-            return Err("its value is missing".to_string());
+            return Err(Message::new(report::import::comments::REASON_VALUE_MISSING));
         };
-        let value: f64 = value.parse().map_err(|_| "its value is no number")?;
+        let value: f64 = value
+            .parse()
+            .map_err(|_| Message::new(report::import::comments::REASON_VALUE_NOT_NUMBER))?;
         relation.value = value * factor;
     }
     let mut tokens = tokens.peekable();
@@ -349,9 +358,9 @@ fn read_relation(
     for token in tokens {
         match token {
             Token::Group(group) => relation.edges.push(edge_of(&group, model, point)?),
-            Token::Word(label) => relation
-                .points
-                .push(point(label).ok_or("it names a point that does not exist")?),
+            Token::Word(label) => relation.points.push(
+                point(label).ok_or(Message::new(report::import::comments::REASON_POINT_MISSING))?,
+            ),
         }
     }
     let relation = relation.with_points_first(points_first);
@@ -366,22 +375,25 @@ fn read_lock(
     rest: &str,
     model: &BlockMeshModel,
     point: &dyn Fn(&str) -> Option<VertexId>,
-) -> Result<(LockedElement, LockAxes), String> {
-    let tokens = tokens(rest).ok_or("it cannot be read")?;
+) -> Result<(LockedElement, LockAxes), Message<ReportId>> {
+    let tokens = tokens(rest).ok_or(Message::new(report::import::comments::REASON_UNREADABLE))?;
     let mut tokens = tokens.into_iter();
     let (Some(Token::Word(kind)), Some(reference)) = (tokens.next(), tokens.next()) else {
-        return Err("it names no element".to_string());
+        return Err(Message::new(report::import::comments::REASON_NO_ELEMENT));
     };
-    let points = |labels: &[&str]| -> Result<Vec<VertexId>, String> {
+    let points = |labels: &[&str]| -> Result<Vec<VertexId>, Message<ReportId>> {
         labels
             .iter()
-            .map(|label| point(label).ok_or_else(|| "it names a point that does not exist".into()))
+            .map(|label| {
+                point(label)
+                    .ok_or_else(|| Message::new(report::import::comments::REASON_POINT_MISSING))
+            })
             .collect()
     };
     let element = match (kind, reference) {
-        ("point", Token::Word(label)) => {
-            LockedElement::Point(point(label).ok_or("it names a point that does not exist")?)
-        }
+        ("point", Token::Word(label)) => LockedElement::Point(
+            point(label).ok_or(Message::new(report::import::comments::REASON_POINT_MISSING))?,
+        ),
         ("edge", Token::Group(group)) => LockedElement::Edge(edge_of(&group, model, point)?),
         ("face", Token::Group(group)) => {
             let mut corners = points(&group)?;
@@ -392,7 +404,7 @@ fn read_lock(
             LockedElement::Face(
                 model
                     .find_face_by_loop(&corners)
-                    .ok_or("it names a face that does not exist")?,
+                    .ok_or(Message::new(report::import::comments::REASON_FACE_MISSING))?,
             )
         }
         ("block", Token::Group(group)) => {
@@ -402,16 +414,22 @@ fn read_lock(
                     .iter_blocks()
                     .find(|(_, block)| block.vertices.as_slice() == corners.as_slice())
                     .map(|(id, _)| id)
-                    .ok_or("it names a block that does not exist")?,
+                    .ok_or(Message::new(report::import::comments::REASON_BLOCK_MISSING))?,
             )
         }
-        _ => return Err("its element cannot be read".to_string()),
+        _ => {
+            return Err(Message::new(
+                report::import::comments::REASON_ELEMENT_UNREADABLE,
+            ));
+        }
     };
     let mut axes = LockAxes::default();
     let mut is_turning = false;
     for token in tokens {
         let Token::Word(word) = token else {
-            return Err("its axes cannot be read".to_string());
+            return Err(Message::new(
+                report::import::comments::REASON_AXES_UNREADABLE,
+            ));
         };
         if word == TURNS_WORD {
             is_turning = true;
@@ -421,7 +439,11 @@ fn read_lock(
             "x" => Axis::X,
             "y" => Axis::Y,
             "z" => Axis::Z,
-            _ => return Err(format!("`{word}` is no axis")),
+            _ => {
+                return Err(
+                    Message::new(report::import::comments::REASON_NO_AXIS).with("word", word)
+                );
+            }
         };
         if is_turning {
             axes.rotation[axis.index()] = true;
@@ -431,7 +453,7 @@ fn read_lock(
     }
     let axes = axes.fitted_to(element);
     if axes.is_free() {
-        return Err("it locks nothing".to_string());
+        return Err(Message::new(report::import::comments::REASON_LOCKS_NOTHING));
     }
     Ok((element, axes))
 }

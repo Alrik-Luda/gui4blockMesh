@@ -72,3 +72,18 @@ pub enum ElementKey {
     /// The model settings.
     Settings,
 }
+
+impl ElementKey {
+    /// The element in words, such as "point v3" or "patch inlet".
+    pub fn message(&self) -> text_src::Message<text_src::StatusId> {
+        use text_src::{Message, status};
+        match self {
+            ElementKey::Vertex(id) => Message::new(status::element::POINT).with("point", id),
+            ElementKey::Line(id) => Message::new(status::element::EDGE).with("edge", id),
+            ElementKey::Face(id) => Message::new(status::element::FACE).with("points", id),
+            ElementKey::Block(id) => Message::new(status::element::BLOCK_ID).with("block", id),
+            ElementKey::Patch(name) => Message::new(status::element::PATCH).with("name", name),
+            ElementKey::Settings => Message::new(status::element::SETTINGS),
+        }
+    }
+}

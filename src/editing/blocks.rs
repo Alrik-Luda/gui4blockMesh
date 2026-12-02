@@ -16,7 +16,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use diagnostics::count_text;
 use glam::DVec3;
 use mesh_model::compose::commands_to_add_closed_block;
 use mesh_model::{
@@ -26,6 +25,7 @@ use mesh_model::{
 
 use super::create::{Corner, CreateFrame};
 use super::patches::commands_to_unassign;
+use text_src::{Message, ReportId, report};
 
 /// The cell count of a new block in a direction that no neighbouring block decides.
 pub const NEW_BLOCK_CELLS: u32 = 10;
@@ -36,9 +36,6 @@ const QUALITY_FLOOR: f64 = 1e-6;
 
 /// How close two qualities or alignments count as equal when choosing a corner order.
 const TIE: f64 = 1e-6;
-
-/// The note for faces or vertices that make no proper block.
-const NOT_A_BLOCK: &str = "These make no proper block: it would be flat, twisted or inside out.";
 
 /// The neighbour of each hex corner along x1, x2 and x3.
 const CORNER_NEIGHBOURS: [[usize; 3]; 8] = [
@@ -176,7 +173,7 @@ fn paired_loop(a: &[(VertexId, DVec3)], b: &[(VertexId, DVec3)]) -> Vec<(VertexI
 pub(super) fn right_handed(
     hex: [VertexId; 8],
     position: impl Fn(VertexId) -> Option<DVec3>,
-) -> Result<[VertexId; 8], String> {
+) -> Result<[VertexId; 8], Message<ReportId>> {
     let mirrored = [
         hex[4], hex[5], hex[6], hex[7], hex[0], hex[1], hex[2], hex[3],
     ];
@@ -190,7 +187,7 @@ pub(super) fn right_handed(
             return Ok(candidate);
         }
     }
-    Err(NOT_A_BLOCK.to_string())
+    Err(Message::new(report::blocks::NOT_A_BLOCK))
 }
 
 /// `loop_ids` turned (and reversed if needed) to start with `first` followed by `second`;
@@ -217,7 +214,7 @@ fn starting_with(
 fn block_from_two_faces(
     a: &[(VertexId, DVec3)],
     b: &[(VertexId, DVec3)],
-) -> Result<[VertexId; 8], String> {
+) -> Result<[VertexId; 8], Message<ReportId>> {
     let shared: Vec<VertexId> = a
         .iter()
         .map(|(id, _)| *id)
@@ -244,33 +241,24 @@ fn block_from_two_faces(
                 starting_with(&ids(a), *p, *q),
                 starting_with(&ids(b), *p, *q),
             ) else {
-                return Err(
-                    "These quads share two corners but not an edge; they make no block."
-                        .to_string(),
-                );
+                return Err(Message::new(report::blocks::QUADS_SHARE_CORNERS));
             };
             Ok([*p, first[3], second[3], *p, *q, first[2], second[2], *q])
         }
-        (_, _, [_]) => Err("These faces touch at a point only; they make no block.".to_string()),
-        _ => Err(
-            "Two faces make a block when both are quads (apart, or sharing an edge for a wedge) \
-             or both are triangles apart."
-                .to_string(),
-        ),
+        (_, _, [_]) => Err(Message::new(report::blocks::FACES_TOUCH_AT_POINT)),
+        _ => Err(Message::new(report::blocks::TWO_FACES_RULE)),
     }
 }
 
 /// The block a closed shell of faces bounds (each face as its loop): six quads around eight
 /// corners, a box; three quads and two triangles around six corners, a wedge. Not yet
 /// oriented.
-pub(super) fn block_from_shell(loops: &[Vec<VertexId>]) -> Result<[VertexId; 8], String> {
+pub(super) fn block_from_shell(
+    loops: &[Vec<VertexId>],
+) -> Result<[VertexId; 8], Message<ReportId>> {
     let sides = side_counts(loops);
     if sides.values().any(|n| *n != 2) {
-        return Err(
-            "These faces do not close a shell: some edge belongs to one face only, or to \
-                    more than two."
-                .to_string(),
-        );
+        return Err(Message::new(report::blocks::FACES_NOT_CLOSED));
     }
     let corners: BTreeSet<VertexId> = loops.iter().flatten().copied().collect();
     let neighbour_outside = |corner: VertexId, base: &[VertexId]| -> Option<VertexId> {
@@ -296,7 +284,7 @@ pub(super) fn block_from_shell(loops: &[Vec<VertexId>]) -> Result<[VertexId; 8],
                 .iter()
                 .map(|c| neighbour_outside(*c, bottom))
                 .collect();
-            let top = top.ok_or_else(|| NOT_A_BLOCK.to_string())?;
+            let top = top.ok_or_else(|| Message::new(report::blocks::NOT_A_BLOCK))?;
             [
                 bottom[0], bottom[1], bottom[2], bottom[3], top[0], top[1], top[2], top[3],
             ]
@@ -305,17 +293,13 @@ pub(super) fn block_from_shell(loops: &[Vec<VertexId>]) -> Result<[VertexId; 8],
             let first = triangles[0];
             let other: Option<Vec<VertexId>> =
                 first.iter().map(|c| neighbour_outside(*c, first)).collect();
-            let other = other.ok_or_else(|| NOT_A_BLOCK.to_string())?;
+            let other = other.ok_or_else(|| Message::new(report::blocks::NOT_A_BLOCK))?;
             [
                 first[0], first[1], first[2], first[0], other[0], other[1], other[2], other[0],
             ]
         }
         _ => {
-            return Err(
-                "A shell makes a block when it is six quads (a box), or three quads and two \
-                 triangles apart (a wedge)."
-                    .to_string(),
-            );
+            return Err(Message::new(report::blocks::SHELL_RULE));
         }
     };
     let faces_of_hex: Vec<Vec<VertexId>> = hex_face_loops(&hex)
@@ -329,7 +313,7 @@ pub(super) fn block_from_shell(loops: &[Vec<VertexId>]) -> Result<[VertexId; 8],
     if is_the_shell {
         Ok(hex)
     } else {
-        Err(NOT_A_BLOCK.to_string())
+        Err(Message::new(report::blocks::NOT_A_BLOCK))
     }
 }
 
@@ -362,7 +346,7 @@ pub fn plan_block(
     points: &[(VertexId, DVec3)],
     faces: &[Vec<VertexId>],
     frame: &CreateFrame,
-) -> Result<[Corner; 8], String> {
+) -> Result<[Corner; 8], Message<ReportId>> {
     let position = |id: VertexId| points.iter().find(|(p, _)| *p == id).map(|(_, at)| *at);
     if faces.is_empty() {
         return match points.len() {
@@ -371,11 +355,11 @@ pub fn plan_block(
                 let eight: [(VertexId, DVec3); 8] = points.try_into().expect("eight points");
                 order_eight(&eight)
                     .map(|ids| ids.map(Corner::Existing))
-                    .ok_or_else(|| NOT_A_BLOCK.to_string())
+                    .ok_or_else(|| Message::new(report::blocks::NOT_A_BLOCK))
             }
-            n => Err(format!(
-                "Create block needs nothing, eight vertices or faces selected; {} selected.",
-                count_text(n, "vertex is", "vertices are")
+            n => Err(Message::new(report::blocks::NEEDS_EIGHT_POINTS).with_text(
+                "points",
+                Message::new(report::count::VERTICES_ARE).with("n", n),
             )),
         };
     }
@@ -386,16 +370,15 @@ pub fn plan_block(
             .collect()
     };
     let Some(loops) = faces.iter().map(with_positions).collect::<Option<Vec<_>>>() else {
-        return Err(NOT_A_BLOCK.to_string());
+        return Err(Message::new(report::blocks::NOT_A_BLOCK));
     };
     let hex = match loops.as_slice() {
         [a, b] => block_from_two_faces(a, b)?,
         _ if (5..=6).contains(&faces.len()) => block_from_shell(faces)?,
         _ => {
-            return Err(format!(
-                "Create block needs two faces facing each other, or five or six faces closing \
-                 a shell; {} picked.",
-                count_text(faces.len(), "face is", "faces are")
+            return Err(Message::new(report::blocks::NEEDS_FACING_FACES).with_text(
+                "faces",
+                Message::new(report::count::FACES_ARE).with("n", faces.len()),
             ));
         }
     };
@@ -674,20 +657,15 @@ pub fn block_changes(
     block: BlockId,
     cells: [u32; 3],
     gradings: &[Option<GradingEntry>; 3],
-) -> Result<Vec<(BlockId, Block)>, String> {
+) -> Result<Vec<(BlockId, Block)>, Message<ReportId>> {
     let blocks = blocks_of(model);
     let Some(target) = blocks.iter().position(|(id, _)| *id == block) else {
-        return Err("That block no longer exists.".to_string());
+        return Err(Message::new(report::blocks::BLOCK_GONE));
     };
     let corner_sets: Vec<[VertexId; 8]> = blocks.iter().map(|(_, b)| b.vertices).collect();
     let links = direction_links(&corner_sets);
-    let linked_message = |a: usize, b: usize, what: &str| {
-        format!(
-            "x{} and x{} of this block are linked through neighbouring blocks, so they need \
-             the same {what}.",
-            a + 1,
-            b + 1
-        )
+    let linked_message = |a: usize, b: usize, id: ReportId| {
+        Message::new(id).with("first", a + 1).with("second", b + 1)
     };
     let mut wanted_cells: BTreeMap<usize, (usize, u32)> = BTreeMap::new();
     let mut wanted_grading: BTreeMap<usize, (usize, GradingEntry)> = BTreeMap::new();
@@ -696,7 +674,11 @@ pub fn block_changes(
         if let Some((other, count)) = wanted_cells.insert(link.group, (direction, cells[direction]))
             && count != cells[direction]
         {
-            return Err(linked_message(other, direction, "number of cells"));
+            return Err(linked_message(
+                other,
+                direction,
+                report::blocks::LINKED_NEED_SAME_CELLS,
+            ));
         }
         if let Some(entry) = &gradings[direction] {
             let along_group = turned(entry, link.is_reversed);
@@ -704,7 +686,11 @@ pub fn block_changes(
                 wanted_grading.insert(link.group, (direction, along_group.clone()))
                 && !earlier.is_close_to(&along_group)
             {
-                return Err(linked_message(other, direction, "grading"));
+                return Err(linked_message(
+                    other,
+                    direction,
+                    report::blocks::LINKED_NEED_SAME_GRADING,
+                ));
             }
         }
     }

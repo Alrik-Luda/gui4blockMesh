@@ -5,6 +5,7 @@
 //! transform from the neighbour to the owner. Each Add, Apply or Remove is one undo step.
 //! Couples kept as written (between regions, with patch fields) are counted, not edited.
 
+use crate::ui::help::HelpHover;
 use mesh_model::{CoupleTransform, NonConformalCouple};
 
 use super::ViewportApp;
@@ -13,6 +14,7 @@ use super::patch_types::{
 };
 use crate::editing::patches::{commands_to_set_couple, couple_problem, free_couple_name};
 use diagnostics::Severity;
+use text_src::{Message, help, labels, report, status};
 
 /// The Non-conformal couples window's state.
 #[derive(Clone, Debug, PartialEq)]
@@ -87,25 +89,26 @@ impl ViewportApp {
         let setup = &document.model.settings().non_conformal;
         let mut choice = None;
         let mut is_open = true;
-        egui::Window::new("Non-conformal couples")
+        egui::Window::new(text_src::label(labels::couples::NON_CONFORMAL_COUPLES))
             .id(egui::Id::new("couples_window"))
             .open(&mut is_open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
             .show(ctx, |ui| {
+                crate::ui::help::window_area(ui, text_src::help::couples::WINDOW);
                 ui.label(
-                    egui::RichText::new(
-                        "Couples two patches whose cells need not match. createNonConformalCouples \
-                         adds the coupling after blockMesh, from createNonConformalCouplesDict, \
-                         which the export writes beside the blockMeshDict. Give both patches \
-                         type patch or wall.",
-                    )
+                    egui::RichText::new(text_src::label(
+                        labels::couples::COUPLES_TWO_PATCHES_WHOSE_CELLS,
+                    ))
                     .small()
                     .weak(),
                 );
                 if setup.couples.is_empty() {
-                    ui.label(egui::RichText::new("No couples yet.").weak());
+                    ui.label(
+                        egui::RichText::new(text_src::label(labels::couples::NO_COUPLES_YET))
+                            .weak(),
+                    );
                 }
                 for (i, couple) in setup.couples.iter().enumerate() {
                     ui.horizontal(|ui| {
@@ -125,21 +128,25 @@ impl ViewportApp {
                         {
                             choice = Some(CouplesChoice::Show(i));
                         }
-                        if ui.small_button("Remove").clicked() {
+                        if ui
+                            .small_button(text_src::label(labels::common::REMOVE))
+                            .clicked()
+                        {
                             choice = Some(CouplesChoice::Remove(i));
                         }
                     });
                 }
                 if !setup.kept_couples.is_empty() {
                     ui.label(
-                        egui::RichText::new(format!(
-                            "{} kept as written (between regions or with patch fields).",
-                            diagnostics::count_text(
-                                setup.kept_couples.len(),
-                                "more couple",
-                                "more couples"
-                            )
-                        ))
+                        egui::RichText::new(
+                            Message::new(status::window::couples::KEPT_AS_WRITTEN)
+                                .with_text(
+                                    "couples",
+                                    Message::new(report::count::MORE_COUPLES)
+                                        .with("n", setup.kept_couples.len()),
+                                )
+                                .resolve(),
+                        )
                         .small()
                         .weak(),
                     );
@@ -147,27 +154,32 @@ impl ViewportApp {
                 ui.separator();
                 ui.label(
                     egui::RichText::new(match window.editing {
-                        Some(_) => "Couple",
-                        None => "New couple",
+                        Some(_) => text_src::label(labels::couples::COUPLE),
+                        None => text_src::label(labels::couples::NEW_COUPLE),
                     })
                     .strong(),
                 );
                 ui.horizontal(|ui| {
-                    ui.label("Name");
+                    ui.label(text_src::label(labels::common::NAME));
                     ui.add(egui::TextEdit::singleline(&mut window.name).desired_width(FIELD_WIDTH))
-                        .on_hover_text(
-                            "createNonConformalCouples names the coupled patches \
-                             <name>_on_<patch>",
-                        );
+                        .help(help::couples::NAME);
                 });
                 for (label, value, salt) in [
-                    ("Owner", &mut window.owner, "couple_owner"),
-                    ("Neighbour", &mut window.neighbour, "couple_neighbour"),
+                    (
+                        text_src::label(labels::couples::OWNER),
+                        &mut window.owner,
+                        "couple_owner",
+                    ),
+                    (
+                        text_src::label(labels::couples::NEIGHBOUR),
+                        &mut window.neighbour,
+                        "couple_neighbour",
+                    ),
                 ] {
                     ui.horizontal(|ui| {
                         ui.label(label);
                         let shown = if value.is_empty() {
-                            "(pick a patch)".to_string()
+                            text_src::label(labels::couples::PICK_PATCH).to_string()
                         } else {
                             value.clone()
                         };
@@ -190,14 +202,18 @@ impl ViewportApp {
                 }
                 ui.horizontal(|ui| {
                     let apply = if window.editing.is_some() {
-                        "Apply"
+                        text_src::label(labels::common::APPLY)
                     } else {
-                        "Add"
+                        text_src::label(labels::couples::ADD)
                     };
                     if ui.button(apply).clicked() {
                         choice = Some(CouplesChoice::Apply);
                     }
-                    if window.editing.is_some() && ui.button("New couple").clicked() {
+                    if window.editing.is_some()
+                        && ui
+                            .button(text_src::label(labels::couples::NEW_COUPLE))
+                            .clicked()
+                    {
                         choice = Some(CouplesChoice::New);
                     }
                 });
@@ -242,11 +258,12 @@ impl ViewportApp {
             return;
         }
         let commands = commands_to_set_couple(&document.model, index, Some(couple.clone()));
-        let label = match index {
-            Some(_) => format!("Edit couple {}", couple.name),
-            None => format!("Add couple {}", couple.name),
-        };
-        if self.apply_edit(&label, commands) {
+        let label = Message::new(match index {
+            Some(_) => status::step::EDIT_COUPLE,
+            None => status::step::ADD_COUPLE,
+        })
+        .with("name", &couple.name);
+        if self.apply_edit(label, commands) {
             let n_couples = self
                 .document
                 .as_ref()
@@ -255,10 +272,10 @@ impl ViewportApp {
             self.couples_window = Some(self.couples_window_for(Some(shown)));
             self.notices.post(
                 Severity::Note,
-                format!(
-                    "Couple {}: {} and {}; the export writes createNonConformalCouplesDict beside the blockMeshDict.",
-                    couple.name, couple.owner_patch, couple.neighbour_patch
-                ),
+                Message::new(report::couples::COUPLE_WRITTEN)
+                    .with("couple_name", &couple.name)
+                    .with("couple_owner_patch", &couple.owner_patch)
+                    .with("couple_neighbour_patch", &couple.neighbour_patch),
             );
         }
     }
@@ -277,7 +294,10 @@ impl ViewportApp {
             .map(|c| c.name.clone())
             .unwrap_or_default();
         let commands = commands_to_set_couple(&document.model, Some(index), None);
-        if self.apply_edit(&format!("Remove couple {name}"), commands) {
+        if self.apply_edit(
+            Message::new(status::step::REMOVE_COUPLE).with("name", &name),
+            commands,
+        ) {
             self.couples_window = Some(self.couples_window_for(Some(0)));
         }
     }
@@ -302,7 +322,7 @@ impl ViewportApp {
             Some(transform) => window.transform.set(&transform, true),
             None => self.notices.post(
                 Severity::Note,
-                "Both patches need faces in blocks to work the transform out.".to_string(),
+                Message::new(report::patches::BOTH_PATCHES_NEED_FACES),
             ),
         }
     }

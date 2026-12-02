@@ -50,6 +50,7 @@ use self::surface::{blocks_by_face, face_key};
 use super::bounds_of;
 use super::camera::{CameraBasis, CameraState, DEFAULT_FOCAL_LENGTH_PX, Projection};
 use crate::selection::{ElementKind, PickKinds, Selection, SelectionFilter};
+use text_src::{Message, labels, status};
 
 /// Points per quarter circle or spline segment when sampling curves.
 const CURVE_SAMPLES_PER_SPAN: usize = 12;
@@ -83,9 +84,9 @@ impl DisplayMode {
     /// The name shown in the menu and in notices.
     pub fn label(self) -> &'static str {
         match self {
-            DisplayMode::Skeleton => "Skeleton",
-            DisplayMode::Surface => "Surface",
-            DisplayMode::XRay => "X-ray",
+            DisplayMode::Skeleton => text_src::label(labels::view::SKELETON),
+            DisplayMode::Surface => text_src::label(labels::view::SURFACE),
+            DisplayMode::XRay => text_src::label(labels::view::X_RAY),
         }
     }
 
@@ -1106,19 +1107,26 @@ impl ModelScene {
 
     /// What a face belongs to, in words.
     fn owner_of(&self, role: &FaceRole) -> String {
-        match role {
+        let message = match role {
             FaceRole::Patch(index) => {
                 let patch = &self.patches[*index];
-                format!("patch {} ({})", patch.name, patch.type_word)
+                Message::new(status::element::OWNER_PATCH)
+                    .with("name", &patch.name)
+                    .with("patch_type", &patch.type_word)
             }
             FaceRole::DefaultPatch => match &self.default_patch {
-                Some((name, type_word)) => format!("default patch {name} ({type_word})"),
-                None => "default patch defaultFaces (empty)".to_string(),
+                Some((name, type_word)) => Message::new(status::element::OWNER_DEFAULT_PATCH)
+                    .with("name", name)
+                    .with("patch_type", type_word),
+                None => Message::new(status::element::OWNER_DEFAULT_FACES),
             },
-            FaceRole::Internal => "internal face".to_string(),
-            FaceRole::Loose => "loose face (no block uses it)".to_string(),
-            FaceRole::Group(group) => format!("patch group {group}"),
-        }
+            FaceRole::Internal => Message::new(status::element::OWNER_INTERNAL),
+            FaceRole::Loose => Message::new(status::element::OWNER_LOOSE),
+            FaceRole::Group(group) => {
+                Message::new(status::element::OWNER_GROUP).with("group", group)
+            }
+        };
+        message.resolve()
     }
 
     /// The region names, sorted.
@@ -1189,26 +1197,36 @@ fn ordered_pair(a: VertexId, b: VertexId) -> (VertexId, VertexId) {
 /// name in brackets if it has one, for example `v17 (inletTop)`.
 pub fn point_label(id: VertexId, name: Option<&str>) -> String {
     match name {
-        Some(name) => format!("{id} ({name})"),
+        Some(name) => Message::new(status::element::POINT_NAMED)
+            .with("point", id)
+            .with("name", name)
+            .resolve(),
         None => id.to_string(),
     }
 }
 
 /// How a line is named on screen: its end points, for example `line (v0 v1)`.
 pub fn line_label(ends: (VertexId, VertexId)) -> String {
-    format!("line {}", point_list(&[ends.0, ends.1]))
+    Message::new(status::element::LINE)
+        .with("points", point_list(&[ends.0, ends.1]))
+        .resolve()
 }
 
 /// How a face is named on screen: its corners as the dictionary lists them, for example
 /// `face (v0 v1 v5 v4)`.
 pub fn face_label(corners: &[VertexId]) -> String {
-    format!("face {}", point_list(corners))
+    Message::new(status::element::FACE)
+        .with("points", point_list(corners))
+        .resolve()
 }
 
 /// How a block is named on screen: its id and corner points, for example
 /// `block b9 (v0 v1 v2 v3 v4 v5 v6 v7)`.
 pub fn block_label(id: BlockId, corners: &[VertexId]) -> String {
-    format!("block {id} {}", point_list(corners))
+    Message::new(status::element::BLOCK)
+        .with("block", id)
+        .with("points", point_list(corners))
+        .resolve()
 }
 
 /// Fits the camera to the eight corners of a box.

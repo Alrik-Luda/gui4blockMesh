@@ -141,7 +141,7 @@ fn a_dictionary_opens_in_the_view_it_was_left_in() {
         after_edit
             .reports()
             .iter()
-            .any(|r| r.message.contains("changed outside"))
+            .any(|r| r.message.to_string().contains("changed outside"))
     );
 }
 

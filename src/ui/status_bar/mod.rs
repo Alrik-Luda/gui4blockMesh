@@ -1,10 +1,12 @@
 //! The status bar: the open file, its units, the camera settings, the tool and selection, the
 //! report counts and the hovered element.
 
+use crate::ui::help::HelpHover;
 use std::path::Path;
 
 use diagnostics::{Severity, SeverityCounts};
 use mesh_model::Scaling;
+use text_src::{Message, help, status};
 
 use crate::reports::severity_colour;
 use crate::viewport::scene::{
@@ -32,29 +34,35 @@ pub struct StatusLine<'a> {
 
 /// How the dictionary's coordinates are scaled, for example "units: mm".
 pub fn scaling_text(scaling: &Scaling) -> String {
-    match scaling {
-        Scaling::None => "coordinates in m".to_string(),
-        Scaling::Units(unit) => format!("units: {}", dialects::openfoam14::unit_display_name(unit)),
-        Scaling::Scale(factor) => format!("scale {factor}"),
-        Scaling::ConvertToMeters(factor) => format!("convertToMeters {factor}"),
-    }
+    let message = match scaling {
+        Scaling::None => Message::new(status::bar::COORDINATES_IN_METRES),
+        Scaling::Units(unit) => Message::new(status::bar::UNITS)
+            .with("unit", dialects::openfoam14::unit_display_name(unit)),
+        Scaling::Scale(factor) => Message::new(status::bar::SCALE).with("factor", factor),
+        Scaling::ConvertToMeters(factor) => {
+            Message::new(status::bar::CONVERT_TO_METERS).with("factor", factor)
+        }
+    };
+    message.resolve()
 }
 
 /// A point for the status bar: id, name and position in metres.
 pub fn hovered_point_text(point: &HoveredPoint) -> String {
     let p = point.position;
-    format!(
-        "{}: ({:.6} {:.6} {:.6}) m",
-        point_label(point.id, point.name.as_deref()),
-        p.x,
-        p.y,
-        p.z
-    )
+    Message::new(status::bar::HOVERED_POINT)
+        .with("point", point_label(point.id, point.name.as_deref()))
+        .with("x", format!("{:.6}", p.x))
+        .with("y", format!("{:.6}", p.y))
+        .with("z", format!("{:.6}", p.z))
+        .resolve()
 }
 
 /// A face for the status bar: its corners and what it belongs to.
 pub fn hovered_face_text(face: &HoveredFace) -> String {
-    format!("{}: {}", face_label(&face.corners), face.owner)
+    Message::new(status::bar::HOVERED_FACE)
+        .with("face", face_label(&face.corners))
+        .with("owner", &face.owner)
+        .resolve()
 }
 
 /// The hovered element for the status bar.
@@ -77,17 +85,18 @@ pub fn show_status_bar(ui: &mut egui::Ui, status: &StatusLine) -> bool {
                 ui.label(path.display().to_string());
             }
             None => {
-                ui.weak("No dictionary open");
+                ui.weak(text_src::text(status::bar::NO_DICTIONARY));
             }
         }
         if let Some(scaling) = status.scaling {
             ui.separator();
             match status.shown_in {
-                Some(unit) => ui.label(format!(
-                    "{}, shown in {}",
-                    scaling_text(scaling),
-                    dialects::openfoam14::unit_display_name(unit)
-                )),
+                Some(unit) => ui.label(
+                    Message::new(status::bar::SHOWN_IN)
+                        .with("scaling", scaling_text(scaling))
+                        .with("unit", dialects::openfoam14::unit_display_name(unit))
+                        .resolve(),
+                ),
                 None => ui.label(scaling_text(scaling)),
             };
         }
@@ -123,7 +132,7 @@ pub fn show_status_bar(ui: &mut egui::Ui, status: &StatusLine) -> bool {
         }
         if ui
             .add(egui::Label::new(text).sense(egui::Sense::click()))
-            .on_hover_text("Show the reports panel")
+            .help(help::status_bar::SHOW_REPORTS)
             .clicked()
         {
             is_counts_clicked = true;

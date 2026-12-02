@@ -6,10 +6,12 @@
 //! Lengths are typed in the display unit; the fields keep the text as typed and turn it into
 //! a [`PatchType`] (in metres) when applied.
 
+use crate::ui::help::HelpHover;
 use glam::DVec3;
 use mesh_model::{CoupleTransform, MappedCoupling, MappedOffset, PatchType};
 
 use super::tool_dialog::{field_text, parse_field};
+use text_src::{HelpId, LabelId, Message, ReportId, help, labels, report};
 
 /// Width of the text fields of the patch dialog and editor, in points.
 pub(super) const FIELD_WIDTH: f32 = 150.0;
@@ -73,50 +75,38 @@ impl TypeChoice {
     /// The name in the dropdown (the type word).
     fn label(self) -> &'static str {
         match self {
-            TypeChoice::Patch => "patch",
-            TypeChoice::Wall => "wall",
-            TypeChoice::Empty => "empty",
+            TypeChoice::Patch => text_src::label(labels::patch_editor::PATCH),
+            TypeChoice::Wall => text_src::label(labels::patch_editor::WALL),
+            TypeChoice::Empty => text_src::label(labels::patch_editor::EMPTY),
             TypeChoice::SymmetryPlane => "symmetryPlane",
-            TypeChoice::Symmetry => "symmetry",
-            TypeChoice::Wedge => "wedge",
-            TypeChoice::Cyclic => "cyclic",
+            TypeChoice::Symmetry => text_src::label(labels::patch_editor::SYMMETRY),
+            TypeChoice::Wedge => text_src::label(labels::patch_editor::WEDGE),
+            TypeChoice::Cyclic => text_src::label(labels::patch_editor::CYCLIC),
             TypeChoice::CyclicSlip => "cyclicSlip",
-            TypeChoice::Mapped => "mapped",
+            TypeChoice::Mapped => text_src::label(labels::patch_editor::MAPPED),
             TypeChoice::MappedWall => "mappedWall",
             TypeChoice::MappedInternal => "mappedInternal",
             TypeChoice::MappedExtrudedWall => "mappedExtrudedWall",
-            TypeChoice::Other => "Other…",
+            TypeChoice::Other => text_src::label(labels::patch_editor::OTHER),
         }
     }
 
-    /// What the type is for (hover text in the dropdown).
-    fn hint(self) -> &'static str {
+    /// The id of the help text saying what the type is for (hover text in the dropdown).
+    fn hint_id(self) -> HelpId {
         match self {
-            TypeChoice::Patch => "A plain boundary: inlets, outlets, open sides.",
-            TypeChoice::Wall => "A wall (wall functions and wall distance use it).",
-            TypeChoice::Empty => "The front and back of a 2D mesh (one cell across).",
-            TypeChoice::SymmetryPlane => "A flat plane of symmetry.",
-            TypeChoice::Symmetry => "Symmetry on a surface that need not be flat.",
-            TypeChoice::Wedge => "The sides of an axisymmetric wedge (one cell across).",
-            TypeChoice::Cyclic => {
-                "Couples its faces one to one with the neighbour patch's, through a transform: periodic sides, or a coincident interface for a fan or baffle jump."
-            }
-            TypeChoice::CyclicSlip => {
-                "A cyclic whose points slide along the interface when the mesh moves."
-            }
-            TypeChoice::Mapped => {
-                "Takes values from another patch (here or in another region), such as a recycled inlet."
-            }
-            TypeChoice::MappedWall => {
-                "A wall that exchanges values with another patch: coupled walls between regions or the two sides of a thermal baffle."
-            }
-            TypeChoice::MappedInternal => {
-                "Takes values from the cells at an offset from its faces, such as a developed inlet."
-            }
-            TypeChoice::MappedExtrudedWall => {
-                "A wall coupled with a region extruded from it (a film or a thermal baffle region)."
-            }
-            TypeChoice::Other => "Any other OpenFOAM 14 type word, written as typed.",
+            TypeChoice::Patch => help::patch_editor::TYPE_PATCH,
+            TypeChoice::Wall => help::patch_editor::TYPE_WALL,
+            TypeChoice::Empty => help::patch_editor::TYPE_EMPTY,
+            TypeChoice::SymmetryPlane => help::patch_editor::TYPE_SYMMETRY_PLANE,
+            TypeChoice::Symmetry => help::patch_editor::TYPE_SYMMETRY,
+            TypeChoice::Wedge => help::patch_editor::TYPE_WEDGE,
+            TypeChoice::Cyclic => help::patch_editor::TYPE_CYCLIC,
+            TypeChoice::CyclicSlip => help::patch_editor::TYPE_CYCLIC_SLIP,
+            TypeChoice::Mapped => help::patch_editor::TYPE_MAPPED,
+            TypeChoice::MappedWall => help::patch_editor::TYPE_MAPPED_WALL,
+            TypeChoice::MappedInternal => help::patch_editor::TYPE_MAPPED_INTERNAL,
+            TypeChoice::MappedExtrudedWall => help::patch_editor::TYPE_MAPPED_EXTRUDED_WALL,
+            TypeChoice::Other => help::patch_editor::TYPE_OTHER,
         }
     }
 
@@ -170,19 +160,37 @@ pub(super) enum TransformChoice {
 }
 
 /// The transform choices with their labels, where no `transformType` means automatic.
-pub(super) const TRANSFORMS_AUTOMATIC: [(TransformChoice, &str); 4] = [
-    (TransformChoice::Automatic, "Automatic (from the geometry)"),
-    (TransformChoice::None, "None (the sides coincide)"),
-    (TransformChoice::Rotational, "Rotational"),
-    (TransformChoice::Translational, "Translational"),
+pub(super) const TRANSFORMS_AUTOMATIC: [(TransformChoice, LabelId); 4] = [
+    (
+        TransformChoice::Automatic,
+        labels::patch_editor::AUTOMATIC_FROM_GEOMETRY,
+    ),
+    (
+        TransformChoice::None,
+        labels::patch_editor::NONE_SIDES_COINCIDE,
+    ),
+    (
+        TransformChoice::Rotational,
+        labels::patch_editor::ROTATIONAL,
+    ),
+    (
+        TransformChoice::Translational,
+        labels::patch_editor::TRANSLATIONAL,
+    ),
 ];
 
 /// The transform choices with their labels, where no `transformType` means none
 /// (`mappedWall`, and the non-conformal couples).
-pub(super) const TRANSFORMS_NONE_BY_DEFAULT: [(TransformChoice, &str); 3] = [
-    (TransformChoice::Automatic, "None"),
-    (TransformChoice::Rotational, "Rotational"),
-    (TransformChoice::Translational, "Translational"),
+pub(super) const TRANSFORMS_NONE_BY_DEFAULT: [(TransformChoice, LabelId); 3] = [
+    (TransformChoice::Automatic, labels::patch_editor::NONE),
+    (
+        TransformChoice::Rotational,
+        labels::patch_editor::ROTATIONAL,
+    ),
+    (
+        TransformChoice::Translational,
+        labels::patch_editor::TRANSLATIONAL,
+    ),
 ];
 
 /// Three numbers being typed.
@@ -194,10 +202,16 @@ pub(super) fn vector_text(vector: DVec3, factor: f64) -> VectorText {
 }
 
 /// The vector typed, in metres; `what` names it in the problem.
-pub(super) fn parse_vector(text: &VectorText, factor: f64, what: &str) -> Result<DVec3, String> {
+pub(super) fn parse_vector(
+    text: &VectorText,
+    factor: f64,
+    what: Message<ReportId>,
+) -> Result<DVec3, Message<ReportId>> {
     let mut values = [0.0; 3];
     for (value, typed) in values.iter_mut().zip(text) {
-        *value = parse_field(typed).ok_or_else(|| format!("The {what} needs three numbers."))?;
+        *value = parse_field(typed).ok_or_else(|| {
+            Message::new(report::fields::NEEDS_THREE_NUMBERS).with_text("what", what.clone())
+        })?;
     }
     Ok(DVec3::from_array(values) * factor)
 }
@@ -280,33 +294,42 @@ impl TransformFields {
     ///
     /// # Errors
     /// A number that is not one, or a zero axis.
-    pub(super) fn value(&self) -> Result<CoupleTransform, String> {
+    pub(super) fn value(&self) -> Result<CoupleTransform, Message<ReportId>> {
         let factor = self.factor;
         Ok(match self.choice {
             TransformChoice::Automatic => CoupleTransform::Automatic,
             TransformChoice::None => CoupleTransform::None,
             TransformChoice::Rotational => {
-                let axis = parse_vector(&self.axis, 1.0, "rotation axis")?;
+                let axis =
+                    parse_vector(&self.axis, 1.0, Message::new(report::fields::ROTATION_AXIS))?;
                 if axis.length() == 0.0 {
-                    return Err("The rotation axis cannot be zero.".to_string());
+                    return Err(Message::new(report::patches::ROTATION_AXIS_ZERO));
                 }
-                let angle_degrees = if self.has_angle {
-                    Some(
-                        parse_field(&self.angle)
-                            .ok_or_else(|| "The rotation angle needs a number.".to_string())?,
-                    )
-                } else {
-                    None
-                };
+                let angle_degrees =
+                    if self.has_angle {
+                        Some(parse_field(&self.angle).ok_or_else(|| {
+                            Message::new(report::fields::ROTATION_ANGLE_NOT_NUMBER)
+                        })?)
+                    } else {
+                        None
+                    };
                 CoupleTransform::Rotational {
                     axis,
-                    centre: parse_vector(&self.centre, factor, "rotation centre")?,
+                    centre: parse_vector(
+                        &self.centre,
+                        factor,
+                        Message::new(report::fields::ROTATION_CENTRE),
+                    )?,
                     angle_degrees,
                 }
             }
             TransformChoice::Translational => CoupleTransform::Translational {
                 separation: if self.has_separation {
-                    Some(parse_vector(&self.separation, factor, "separation")?)
+                    Some(parse_vector(
+                        &self.separation,
+                        factor,
+                        Message::new(report::fields::SEPARATION),
+                    )?)
                 } else {
                     None
                 },
@@ -319,7 +342,7 @@ impl TransformFields {
         &mut self,
         ui: &mut egui::Ui,
         id: &str,
-        offered: &[(TransformChoice, &str)],
+        offered: &[(TransformChoice, LabelId)],
         unit: &str,
     ) {
         if !offered.iter().any(|(c, _)| *c == self.choice) {
@@ -328,39 +351,62 @@ impl TransformFields {
         let shown = offered
             .iter()
             .find(|(c, _)| *c == self.choice)
-            .map_or("", |(_, label)| label);
+            .map_or("", |(_, label)| text_src::label(*label));
         ui.horizontal(|ui| {
-            ui.label("Transform");
+            ui.label(text_src::label(labels::patch_editor::TRANSFORM));
             egui::ComboBox::from_id_salt((id, "transform"))
                 .selected_text(shown)
                 .width(FIELD_WIDTH)
                 .show_ui(ui, |ui| {
                     for (choice, label) in offered {
-                        ui.selectable_value(&mut self.choice, *choice, *label);
+                        ui.selectable_value(&mut self.choice, *choice, text_src::label(*label));
                     }
                 });
         });
         match self.choice {
             TransformChoice::Rotational => {
-                vector_row(ui, "Axis", &mut self.axis, "");
-                vector_row(ui, "Centre", &mut self.centre, unit);
+                vector_row(
+                    ui,
+                    text_src::label(labels::patch_editor::AXIS),
+                    &mut self.axis,
+                    "",
+                );
+                vector_row(
+                    ui,
+                    text_src::label(labels::patch_editor::CENTRE),
+                    &mut self.centre,
+                    unit,
+                );
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.has_angle, "Angle");
+                    ui.checkbox(&mut self.has_angle, text_src::label(labels::common::ANGLE));
                     if self.has_angle {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.angle).desired_width(NUMBER_WIDTH),
                         );
                         ui.label("°");
                     } else {
-                        ui.label(egui::RichText::new("from the geometry").weak());
+                        ui.label(
+                            egui::RichText::new(text_src::label(
+                                labels::patch_editor::FROM_GEOMETRY,
+                            ))
+                            .weak(),
+                        );
                     }
                 });
             }
             TransformChoice::Translational => {
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.has_separation, "Separation");
+                    ui.checkbox(
+                        &mut self.has_separation,
+                        text_src::label(labels::patch_editor::SEPARATION),
+                    );
                     if !self.has_separation {
-                        ui.label(egui::RichText::new("from the geometry").weak());
+                        ui.label(
+                            egui::RichText::new(text_src::label(
+                                labels::patch_editor::FROM_GEOMETRY,
+                            ))
+                            .weak(),
+                        );
                     }
                 });
                 if self.has_separation {
@@ -374,13 +420,15 @@ impl TransformFields {
 
 /// The "Work out from the geometry" button; true if clicked.
 pub(super) fn work_out_button(ui: &mut egui::Ui, is_enabled: bool) -> bool {
-    ui.add_enabled(is_enabled, egui::Button::new("Work out from the geometry"))
-        .on_hover_text(
-            "Fills in the transform OpenFOAM 14 finds from the faces of the two patches \
-             (keeping a given axis and centre)",
-        )
-        .on_disabled_hover_text("Pick the neighbour patch in this mesh first")
-        .clicked()
+    ui.add_enabled(
+        is_enabled,
+        egui::Button::new(text_src::label(
+            labels::patch_editor::WORK_OUT_FROM_GEOMETRY,
+        )),
+    )
+    .help(help::patch_editor::WORK_OUT)
+    .disabled_help(help::patch_editor::WORK_OUT_DISABLED)
+    .clicked()
 }
 
 /// A patch type being edited.
@@ -481,7 +529,7 @@ impl TypeFields {
     }
 
     /// The transform the fields describe.
-    fn transform(&self) -> Result<CoupleTransform, String> {
+    fn transform(&self) -> Result<CoupleTransform, Message<ReportId>> {
         self.transform.value()
     }
 
@@ -494,13 +542,11 @@ impl TypeFields {
     ///
     /// # Errors
     /// A number that is not one, a zero axis, or a partner not chosen.
-    pub(super) fn patch_type(&self) -> Result<PatchType, String> {
+    pub(super) fn patch_type(&self) -> Result<PatchType, Message<ReportId>> {
         let neighbour_patch = self.neighbour.trim().to_string();
         if self.choice.has_partner() && neighbour_patch.is_empty() {
-            return Err(format!(
-                "A {} patch needs its neighbour patch.",
-                self.choice.label()
-            ));
+            return Err(Message::new(report::patches::TYPE_NEEDS_NEIGHBOUR)
+                .with("patch_type", self.choice.label()));
         }
         let region = self.region.trim();
         let neighbour_region = (!region.is_empty()).then(|| region.to_string());
@@ -535,13 +581,17 @@ impl TypeFields {
                 neighbour_region,
                 offset: if self.is_offset_normal {
                     MappedOffset::Normal {
-                        distance: parse_field(&self.distance)
-                            .ok_or_else(|| "The offset distance needs a number.".to_string())?
-                            * self.factor,
+                        distance: parse_field(&self.distance).ok_or_else(|| {
+                            Message::new(report::fields::OFFSET_DISTANCE_NOT_NUMBER)
+                        })? * self.factor,
                     }
                 } else {
                     MappedOffset::Direction {
-                        offset: parse_vector(&self.offset, self.factor, "offset")?,
+                        offset: parse_vector(
+                            &self.offset,
+                            self.factor,
+                            Message::new(report::fields::OFFSET),
+                        )?,
                     }
                 },
             },
@@ -569,21 +619,27 @@ impl TypeFields {
     ) -> TypeFieldsEvent {
         let mut event = TypeFieldsEvent::default();
         ui.horizontal(|ui| {
-            ui.label("Type");
+            ui.label(text_src::label(labels::patch_editor::TYPE));
             egui::ComboBox::from_id_salt((id, "type"))
                 .selected_text(self.choice.label())
                 .width(FIELD_WIDTH)
                 .show_ui(ui, |ui| {
                     for choice in TypeChoice::BASIC {
                         ui.selectable_value(&mut self.choice, choice, choice.label())
-                            .on_hover_text(choice.hint());
+                            .help(choice.hint_id());
                     }
                     if is_coupling_offered {
                         ui.separator();
-                        ui.label(egui::RichText::new("Coupled and mapped").small().weak());
+                        ui.label(
+                            egui::RichText::new(text_src::label(
+                                labels::patch_editor::COUPLED_AND_MAPPED,
+                            ))
+                            .small()
+                            .weak(),
+                        );
                         for choice in TypeChoice::COUPLED {
                             ui.selectable_value(&mut self.choice, choice, choice.label())
-                                .on_hover_text(choice.hint());
+                                .help(choice.hint_id());
                         }
                     }
                     ui.separator();
@@ -592,39 +648,37 @@ impl TypeFields {
                         TypeChoice::Other,
                         TypeChoice::Other.label(),
                     )
-                    .on_hover_text(TypeChoice::Other.hint());
+                    .help(TypeChoice::Other.hint_id());
                 })
                 .response
-                .on_hover_text(self.choice.hint());
+                .help(self.choice.hint_id());
         });
         if !is_coupling_offered && TypeChoice::COUPLED.contains(&self.choice) {
             self.choice = TypeChoice::Patch;
         }
         if self.choice == TypeChoice::Other {
             ui.horizontal(|ui| {
-                ui.label("Type word");
+                ui.label(text_src::label(labels::patch_editor::TYPE_WORD));
                 ui.add(egui::TextEdit::singleline(&mut self.other_word).desired_width(FIELD_WIDTH));
             });
         }
         if self.choice.has_region() {
             ui.horizontal(|ui| {
-                ui.label("Region");
+                ui.label(text_src::label(labels::patch_editor::REGION));
                 ui.add(
                     egui::TextEdit::singleline(&mut self.region)
                         .desired_width(FIELD_WIDTH)
-                        .hint_text("this mesh"),
+                        .hint_text(text_src::label(labels::patch_editor::THIS_MESH)),
                 )
-                .on_hover_text(
-                    "neighbourRegion: the region the values come from; empty for this mesh",
-                );
+                .help(help::patch_editor::NEIGHBOUR_REGION);
             });
         }
         if self.choice.has_partner() {
             ui.horizontal(|ui| {
-                ui.label("Neighbour");
+                ui.label(text_src::label(labels::patch_editor::NEIGHBOUR));
                 if self.region.trim().is_empty() {
                     let shown = if self.neighbour.is_empty() {
-                        "(pick a patch)"
+                        text_src::label(labels::patch_editor::PICK_PATCH)
                     } else {
                         self.neighbour.as_str()
                     };
@@ -640,7 +694,7 @@ impl TypeFields {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.neighbour)
                             .desired_width(FIELD_WIDTH)
-                            .hint_text("patch of that region"),
+                            .hint_text(text_src::label(labels::patch_editor::PATCH_OF_THAT_REGION)),
                     );
                 }
             });
@@ -650,37 +704,46 @@ impl TypeFields {
         }
         if self.choice == TypeChoice::MappedInternal {
             ui.horizontal(|ui| {
-                ui.label("Sample at");
-                ui.radio_value(&mut self.is_offset_normal, false, "an offset vector");
+                ui.label(text_src::label(labels::patch_editor::SAMPLE_AT));
+                ui.radio_value(
+                    &mut self.is_offset_normal,
+                    false,
+                    text_src::label(labels::patch_editor::OFFSET_VECTOR),
+                );
                 ui.radio_value(
                     &mut self.is_offset_normal,
                     true,
-                    "a distance along the normals",
+                    text_src::label(labels::patch_editor::DISTANCE_ALONG_NORMALS),
                 );
             });
             if self.is_offset_normal {
                 ui.horizontal(|ui| {
-                    ui.label("Distance");
+                    ui.label(text_src::label(labels::patch_editor::DISTANCE));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.distance).desired_width(NUMBER_WIDTH),
                     );
                     ui.label(unit);
                 });
                 ui.label(
-                    egui::RichText::new(
-                        "The normals point out of the mesh: sample inside with a negative distance.",
-                    )
+                    egui::RichText::new(text_src::label(
+                        labels::patch_editor::NORMALS_POINT_OUT_OF_MESH,
+                    ))
                     .small()
                     .weak(),
                 );
             } else {
-                vector_row(ui, "Offset", &mut self.offset, unit);
+                vector_row(
+                    ui,
+                    text_src::label(labels::patch_editor::OFFSET),
+                    &mut self.offset,
+                    unit,
+                );
             }
         }
         if self.choice == TypeChoice::MappedExtrudedWall {
             ui.checkbox(
                 &mut self.is_extruded_region,
-                "This side is the extruded region (isExtrudedRegion)",
+                text_src::label(labels::patch_editor::THIS_SIDE_IS_EXTRUDED_REGION),
             );
         }
         event
@@ -689,7 +752,7 @@ impl TypeFields {
     /// The transform dropdown and its fields; true if "Work out from the geometry" was
     /// clicked.
     fn show_transform(&mut self, ui: &mut egui::Ui, id: &str, unit: &str) -> bool {
-        let offered: &[(TransformChoice, &str)] = if self.choice == TypeChoice::MappedWall {
+        let offered: &[(TransformChoice, LabelId)] = if self.choice == TypeChoice::MappedWall {
             &TRANSFORMS_NONE_BY_DEFAULT
         } else {
             &TRANSFORMS_AUTOMATIC
@@ -771,13 +834,31 @@ mod tests {
     fn a_coupled_type_needs_its_neighbour_and_usable_numbers() {
         let mut fields = TypeFields::of(&PatchType::Patch, 1.0);
         fields.choice = TypeChoice::Cyclic;
-        assert!(fields.patch_type().unwrap_err().contains("neighbour"));
+        assert!(
+            fields
+                .patch_type()
+                .unwrap_err()
+                .to_string()
+                .contains("neighbour")
+        );
         fields.neighbour = "b".into();
         fields.transform.choice = TransformChoice::Rotational;
         fields.transform.axis = ["0", "0", "0"].map(String::from);
-        assert!(fields.patch_type().unwrap_err().contains("zero"));
+        assert!(
+            fields
+                .patch_type()
+                .unwrap_err()
+                .to_string()
+                .contains("zero")
+        );
         fields.transform.axis = ["0", "0", "1"].map(String::from);
         fields.transform.centre = ["0", "1,5", "x"].map(String::from);
-        assert!(fields.patch_type().unwrap_err().contains("centre"));
+        assert!(
+            fields
+                .patch_type()
+                .unwrap_err()
+                .to_string()
+                .contains("centre")
+        );
     }
 }

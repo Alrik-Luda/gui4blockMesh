@@ -145,7 +145,12 @@ fn an_eval_that_cannot_be_evaluated_is_reported_and_kept() {
     let r = resolve_text("v #eval{ rand() };\nw #eval 10 { rand() };");
     assert_eq!(r.diagnostics.len(), 2, "{:?}", r.diagnostics);
     assert_eq!(r.diagnostics[0].kind, DiagnosticKind::CalcFailed);
-    assert!(r.diagnostics[0].message.starts_with("#eval \"rand()\""));
+    assert!(
+        r.diagnostics[0]
+            .message
+            .to_string()
+            .starts_with("#eval \"rand()\"")
+    );
     assert_eq!(values(&r, "v").len(), 2, "directive and expression stay");
     assert_eq!(r.diagnostics[1].kind, DiagnosticKind::UnsupportedDirective);
 }
@@ -384,7 +389,12 @@ fn a_missing_include_inside_a_list_is_reported_as_not_found() {
     );
     assert_eq!(r.diagnostics.len(), 1, "{:?}", r.diagnostics);
     assert_eq!(r.diagnostics[0].kind, DiagnosticKind::IncludeNotFound);
-    assert!(r.diagnostics[0].message.contains("was not found"));
+    assert!(
+        r.diagnostics[0]
+            .message
+            .to_string()
+            .contains("was not found")
+    );
 }
 
 #[test]
@@ -409,9 +419,10 @@ fn typed_variables_with_a_unit_are_converted_to_si_in_calc() {
 fn a_unit_that_is_not_converted_is_reported() {
     let r = resolve_text("speed 3 [rpm]; v #calc \"2*$<scalar>speed\";");
     assert!(
-        r.diagnostics
-            .iter()
-            .any(|d| d.message.contains("unit gui4blockMesh does not convert")),
+        r.diagnostics.iter().any(|d| d
+            .message
+            .to_string()
+            .contains("unit gui4blockMesh does not convert")),
         "{:?}",
         r.diagnostics
     );

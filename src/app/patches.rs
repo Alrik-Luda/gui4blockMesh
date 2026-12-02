@@ -9,6 +9,7 @@
 //! Assign (`Enter`) and Unassign (`U`) for all picked faces at once; `N` starts a new patch
 //! at its name field. Every change is one undo step and the check runs at once.
 
+use crate::ui::help::HelpHover;
 use mesh_model::{DefaultPatch, ModelCommand, PatchType, VertexId};
 
 use super::ViewportApp;
@@ -24,6 +25,7 @@ use crate::ui::overlay::{OverlayEdge, OverlayLayout, OverlaySide};
 use crate::viewport::scene::legend::{LegendEvent, group_menu_items};
 use crate::viewport::scene::{FaceRole, Hovered};
 use diagnostics::Severity;
+use text_src::{Message, help, labels, report, status};
 
 /// What the patch dialog assigns to.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -100,9 +102,9 @@ impl GroupFields {
     /// field for a new group. `known` are the groups of the model.
     fn show(&mut self, ui: &mut egui::Ui, id: &str, known: &[String]) {
         ui.horizontal(|ui| {
-            ui.label("Groups");
+            ui.label(text_src::label(labels::patches::GROUPS));
             let shown = if self.groups.is_empty() {
-                "(none)".to_string()
+                text_src::label(labels::common::NONE).to_string()
             } else {
                 self.groups.join(", ")
             };
@@ -129,22 +131,25 @@ impl GroupFields {
                     if !known.is_empty() || !self.groups.is_empty() {
                         ui.separator();
                     }
-                    if ui.selectable_label(false, "Other…").clicked() {
+                    if ui
+                        .selectable_label(false, text_src::label(labels::patches::OTHER))
+                        .clicked()
+                    {
                         self.is_adding = true;
                     }
                 });
         });
         if self.is_adding {
             ui.horizontal(|ui| {
-                ui.label("New group");
+                ui.label(text_src::label(labels::patches::NEW_GROUP));
                 let field = ui.add(
                     egui::TextEdit::singleline(&mut self.typed)
                         .desired_width(FIELD_WIDTH * 0.7)
-                        .hint_text("walls"),
+                        .hint_text(text_src::label(labels::patches::WALLS)),
                 );
                 let is_entered =
                     field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ui.button("Add").clicked() || is_entered {
+                if ui.button(text_src::label(labels::patches::ADD)).clicked() || is_entered {
                     for group in parse_groups(&self.typed) {
                         if !self.groups.contains(&group) {
                             self.groups.push(group);
@@ -354,7 +359,7 @@ impl ViewportApp {
         if faces.is_empty() {
             self.notices.post(
                 Severity::Note,
-                "Pick the faces to assign first.".to_string(),
+                Message::new(report::patches::PICK_FACES_TO_ASSIGN),
             );
             return;
         }
@@ -378,7 +383,10 @@ impl ViewportApp {
             self.notices.post(Severity::Note, note);
             return;
         }
-        if self.apply_edit(&format!("Assign faces to {target_name}"), change.commands) {
+        if self.apply_edit(
+            Message::new(status::step::ASSIGN_FACES).with("patch", &target_name),
+            change.commands,
+        ) {
             self.notices.post(Severity::Note, note);
             if is_new {
                 let dialog = &mut self.patching.dialog;
@@ -394,7 +402,7 @@ impl ViewportApp {
         if faces.is_empty() {
             self.notices.post(
                 Severity::Note,
-                "Pick the faces to unassign first.".to_string(),
+                Message::new(report::patches::PICK_FACES_TO_UNASSIGN),
             );
             return;
         }
@@ -407,15 +415,17 @@ impl ViewportApp {
         if change.n_changed == 0 {
             self.notices.post(
                 Severity::Note,
-                format!("The picked faces are unassigned already: they go to {default}."),
+                Message::new(report::patches::UNASSIGNED_ALREADY).with("default", default),
             );
             return;
         }
-        let text = format!(
-            "{} unassigned; they go to {default}.",
-            diagnostics::count_text(change.n_changed, "face", "faces")
-        );
-        if self.apply_edit("Unassign faces", change.commands) {
+        let text = Message::new(report::patches::FACES_UNASSIGNED)
+            .with_text(
+                "faces",
+                Message::new(report::count::FACES).with("n", change.n_changed),
+            )
+            .with("default", default);
+        if self.apply_edit(Message::new(status::step::UNASSIGN_FACES), change.commands) {
             self.notices.post(Severity::Note, text);
         }
     }
@@ -450,15 +460,21 @@ impl ViewportApp {
         let mut is_unassign_clicked = false;
         let mut is_close_clicked = false;
         egui::Area::new(id).fixed_pos(place.min).show(ctx, |ui| {
+            crate::ui::help::window_area(ui, text_src::help::patch_editor::ASSIGN_PATCH_WINDOW);
             egui::Frame::popup(ui.style())
                 .multiply_with_opacity(0.95)
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.label(egui::RichText::new("Assign patch").strong());
+                    ui.label(
+                        egui::RichText::new(text_src::label(labels::patches::ASSIGN_PATCH))
+                            .strong(),
+                    );
                     let dialog = &mut self.patching.dialog;
                     let shown = match &dialog.target {
                         TargetChoice::Existing(name) => name.clone(),
-                        TargetChoice::New => "New patch…".to_string(),
+                        TargetChoice::New => {
+                            text_src::label(labels::patches::NEW_PATCH).to_string()
+                        }
                     };
                     egui::ComboBox::from_id_salt("patch_target")
                         .selected_text(shown)
@@ -474,17 +490,17 @@ impl ViewportApp {
                             ui.selectable_value(
                                 &mut dialog.target,
                                 TargetChoice::New,
-                                "New patch…",
+                                text_src::label(labels::patches::NEW_PATCH),
                             );
                         });
                     if dialog.target == TargetChoice::New {
                         ui.horizontal(|ui| {
-                            ui.label("Name");
+                            ui.label(text_src::label(labels::common::NAME));
                             let field = ui.add(
                                 egui::TextEdit::singleline(&mut dialog.new_name)
                                     .id(name_field_id())
                                     .desired_width(FIELD_WIDTH)
-                                    .hint_text("inlet"),
+                                    .hint_text(text_src::label(labels::patches::INLET)),
                             );
                             if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                                 is_assign_clicked = true;
@@ -501,26 +517,34 @@ impl ViewportApp {
                         dialog.new_groups.show(ui, "new_patch", &groups);
                     }
                     ui.horizontal(|ui| {
-                        is_assign_clicked |= ui.button("Assign (Enter)").clicked();
-                        is_unassign_clicked |= ui.button("Unassign (U)").clicked();
-                        is_close_clicked = ui.button("Close").clicked();
+                        is_assign_clicked |= ui
+                            .button(text_src::label(labels::common::ASSIGN_ENTER))
+                            .clicked();
+                        is_unassign_clicked |= ui
+                            .button(text_src::label(labels::common::UNASSIGN_U))
+                            .clicked();
+                        is_close_clicked =
+                            ui.button(text_src::label(labels::common::CLOSE)).clicked();
                     });
-                    let mut status = if picked.is_empty() {
-                        "No faces picked.".to_string()
-                    } else {
-                        format!(
-                            "{} picked",
-                            diagnostics::count_text(picked.len(), "face", "faces")
-                        )
+                    let faces = Message::new(report::count::FACES).with("n", picked.len());
+                    let status = match (picked.is_empty(), n_internal > 0) {
+                        (true, _) => Message::new(status::window::assign::NONE_PICKED),
+                        (false, false) => {
+                            Message::new(status::window::assign::PICKED).with_text("faces", faces)
+                        }
+                        (false, true) => Message::new(status::window::assign::PICKED_INTERNAL)
+                            .with_text("faces", faces)
+                            .with("n_internal", n_internal),
                     };
-                    if n_internal > 0 {
-                        status += &format!(", {n_internal} internal (left out)");
-                    }
-                    ui.label(egui::RichText::new(status).small().weak());
+                    ui.label(egui::RichText::new(status.resolve()).small().weak());
                     ui.label(
-                        egui::RichText::new(format!("Unassigned faces go to {default}."))
-                            .small()
-                            .weak(),
+                        egui::RichText::new(
+                            Message::new(status::window::assign::UNASSIGNED_GO_TO)
+                                .with("default", &default)
+                                .resolve(),
+                        )
+                        .small()
+                        .weak(),
                     );
                 });
         });
@@ -571,30 +595,41 @@ impl ViewportApp {
         let groups = self.scene.group_names();
         let mut choice = None;
         let shown = response.context_menu(|ui| {
-            let what = diagnostics::count_text(faces.len(), "face", "faces");
+            let what = Message::new(report::count::FACES)
+                .with("n", faces.len())
+                .resolve();
             ui.label(egui::RichText::new(what).small().weak());
-            ui.menu_button("Assign patch", |ui| {
+            ui.menu_button(text_src::label(labels::patches::ASSIGN_PATCH), |ui| {
                 for name in &names {
                     if ui.button(name).clicked() {
                         choice = Some(FaceMenuChoice::Assign(name.clone()));
                     }
                 }
                 if names.is_empty() {
-                    ui.label(egui::RichText::new("(empty)").weak());
+                    ui.label(egui::RichText::new(text_src::label(labels::common::EMPTY)).weak());
                 }
             });
-            ui.menu_button("Assign group", |ui| {
+            ui.menu_button(text_src::label(labels::common::ASSIGN_GROUP), |ui| {
                 if let Some(group) = group_menu_items(ui, &groups) {
                     choice = Some(FaceMenuChoice::AssignGroup(group));
                 }
             });
-            if ui.button("Unassign").clicked() {
+            if ui
+                .button(text_src::label(labels::common::UNASSIGN))
+                .clicked()
+            {
                 choice = Some(FaceMenuChoice::Unassign);
             }
-            if ui.button("New patch…").clicked() {
+            if ui
+                .button(text_src::label(labels::patches::NEW_PATCH))
+                .clicked()
+            {
                 choice = Some(FaceMenuChoice::NewPatch);
             }
-            if ui.button("New group…").clicked() {
+            if ui
+                .button(text_src::label(labels::common::NEW_GROUP))
+                .clicked()
+            {
                 choice = Some(FaceMenuChoice::NewGroup);
             }
         });
@@ -636,7 +671,7 @@ impl ViewportApp {
         if patches.is_empty() {
             self.notices.post(
                 Severity::Note,
-                "These faces are in no patch yet; assign them to a patch first.".to_string(),
+                Message::new(report::patches::FACES_WITHOUT_PATCH),
             );
             self.history.release_held_selection(&self.selection);
             return;
@@ -661,33 +696,44 @@ impl ViewportApp {
         let mut is_open = true;
         let mut is_assigned = false;
         let mut is_cancelled = false;
-        egui::Window::new("New group")
+        egui::Window::new(text_src::label(labels::patches::NEW_GROUP))
             .id(egui::Id::new("new_group_window"))
             .open(&mut is_open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
+                crate::ui::help::window_area(ui, text_src::help::patch_editor::NEW_GROUP_WINDOW);
                 ui.horizontal(|ui| {
-                    ui.label("Name");
+                    ui.label(text_src::label(labels::common::NAME));
                     let field = ui.add(
                         egui::TextEdit::singleline(&mut window.name)
                             .id(field_id)
                             .desired_width(FIELD_WIDTH)
-                            .hint_text("walls"),
+                            .hint_text(text_src::label(labels::patches::WALLS)),
                     );
                     if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         is_assigned = true;
                     }
                 });
                 ui.label(
-                    egui::RichText::new(format!("For {}", window.patches.join(", ")))
-                        .small()
-                        .weak(),
+                    egui::RichText::new(
+                        Message::new(labels::patches::FOR_PATCHES)
+                            .with_text(
+                                "patches",
+                                text_src::joined_names(&window.patches, report::common::LIST_COMMA)
+                                    .expect("not empty"),
+                            )
+                            .resolve(),
+                    )
+                    .small()
+                    .weak(),
                 );
                 ui.horizontal(|ui| {
-                    is_assigned |= ui.button("Assign").clicked();
-                    is_cancelled = ui.button("Cancel").clicked();
+                    is_assigned |= ui
+                        .button(text_src::label(labels::patches::ASSIGN))
+                        .clicked();
+                    is_cancelled = ui.button(text_src::label(labels::common::CANCEL)).clicked();
                 });
             });
         if !is_open || is_cancelled {
@@ -700,8 +746,10 @@ impl ViewportApp {
         }
         let window = self.patching.new_group.clone().expect("checked above");
         let Some(group) = parse_groups(&window.name).into_iter().next() else {
-            self.notices
-                .post(Severity::Warning, "A group needs a name.".to_string());
+            self.notices.post(
+                Severity::Warning,
+                Message::new(report::patches::GROUP_NAME_MISSING),
+            );
             return;
         };
         self.patching.new_group = None;
@@ -727,18 +775,29 @@ impl ViewportApp {
         if patches.is_empty() {
             self.notices.post(
                 Severity::Note,
-                "These faces are in no patch yet; assign them to a patch first.".to_string(),
+                Message::new(report::patches::FACES_WITHOUT_PATCH),
             );
             return;
         }
         let commands = commands_to_add_to_group(&document.model, patches, group);
         if commands.is_empty() {
-            self.notices
-                .post(Severity::Note, format!("Already in group {group}."));
+            self.notices.post(
+                Severity::Note,
+                Message::new(report::patches::ALREADY_IN_GROUP).with("group", group),
+            );
             return;
         }
-        let text = format!("{} put into group {group}.", patches.join(", "));
-        if self.apply_edit(&format!("Assign group {group}"), commands) {
+        let text = Message::new(report::patches::PATCHES_GROUPED)
+            .with_text(
+                "patches",
+                text_src::joined_names(patches.iter(), report::common::LIST_COMMA)
+                    .expect("not empty"),
+            )
+            .with("group", group);
+        if self.apply_edit(
+            Message::new(status::step::ASSIGN_GROUP).with("group", group),
+            commands,
+        ) {
             self.notices.post(Severity::Note, text);
         }
     }
@@ -797,14 +856,19 @@ impl ViewportApp {
                 };
                 let name = name.to_string();
                 let commands = commands_to_delete_patch(&document.model, &name);
-                if self.apply_edit(&format!("Delete patch {name}"), commands) {
+                if self.apply_edit(
+                    Message::new(status::step::DELETE_PATCH).with("name", &name),
+                    commands,
+                ) {
                     let default = self
                         .document
                         .as_ref()
                         .map_or_else(String::new, |d| default_patch_name(&d.model));
                     self.notices.post(
                         Severity::Note,
-                        format!("Patch {name} deleted; its faces go to {default}."),
+                        Message::new(report::patches::PATCH_DELETED)
+                            .with("name", name)
+                            .with("default", default),
                     );
                 }
             }
@@ -838,9 +902,10 @@ impl ViewportApp {
         let names = self.scene.patch_names();
         let groups = self.scene.group_names();
         let title = match &editor.original {
-            Some(name) => format!("Edit patch {name}"),
-            None => "Edit default patch".to_string(),
-        };
+            Some(name) => Message::new(status::window::patch_editor::TITLE).with("name", name),
+            None => Message::new(status::window::patch_editor::TITLE_DEFAULT_PATCH),
+        }
+        .resolve();
         let mut is_open = true;
         let mut is_applied = false;
         let mut is_cancelled = false;
@@ -852,8 +917,9 @@ impl ViewportApp {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
+                crate::ui::help::window_area(ui, text_src::help::patch_editor::WINDOW);
                 ui.horizontal(|ui| {
-                    ui.label("Name");
+                    ui.label(text_src::label(labels::common::NAME));
                     ui.add(egui::TextEdit::singleline(&mut editor.name).desired_width(FIELD_WIDTH));
                 });
                 let neighbours: Vec<String> = names
@@ -872,21 +938,22 @@ impl ViewportApp {
                 if is_patch {
                     editor.groups.show(ui, "patch_editor", &groups);
                     if editor.patch_type.has_partner_here() {
-                        ui.checkbox(&mut editor.does_couple_partner, "Couple both sides")
-                            .on_hover_text(
-                                "The neighbour gets the same type naming this patch, with the                                  inverse transform; a former partner is freed",
-                            );
+                        ui.checkbox(
+                            &mut editor.does_couple_partner,
+                            text_src::label(labels::patches::COUPLE_BOTH_SIDES),
+                        )
+                        .help(help::patch_editor::COUPLE_BOTH_SIDES);
                     }
                 } else {
                     ui.label(
-                        egui::RichText::new("Faces in no patch go to this patch.")
+                        egui::RichText::new(text_src::label(labels::patches::FACES_IN_NO_PATCH_GO))
                             .small()
                             .weak(),
                     );
                 }
                 ui.horizontal(|ui| {
-                    is_applied = ui.button("Apply").clicked();
-                    is_cancelled = ui.button("Cancel").clicked();
+                    is_applied = ui.button(text_src::label(labels::common::APPLY)).clicked();
+                    is_cancelled = ui.button(text_src::label(labels::common::CANCEL)).clicked();
                 });
             });
         if !is_open || is_cancelled {
@@ -927,7 +994,10 @@ impl ViewportApp {
                 editor.groups.groups.clone(),
                 editor.does_couple_partner,
             )
-            .map(|edit| (format!("Edit patch {name}"), edit.commands, edit.notes)),
+            .map(|edit| {
+                let label = Message::new(status::step::EDIT_PATCH).with("name", &name);
+                (label, edit.commands, edit.notes)
+            }),
             None => match patch_name_problem(&document.model, &name, None) {
                 Some(problem) => Err(problem),
                 None => {
@@ -937,7 +1007,7 @@ impl ViewportApp {
                         patch_type,
                     });
                     Ok((
-                        "Edit default patch".to_string(),
+                        Message::new(status::step::EDIT_DEFAULT_PATCH),
                         vec![ModelCommand::set_settings(settings)],
                         Vec::new(),
                     ))
@@ -946,7 +1016,7 @@ impl ViewportApp {
         };
         match result {
             Ok((label, commands, notes)) => {
-                if self.apply_edit(&label, commands) {
+                if self.apply_edit(label, commands) {
                     self.patching.editor = None;
                     if let TargetChoice::Existing(target) = &self.patching.dialog.target
                         && editor.original.as_ref() == Some(target)
@@ -954,7 +1024,9 @@ impl ViewportApp {
                         self.patching.dialog.target = TargetChoice::Existing(name);
                     }
                     if !notes.is_empty() {
-                        self.notices.post(Severity::Note, notes.join(" "));
+                        let message = diagnostics::joined_sentences(notes);
+                        self.notices
+                            .post(Severity::Note, message.expect("notes are not empty"));
                     }
                 }
             }
@@ -989,7 +1061,7 @@ impl ViewportApp {
             Some(transform) => editor.patch_type.set_transform(&transform),
             None => self.notices.post(
                 Severity::Note,
-                "Both patches need faces in blocks to work the transform out.".to_string(),
+                Message::new(report::patches::BOTH_PATCHES_NEED_FACES),
             ),
         }
     }

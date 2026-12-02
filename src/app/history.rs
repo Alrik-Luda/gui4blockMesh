@@ -25,6 +25,7 @@ use crate::project::check_reports;
 use crate::project::geometry::CaseGeometry;
 use crate::selection::Selection;
 use crate::viewport::scene::{Highlight, ModelScene, ProjectionCache, ProjectionPreview};
+use text_src::{Message, StatusId, labels, report, status};
 
 /// Seconds an undo or redo may run before a banner says that it is still working.
 pub(super) const BUSY_BANNER_DELAY_S: f64 = 3.0;
@@ -36,8 +37,8 @@ const JOB_POLL_S: f32 = 0.05;
 /// What a running job is doing, shared with its worker thread.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct JobProgress {
-    /// The label of the step being processed.
-    pub current_label: String,
+    /// The name of the step being processed.
+    pub current_label: Option<Message<StatusId>>,
     /// Steps finished so far.
     pub n_done: usize,
     /// Steps in the job.
@@ -50,20 +51,25 @@ impl JobProgress {
     /// The banner text: `Undoing: Move points`, or `Undoing: Move points (3/12)` when the
     /// step is one of several; after the last step, the refresh of the view and check.
     pub(super) fn banner_text(&self) -> String {
-        let verb = if self.is_undo { "Undoing" } else { "Redoing" };
-        if self.n_done >= self.n_total {
-            return format!("{verb}: updating the view and the check");
-        }
-        if self.n_total == 1 {
-            format!("{verb}: {}", self.current_label)
-        } else {
-            format!(
-                "{verb}: {} ({}/{})",
-                self.current_label,
-                self.n_done + 1,
-                self.n_total
-            )
-        }
+        let step = self
+            .current_label
+            .clone()
+            .unwrap_or_else(|| Message::new(status::step::SELECTION));
+        let message = match (self.n_done >= self.n_total, self.n_total == 1, self.is_undo) {
+            (true, _, true) => Message::new(status::progress::UNDOING_REFRESH),
+            (true, _, false) => Message::new(status::progress::REDOING_REFRESH),
+            (false, true, true) => Message::new(status::progress::UNDOING).with_text("step", step),
+            (false, true, false) => Message::new(status::progress::REDOING).with_text("step", step),
+            (false, false, is_undo) => Message::new(if is_undo {
+                status::progress::UNDOING_OF
+            } else {
+                status::progress::REDOING_OF
+            })
+            .with_text("step", step)
+            .with("n", self.n_done + 1)
+            .with("n_total", self.n_total),
+        };
+        message.resolve()
     }
 }
 
@@ -136,7 +142,7 @@ fn run_job(
             history.next_redo_label()
         };
         if let Ok(mut shared) = progress.lock() {
-            shared.current_label = next_label.unwrap_or_default().to_string();
+            shared.current_label = next_label;
             shared.n_done = k;
         }
         let outcome = if is_undo {
@@ -191,12 +197,12 @@ impl ViewportApp {
         };
         let n_steps = n_steps.min(available);
         if n_steps == 0 {
-            let text = if is_undo {
-                "Nothing to undo."
+            let message = Message::new(if is_undo {
+                report::history::NOTHING_TO_UNDO
             } else {
-                "Nothing to redo."
-            };
-            self.notices.post(Severity::Note, text.to_string());
+                report::history::NOTHING_TO_REDO
+            });
+            self.notices.post(Severity::Note, message);
             return;
         }
         let history = std::mem::take(&mut self.history);
@@ -246,9 +252,7 @@ impl ViewportApp {
             Ok(result) => result,
             Err(_) => {
                 self.history = EditHistory::new(&self.selection);
-                let message = "Undo or redo failed; the model is as it was, but the history \
-                               was lost."
-                    .to_string();
+                let message = Message::new(report::history::UNDO_FAILED);
                 self.notices.post(Severity::Error, message.clone());
                 self.reports
                     .push(Report::new(Severity::Error, ReportSource::Program, message));
@@ -269,17 +273,29 @@ impl ViewportApp {
             self.hovered = None;
             self.is_title_stale = true;
         }
-        let (word, action) = if is_undo {
-            ("Undone", InputAction::Undo)
+        let (nothing_id, single_id, several_id, action) = if is_undo {
+            (
+                report::history::NOTHING_TO_UNDO,
+                report::history::UNDONE,
+                report::history::UNDONE_STEPS,
+                InputAction::Undo,
+            )
         } else {
-            ("Redone", InputAction::Redo)
+            (
+                report::history::NOTHING_TO_REDO,
+                report::history::REDONE,
+                report::history::REDONE_STEPS,
+                InputAction::Redo,
+            )
         };
-        let text = match result.outcomes.as_slice() {
-            [] => format!("Nothing to {}.", if is_undo { "undo" } else { "redo" }),
-            [single] => format!("{word}: {}{}.", single.label, self.key_hint(ctx, action)),
-            several => format!("{word} {} steps.", several.len()),
+        let message = match result.outcomes.as_slice() {
+            [] => Message::new(nothing_id),
+            [single] => Message::new(single_id)
+                .with_text("step", single.label.clone())
+                .with("hint", self.key_hint(ctx, action)),
+            several => Message::new(several_id).with("n_steps", several.len()),
         };
-        self.notices.post(Severity::Note, text);
+        self.notices.post(Severity::Note, message);
     }
 
     /// Intercepts the undo and redo keys among this frame's `key_actions`: a press starts a
@@ -371,17 +387,20 @@ impl ViewportApp {
         self.history_scrolled_to = Some(position);
         let mut target = None;
         let mut is_open = true;
-        egui::Window::new("History")
+        egui::Window::new(text_src::label(labels::history::HISTORY))
+            .id(egui::Id::new("history_window"))
             .open(&mut is_open)
             .collapsible(false)
             .default_width(280.0)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
+                crate::ui::help::window_area(ui, text_src::help::history::WINDOW);
                 ui.label(
-                    egui::RichText::new(format!(
-                        "Click a step to go back or forward to it. The last {} steps are kept.",
-                        self.history.limit()
-                    ))
+                    egui::RichText::new(
+                        Message::new(status::window::history::INTRO)
+                            .with("n_kept", self.history.limit())
+                            .resolve(),
+                    )
                     .weak(),
                 );
                 ui.separator();
@@ -389,14 +408,21 @@ impl ViewportApp {
                     .max_height(360.0)
                     .show(ui, |ui| {
                         if ui
-                            .selectable_label(position == 0, "Start (oldest kept state)")
+                            .selectable_label(
+                                position == 0,
+                                text_src::label(labels::history::START_OLDEST_KEPT_STATE),
+                            )
                             .clicked()
                         {
                             target = Some(0);
                         }
                         for (index, label) in labels.iter().enumerate() {
                             let is_done = index < position;
-                            let mut text = egui::RichText::new(format!("{}. {label}", index + 1));
+                            let row_text = Message::new(status::window::history::ROW)
+                                .with("n", index + 1)
+                                .with_text("step", label.clone())
+                                .resolve();
+                            let mut text = egui::RichText::new(row_text);
                             if !is_done {
                                 text = text.weak();
                             }
@@ -432,7 +458,7 @@ mod tests {
     #[test]
     fn the_banner_names_the_step_and_counts_only_for_several() {
         let mut progress = JobProgress {
-            current_label: "Move points".to_string(),
+            current_label: Some(Message::new(status::step::MOVE_POINTS)),
             n_done: 0,
             n_total: 1,
             is_undo: true,

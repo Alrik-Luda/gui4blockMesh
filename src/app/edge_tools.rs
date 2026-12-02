@@ -29,7 +29,8 @@ use crate::viewport::camera::{CameraState, DEFAULT_FOCAL_LENGTH_PX};
 use crate::viewport::panes::PaneId;
 use crate::viewport::scene::{Hovered, ProjectionPreview, SELECTION_COLOUR};
 use crate::viewport::{rect_centre, screen_position};
-use diagnostics::{Severity, count_text};
+use diagnostics::Severity;
+use text_src::{Message, labels, report, status};
 
 /// Half the width of a handle diamond, in points (times the gizmo size).
 const HANDLE_HALF_WIDTH_PX: f32 = 5.5;
@@ -153,7 +154,7 @@ impl ViewportApp {
         if edges.is_empty() {
             self.notices.post(
                 Severity::Note,
-                "Pick the edges to shape first (the line filter helps).".to_string(),
+                Message::new(report::edges::PICK_EDGES_TO_SHAPE),
             );
             return;
         }
@@ -182,25 +183,25 @@ impl ViewportApp {
         if n == 0 {
             self.notices.post(
                 Severity::Note,
-                format!(
-                    "The picked edges are {} already.",
-                    kind.label().to_lowercase()
-                ),
+                Message::new(report::edges::EDGES_SHAPED_ALREADY)
+                    .with("shape", kind.label().to_lowercase()),
             );
             return;
         }
-        let what = count_text(n, "edge", "edges");
-        if self.apply_edit(&format!("Edge shape: {}", kind.label()), commands) {
-            let hint = if kind == ShapeKind::Straight {
-                String::new()
+        if self.apply_edit(
+            Message::new(status::step::EDGE_SHAPE).with("shape", kind.label()),
+            commands,
+        ) {
+            let message_id = if kind == ShapeKind::Straight {
+                report::edges::SHAPE_MADE
             } else {
-                " Its diamonds are control points: drag one to slide it along the edge, or pick it \
-                 and move it with M (F2 to type the shape)."
-                    .to_string()
+                report::edges::SHAPE_MADE_CURVED
             };
             self.notices.post(
                 Severity::Note,
-                format!("{what} made {}.{hint}", kind.label().to_lowercase()),
+                Message::new(message_id)
+                    .with_text("edges", Message::new(report::count::EDGES).with("n", n))
+                    .with("shape", kind.label().to_lowercase()),
             );
         }
     }
@@ -212,9 +213,9 @@ impl ViewportApp {
         let [(a, b)] = edges.as_slice() else {
             self.notices.post(
                 Severity::Note,
-                format!(
-                    "Pick one shaped edge to copy from; {} picked.",
-                    count_text(edges.len(), "edge is", "edges are")
+                Message::new(report::edges::PICK_ONE_SHAPED_EDGE).with_text(
+                    "edges",
+                    Message::new(report::count::EDGES_ARE).with("n", edges.len()),
                 ),
             );
             return;
@@ -226,19 +227,16 @@ impl ViewportApp {
         if n == 0 {
             self.notices.post(
                 Severity::Note,
-                "No matching edge changes: the edge belongs to no block, or they have its shape \
-                 already."
-                    .to_string(),
+                Message::new(report::edges::NO_MATCHING_EDGES),
             );
             return;
         }
-        if self.apply_edit("Copy edge shape", commands) {
+        if self.apply_edit(Message::new(status::step::COPY_EDGE_SHAPE), commands) {
             self.notices.post(
                 Severity::Note,
-                format!(
-                    "The shape went to {} (the other edges of its direction, carried through \
-                     the sides they share).",
-                    count_text(n, "matching edge", "matching edges")
+                Message::new(report::edges::SHAPE_COPIED).with_text(
+                    "edges",
+                    Message::new(report::count::MATCHING_EDGES).with("n", n),
                 ),
             );
         }
@@ -256,12 +254,8 @@ impl ViewportApp {
                 .collect()
         });
         if names.is_empty() {
-            self.notices.post(
-                Severity::Note,
-                "There is no geometry to project onto: the dictionary's geometry section is \
-                 empty."
-                    .to_string(),
-            );
+            self.notices
+                .post(Severity::Note, Message::new(report::edges::NO_GEOMETRY));
             return;
         }
         self.edge_tools.project_window = Some(ProjectWindow {
@@ -290,15 +284,17 @@ impl ViewportApp {
     fn project_preview_note(&self) -> Option<String> {
         let window = self.edge_tools.project_window.as_ref()?;
         if window.is_curve {
-            return Some("No preview: curve geometry is not read yet.".to_string());
+            return Some(Message::new(status::window::project_edges::NO_PREVIEW_CURVE).resolve());
         }
         if self.is_reading_geometry() {
-            return Some("No preview yet: the geometry is still being read.".to_string());
+            return Some(Message::new(status::window::project_edges::NO_PREVIEW_READING).resolve());
         }
         let preview = ProjectionPreview::new(&self.geometry, &self.projection_cache);
-        preview
-            .missing(&self.project_window_names()?)
-            .map(|why| format!("No preview: {why}."))
+        preview.missing(&self.project_window_names()?).map(|why| {
+            Message::new(status::window::project_edges::NO_PREVIEW)
+                .with_text("why", why)
+                .resolve()
+        })
     }
 
     /// Where blockMesh would put the edges of the open Project edges window on the geometry
@@ -359,38 +355,54 @@ impl ViewportApp {
             return;
         };
         let (mut is_open, mut is_applied, mut is_cancelled) = (true, false, false);
-        egui::Window::new("Project edges")
+        egui::Window::new(text_src::label(labels::edge_tools::PROJECT_EDGES))
             .id(egui::Id::new("project_edges_window"))
             .open(&mut is_open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
+                crate::ui::help::window_area(ui, text_src::help::edge_shape::PROJECT_WINDOW);
                 ui.label(
-                    egui::RichText::new(format!(
-                        "{} onto geometry. The viewport shows where blockMesh will put them; it \
-                         looks no farther from an edge than the edge is long.",
-                        count_text(window.edges.len(), "edge", "edges")
-                    ))
+                    egui::RichText::new(
+                        Message::new(status::window::project_edges::INTRO)
+                            .with_text(
+                                "edges",
+                                Message::new(report::count::EDGES).with("n", window.edges.len()),
+                            )
+                            .resolve(),
+                    )
                     .small()
                     .weak(),
                 );
                 ui.horizontal(|ui| {
-                    ui.radio_value(&mut window.is_curve, false, "onto surfaces (project)");
-                    ui.radio_value(&mut window.is_curve, true, "onto a curve (projectCurve)");
+                    ui.radio_value(
+                        &mut window.is_curve,
+                        false,
+                        text_src::label(labels::edge_tools::ONTO_SURFACES_PROJECT),
+                    );
+                    ui.radio_value(
+                        &mut window.is_curve,
+                        true,
+                        text_src::label(labels::edge_tools::ONTO_CURVE_PROJECTCURVE),
+                    );
                 });
                 let combo = |ui: &mut egui::Ui, label: &str, value: &mut String, salt, can_skip| {
                     ui.horizontal(|ui| {
                         ui.label(label);
                         egui::ComboBox::from_id_salt(salt)
                             .selected_text(if value.is_empty() {
-                                "(none)"
+                                text_src::label(labels::common::NONE)
                             } else {
                                 value.as_str()
                             })
                             .show_ui(ui, |ui| {
                                 if can_skip {
-                                    ui.selectable_value(value, String::new(), "(none)");
+                                    ui.selectable_value(
+                                        value,
+                                        String::new(),
+                                        text_src::label(labels::common::NONE),
+                                    );
                                 }
                                 for name in &names {
                                     ui.selectable_value(value, name.clone(), name);
@@ -398,11 +410,17 @@ impl ViewportApp {
                             });
                     });
                 };
-                combo(ui, "Geometry", &mut window.first, "project_first", false);
+                combo(
+                    ui,
+                    text_src::label(labels::edge_tools::GEOMETRY),
+                    &mut window.first,
+                    "project_first",
+                    false,
+                );
                 if !window.is_curve {
                     combo(
                         ui,
-                        "and (intersection)",
+                        text_src::label(labels::edge_tools::AND_INTERSECTION),
                         &mut window.second,
                         "project_second",
                         true,
@@ -412,8 +430,10 @@ impl ViewportApp {
                     ui.label(egui::RichText::new(note).small().weak());
                 }
                 ui.horizontal(|ui| {
-                    is_applied = ui.button("Project").clicked();
-                    is_cancelled = ui.button("Cancel").clicked();
+                    is_applied = ui
+                        .button(text_src::label(labels::edge_tools::PROJECT))
+                        .clicked();
+                    is_cancelled = ui.button(text_src::label(labels::common::CANCEL)).clicked();
                 });
             });
         if !is_open || is_cancelled {
@@ -448,14 +468,16 @@ impl ViewportApp {
             DVec3::Z,
         );
         let n = commands.len();
-        if n > 0 && self.apply_edit("Project edges", commands) {
+        if n > 0 && self.apply_edit(Message::new(status::step::PROJECT_EDGES), commands) {
             self.notices.post(
                 Severity::Note,
-                format!(
-                    "{} projected onto {}.",
-                    count_text(n, "edge", "edges"),
-                    names.join(" and ")
-                ),
+                Message::new(report::edges::EDGES_PROJECTED)
+                    .with_text("edges", Message::new(report::count::EDGES).with("n", n))
+                    .with_text(
+                        "geometry",
+                        text_src::joined_names(&names, report::common::LIST_AND)
+                            .expect("not empty"),
+                    ),
             );
         }
     }
@@ -763,7 +785,7 @@ impl ViewportApp {
             .then(|| drag.preview.refusal.clone())
             .flatten();
         if let Some(refusal) = refusal {
-            let text = self.refusal_text("Shape edge", &refusal);
+            let text = self.refusal_text(&Message::new(status::step::SHAPE_EDGE), &refusal);
             self.notices.post(Severity::Warning, text);
         }
         if self.has_live_check() {
@@ -793,13 +815,17 @@ impl ViewportApp {
             command_to_set_shape(&document.model, drag.edge.0, drag.edge.1, &drag.shape_now)
                 .into_iter()
                 .collect();
-        self.apply_edit_with_policy("Shape edge", commands, drag.preview.policy);
+        self.apply_edit_with_policy(
+            Message::new(status::step::SHAPE_EDGE),
+            commands,
+            drag.preview.policy,
+        );
         if let Some(refusal) = &drag.preview.refusal {
-            let text = format!(
-                "Stopped where the relations allow. {}",
-                self.refusal_text("Shape edge", refusal)
+            let message = Message::new(report::relations::STOPPED_WHERE_ALLOWED).with_text(
+                "refusal",
+                self.refusal_text(&Message::new(status::step::SHAPE_EDGE), refusal),
             );
-            self.notices.post(Severity::Warning, text);
+            self.notices.post(Severity::Warning, message);
         }
     }
 
@@ -844,35 +870,69 @@ impl ViewportApp {
         let mut choice = None;
         let shown = response.context_menu(|ui| match (&handle, &shape) {
             (Some(_), Some(shape)) if interior_points(shape).is_some() => {
-                if ui.button("Insert a point before").clicked() {
+                if ui
+                    .button(text_src::label(labels::edge_tools::INSERT_POINT_BEFORE))
+                    .clicked()
+                {
                     choice = Some(EdgeMenuChoice::InsertBefore);
                 }
-                if ui.button("Insert a point after").clicked() {
+                if ui
+                    .button(text_src::label(labels::edge_tools::INSERT_POINT_AFTER))
+                    .clicked()
+                {
                     choice = Some(EdgeMenuChoice::InsertAfter);
                 }
-                if ui.button("Delete point").clicked() {
+                if ui
+                    .button(text_src::label(labels::edge_tools::DELETE_POINT))
+                    .clicked()
+                {
                     choice = Some(EdgeMenuChoice::Delete);
                 }
             }
             (Some(_), Some(_)) => {
-                if ui.button("Flip to the other side").clicked() {
+                if ui
+                    .button(text_src::label(labels::edge_tools::FLIP_TO_OTHER_SIDE))
+                    .clicked()
+                {
                     choice = Some(EdgeMenuChoice::Flip);
                 }
             }
             _ => {
                 ui.label(
-                    egui::RichText::new(count_text(edges.len(), "edge", "edges"))
-                        .small()
-                        .weak(),
+                    egui::RichText::new(
+                        Message::new(report::count::EDGES)
+                            .with("n", edges.len())
+                            .resolve(),
+                    )
+                    .small()
+                    .weak(),
                 );
-                ui.menu_button("Edge shape", |ui| {
+                ui.menu_button(text_src::label(labels::edge_tools::EDGE_SHAPE), |ui| {
                     for (label, shape_choice) in [
-                        ("Straight", EdgeShapeChoice::Straight),
-                        ("Arc", EdgeShapeChoice::Arc),
-                        ("Spline", EdgeShapeChoice::Spline),
-                        ("Poly-line", EdgeShapeChoice::PolyLine),
-                        ("B-spline", EdgeShapeChoice::BSpline),
-                        ("Project onto geometry…", EdgeShapeChoice::Project),
+                        (
+                            text_src::label(labels::edge_tools::STRAIGHT),
+                            EdgeShapeChoice::Straight,
+                        ),
+                        (
+                            text_src::label(labels::edge_tools::ARC),
+                            EdgeShapeChoice::Arc,
+                        ),
+                        (
+                            text_src::label(labels::edge_tools::SPLINE),
+                            EdgeShapeChoice::Spline,
+                        ),
+                        (
+                            text_src::label(labels::edge_tools::POLY_LINE),
+                            EdgeShapeChoice::PolyLine,
+                        ),
+                        (
+                            text_src::label(labels::edge_tools::B_SPLINE),
+                            EdgeShapeChoice::BSpline,
+                        ),
+                        (
+                            text_src::label(labels::edge_tools::PROJECT_ONTO_GEOMETRY),
+                            EdgeShapeChoice::Project,
+                        ),
                     ] {
                         if ui.button(label).clicked() {
                             choice = Some(EdgeMenuChoice::Shape(shape_choice));
@@ -882,31 +942,42 @@ impl ViewportApp {
                 if ui
                     .add_enabled(
                         edges.len() == 1,
-                        egui::Button::new("Copy to the matching edges"),
+                        egui::Button::new(text_src::label(
+                            labels::edge_tools::COPY_TO_MATCHING_EDGES,
+                        )),
                     )
                     .clicked()
                 {
                     choice = Some(EdgeMenuChoice::CopyToMatching);
                 }
                 if ui
-                    .add_enabled(edges.len() == 1, egui::Button::new("Edit edge…"))
+                    .add_enabled(
+                        edges.len() == 1,
+                        egui::Button::new(text_src::label(labels::edge_tools::EDIT_EDGE)),
+                    )
                     .clicked()
                 {
                     choice = Some(EdgeMenuChoice::EditEdge);
                 }
                 ui.separator();
-                ui.menu_button("Add relation", |ui| {
+                ui.menu_button(text_src::label(labels::edge_tools::ADD_RELATION), |ui| {
                     if let Some(kind) = relation_kind_buttons(ui, "edge_menu", &kinds) {
                         choice = Some(EdgeMenuChoice::AddRelation(kind));
                     }
                 });
-                if ui.button("Lock in place").clicked() {
+                if ui
+                    .button(text_src::label(labels::common::LOCK_IN_PLACE))
+                    .clicked()
+                {
                     choice = Some(EdgeMenuChoice::LockInPlace);
                 }
-                if ui.button("Unlock").clicked() {
+                if ui.button(text_src::label(labels::common::UNLOCK)).clicked() {
                     choice = Some(EdgeMenuChoice::Unlock);
                 }
-                if ui.button("Relations and locks…").clicked() {
+                if ui
+                    .button(text_src::label(labels::edge_tools::RELATIONS_AND_LOCKS))
+                    .clicked()
+                {
                     choice = Some(EdgeMenuChoice::ShowRelations);
                 }
             }
@@ -953,21 +1024,24 @@ impl ViewportApp {
         };
         let (label, changed) = match choice {
             EdgeMenuChoice::InsertBefore => (
-                "Insert edge point",
+                status::step::INSERT_EDGE_POINT,
                 with_point_inserted(start, end, &shape, index),
             ),
             EdgeMenuChoice::InsertAfter => (
-                "Insert edge point",
+                status::step::INSERT_EDGE_POINT,
                 with_point_inserted(start, end, &shape, index + 1),
             ),
-            EdgeMenuChoice::Delete => ("Delete edge point", with_point_removed(&shape, index)),
-            _ => ("Flip arc", flipped_arc(start, end, &shape)),
+            EdgeMenuChoice::Delete => (
+                status::step::DELETE_EDGE_POINT,
+                with_point_removed(&shape, index),
+            ),
+            _ => (status::step::FLIP_ARC, flipped_arc(start, end, &shape)),
         };
         let commands: Vec<ModelCommand> =
             command_to_set_shape(&document.model, edge.0, edge.1, &changed)
                 .into_iter()
                 .collect();
-        self.apply_edit(label, commands);
+        self.apply_edit(Message::new(label), commands);
     }
 
     /// Edit > Delete with only control points picked: they leave their edges (an arc's
@@ -1001,13 +1075,13 @@ impl ViewportApp {
             commands.extend(command_to_set_shape(model, edge[0], edge[1], &shape));
         }
         let n = picked.len();
-        if self.apply_edit("Delete control points", commands) {
+        if self.apply_edit(Message::new(status::step::DELETE_CONTROL_POINTS), commands) {
             self.selection.clear();
             self.notices.post(
                 Severity::Note,
-                format!(
-                    "{} deleted.",
-                    count_text(n, "control point", "control points")
+                Message::new(report::edges::CONTROL_POINTS_DELETED).with_text(
+                    "control_points",
+                    Message::new(report::count::CONTROL_POINTS).with("n", n),
                 ),
             );
         }

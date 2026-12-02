@@ -118,7 +118,7 @@ fn settings_default_then_round_trip() {
     assert_eq!(UserSettings::default().autosave_interval_seconds, 300);
     let settings = UserSettings {
         default_scaling: Scaling::Units("mm".into()),
-        locale: "de".into(),
+        language: "de".into(),
         ..UserSettings::default()
     };
     store.save_settings(&settings).unwrap();

@@ -1,6 +1,6 @@
 # Getting started
 
-_Last changed: 2026-11-30_
+_Last changed: 2026-12-02_
 
 ## Installing
 
@@ -28,13 +28,18 @@ version.
 The welcome screen offers to open a dictionary, open a case folder, or start a new one,
 empty or from a template; it also lists the dictionaries you opened recently.
 
+![The welcome screen](images/tools/files-start-screen.png)
+
 - **Open a dictionary** (`Ctrl+O`): any `blockMeshDict`.
 - **Open a case folder** (`Ctrl+Shift+O`): choose the folder that holds `system/`. The
   program finds `system/blockMeshDict`, the region dictionaries `system/<region>/blockMeshDict`
   and the older `constant/polyMesh/blockMeshDict`, and asks which one if there are several.
+
+  ![Choosing among the dictionaries of a case](images/tools/files-case-choice.png)
 - **New blockMeshDict** (`Ctrl+N`): an empty dictionary, written where you choose (for
   example `system/blockMeshDict` of a new case folder) and opened at once. Build it with
   Mesh > Create; the reports remind you until it has its first block, which blockMesh needs.
+  [Create a basic mesh](workflows.md#create-a-basic-mesh) goes on from there.
 - **New from a template**: a box, channel, O-grid, pipe or wedge, written where you choose
   and opened at once.
 
@@ -43,6 +48,8 @@ the dictionary names are read from the case's `constant/geometry` folder (or
 `constant/triSurface`, where OpenFOAM 14 still looks for them in older cases).
 
 ## Finding your way around
+
+![A dictionary opened, with a point under the cursor](images/tools/view-opened.png)
 
 | Mouse | Does |
 |---|---|
@@ -58,8 +65,18 @@ the dictionary names are read from the case's `constant/geometry` folder (or
 corner. Blender and ParaView users can switch the mouse and keys to what they know in
 Edit > Preferences > Navigation and Keys.
 
+![The quad view](images/tools/view-quad.png)
+
+![The Navigation tab of the preferences](images/tools/preferences-navigation.png)
+
+![The Keys tab of the preferences](images/tools/preferences-keys.png)
+
 `F5`, `F6` and `F7` switch between Skeleton (points and lines), Surface (faces in patch
 colours) and X-ray (see-through). `F4` shows the cell divisions as blockMesh will make them.
+
+![Skeleton](images/tools/view-skeleton.png)
+
+![X-ray](images/tools/view-xray.png)
 
 ## Reports
 
@@ -67,10 +84,14 @@ Problems appear in the reports panel (`F9`) as errors, warnings and notes, while
 errors are what blockMesh would stop on, warnings point at poor cells or doubtful settings.
 Click a report to select and show the element it names.
 
+![An error in the reports panel](images/tools/reports-panel.png)
+
 ## Exporting
 
 `Ctrl+E` checks the model and shows a summary before writing. By default the opened file is
 replaced; its previous version is kept as `blockMeshDict.gui4blockMesh.bak` beside it.
+
+![The export dialog](images/tools/files-export.png)
 
 Then mesh the case in OpenFOAM 14 as usual:
 
@@ -86,6 +107,15 @@ Good to know about the exported file:
   are kept as `// gui4blockMesh ...` comment lines, which blockMesh ignores and
   gui4blockMesh reads back.
 
+## Unexported work
+
+While a dictionary has changes that are not exported, they are saved aside every few
+minutes (Preferences > General, "Autosave every") and when you close it or quit. If the
+program ends without exporting, the next time you open that dictionary it offers to restore
+the work or discard it.
+
+![Restoring unexported work](images/tools/files-recovery.png)
+
 ## Where settings are kept
 
 Preferences (`Ctrl+,`), recent files, remembered views and per-project settings live in
@@ -96,5 +126,8 @@ crashes, a report is written to its `crash-reports` folder; please attach it whe
 ## Next
 
 - [Workflows](workflows.md): step by step through common tasks
-- [Tools](tools.md): every tool and window
+- [Tools](tools.md): every tool and window, with its commands
+- [Reference](reference.md): the full text of every window and command
+- [Glossary](glossary.md): the words of blockMesh and of the program
+- [Reports](reports.md): what each report means and how to fix it
 - [Keys and menus](keys.md)

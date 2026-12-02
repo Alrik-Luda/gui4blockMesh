@@ -12,6 +12,7 @@
 //!
 //! `^` is the cross product, as in OpenFOAM, never exponentiation (use `pow`).
 
+use text_src::{Message, ReportId, report};
 /// Maximum nesting of parentheses and function calls.
 const MAX_DEPTH: usize = 64;
 
@@ -28,20 +29,22 @@ pub(crate) enum ExprValue {
 
 impl ExprValue {
     /// The value as a number; `true` and `false` count as 1 and 0.
-    fn scalar(self, what: &str) -> Result<f64, String> {
+    fn scalar(self, what: &str) -> Result<f64, Message<ReportId>> {
         match self {
             Self::Scalar(s) => Ok(s),
             Self::Bool(b) => Ok(if b { 1.0 } else { 0.0 }),
-            Self::Vector(_) => Err(format!("{what} needs a number, not a vector")),
+            Self::Vector(_) => {
+                Err(Message::new(report::import::calc::NEEDS_NUMBER).with("what", what))
+            }
         }
     }
 
     /// The value as a condition: a boolean, or a number that is not zero.
-    fn truth(self) -> Result<bool, String> {
+    fn truth(self) -> Result<bool, Message<ReportId>> {
         match self {
             Self::Bool(b) => Ok(b),
             Self::Scalar(s) => Ok(s != 0.0),
-            Self::Vector(_) => Err("a vector cannot be a condition".to_string()),
+            Self::Vector(_) => Err(Message::new(report::import::calc::VECTOR_CONDITION)),
         }
     }
 
@@ -60,7 +63,7 @@ impl ExprValue {
 /// # Errors
 /// Returns a message for syntax errors, unknown names, wrong argument counts or types, and
 /// non-finite results.
-pub(crate) fn evaluate(expression: &str) -> Result<ExprValue, String> {
+pub(crate) fn evaluate(expression: &str) -> Result<ExprValue, Message<ReportId>> {
     let mut parser = ExprParser {
         chars: expression.chars().collect(),
         position: 0,
@@ -68,17 +71,18 @@ pub(crate) fn evaluate(expression: &str) -> Result<ExprValue, String> {
     let value = parser.parse_conditional(0)?;
     parser.skip_whitespace();
     if parser.position != parser.chars.len() {
-        return Err(format!("unexpected `{}`", parser.chars[parser.position]));
+        return Err(Message::new(report::import::calc::UNEXPECTED)
+            .with("found", parser.chars[parser.position]));
     }
     if value.is_finite() {
         Ok(value)
     } else {
-        Err("result is not a finite number".to_string())
+        Err(Message::new(report::import::calc::NOT_FINITE))
     }
 }
 
 /// Applies `+ - * / % & ^` to two values.
-fn apply_binary(op: &str, lhs: ExprValue, rhs: ExprValue) -> Result<ExprValue, String> {
+fn apply_binary(op: &str, lhs: ExprValue, rhs: ExprValue) -> Result<ExprValue, Message<ReportId>> {
     use ExprValue::{Scalar, Vector};
     let componentwise = |a: [f64; 3], b: [f64; 3], f: fn(f64, f64) -> f64| {
         Vector([f(a[0], b[0]), f(a[1], b[1]), f(a[2], b[2])])
@@ -93,7 +97,7 @@ fn apply_binary(op: &str, lhs: ExprValue, rhs: ExprValue) -> Result<ExprValue, S
         ("/", Vector(a), s) if !matches!(s, Vector(_)) => {
             let s = s.scalar("`/`")?;
             if s == 0.0 {
-                return Err("division by zero".to_string());
+                return Err(Message::new(report::import::calc::DIVISION_BY_ZERO));
             }
             Ok(Vector(a.map(|c| c / s)))
         }
@@ -103,16 +107,14 @@ fn apply_binary(op: &str, lhs: ExprValue, rhs: ExprValue) -> Result<ExprValue, S
             a[2] * b[0] - a[0] * b[2],
             a[0] * b[1] - a[1] * b[0],
         ])),
-        ("&" | "^", _, _) => Err(format!(
-            "`{op}` needs two vectors{}",
-            if op == "^" {
-                " (it is the cross product; use pow() for powers)"
-            } else {
-                ""
-            }
-        )),
+        ("&" | "^", _, _) => Err(Message::new(if op == "^" {
+            report::import::calc::CROSS_NEEDS_VECTORS
+        } else {
+            report::import::calc::NEEDS_VECTORS
+        })
+        .with("op", op)),
         (_, Vector(_), _) | (_, _, Vector(_)) => {
-            Err(format!("`{op}` does not apply to these vector operands"))
+            Err(Message::new(report::import::calc::VECTOR_OPERANDS).with("op", op))
         }
         _ => {
             let (a, b) = (lhs.scalar(op)?, rhs.scalar(op)?);
@@ -120,23 +122,23 @@ fn apply_binary(op: &str, lhs: ExprValue, rhs: ExprValue) -> Result<ExprValue, S
                 "+" => Ok(Scalar(a + b)),
                 "-" => Ok(Scalar(a - b)),
                 "*" => Ok(Scalar(a * b)),
-                "/" if b == 0.0 => Err("division by zero".to_string()),
+                "/" if b == 0.0 => Err(Message::new(report::import::calc::DIVISION_BY_ZERO)),
                 "/" => Ok(Scalar(a / b)),
-                "%" if b == 0.0 => Err("division by zero".to_string()),
+                "%" if b == 0.0 => Err(Message::new(report::import::calc::DIVISION_BY_ZERO)),
                 "%" => Ok(Scalar(a % b)),
-                _ => Err(format!("unknown operator `{op}`")),
+                _ => Err(Message::new(report::import::calc::UNKNOWN_OPERATOR).with("op", op)),
             }
         }
     }
 }
 
 /// Applies `== != < <= > >=` to two values; vectors compare only for (in)equality.
-fn compare(op: &str, lhs: ExprValue, rhs: ExprValue) -> Result<ExprValue, String> {
+fn compare(op: &str, lhs: ExprValue, rhs: ExprValue) -> Result<ExprValue, Message<ReportId>> {
     if let (ExprValue::Vector(a), ExprValue::Vector(b)) = (lhs, rhs) {
         return match op {
             "==" => Ok(ExprValue::Bool(a == b)),
             "!=" => Ok(ExprValue::Bool(a != b)),
-            _ => Err(format!("`{op}` does not compare vectors")),
+            _ => Err(Message::new(report::import::calc::VECTORS_NOT_COMPARED).with("op", op)),
         };
     }
     let (a, b) = (lhs.scalar(op)?, rhs.scalar(op)?);
@@ -183,7 +185,7 @@ impl ExprParser {
         Some(found)
     }
 
-    fn parse_conditional(&mut self, depth: usize) -> Result<ExprValue, String> {
+    fn parse_conditional(&mut self, depth: usize) -> Result<ExprValue, Message<ReportId>> {
         let condition = self.parse_or(depth)?;
         if self.peek() != Some('?') {
             return Ok(condition);
@@ -199,7 +201,7 @@ impl ExprParser {
         })
     }
 
-    fn parse_or(&mut self, depth: usize) -> Result<ExprValue, String> {
+    fn parse_or(&mut self, depth: usize) -> Result<ExprValue, Message<ReportId>> {
         let mut value = self.parse_and(depth)?;
         while self.take_operator(&["||"]).is_some() {
             let rhs = self.parse_and(depth)?;
@@ -208,7 +210,7 @@ impl ExprParser {
         Ok(value)
     }
 
-    fn parse_and(&mut self, depth: usize) -> Result<ExprValue, String> {
+    fn parse_and(&mut self, depth: usize) -> Result<ExprValue, Message<ReportId>> {
         let mut value = self.parse_equality(depth)?;
         while self.take_operator(&["&&"]).is_some() {
             let rhs = self.parse_equality(depth)?;
@@ -217,7 +219,7 @@ impl ExprParser {
         Ok(value)
     }
 
-    fn parse_equality(&mut self, depth: usize) -> Result<ExprValue, String> {
+    fn parse_equality(&mut self, depth: usize) -> Result<ExprValue, Message<ReportId>> {
         let mut value = self.parse_comparison(depth)?;
         while let Some(op) = self.take_operator(&["==", "!="]) {
             let rhs = self.parse_comparison(depth)?;
@@ -226,7 +228,7 @@ impl ExprParser {
         Ok(value)
     }
 
-    fn parse_comparison(&mut self, depth: usize) -> Result<ExprValue, String> {
+    fn parse_comparison(&mut self, depth: usize) -> Result<ExprValue, Message<ReportId>> {
         let mut value = self.parse_sum(depth)?;
         while let Some(op) = self.take_operator(&["<=", ">=", "<", ">"]) {
             let rhs = self.parse_sum(depth)?;
@@ -235,7 +237,7 @@ impl ExprParser {
         Ok(value)
     }
 
-    fn parse_sum(&mut self, depth: usize) -> Result<ExprValue, String> {
+    fn parse_sum(&mut self, depth: usize) -> Result<ExprValue, Message<ReportId>> {
         let mut value = self.parse_product(depth)?;
         while let Some(op) = self.take_operator(&["+", "-"]) {
             let rhs = self.parse_product(depth)?;
@@ -244,7 +246,7 @@ impl ExprParser {
         Ok(value)
     }
 
-    fn parse_product(&mut self, depth: usize) -> Result<ExprValue, String> {
+    fn parse_product(&mut self, depth: usize) -> Result<ExprValue, Message<ReportId>> {
         let mut value = self.parse_unary(depth)?;
         loop {
             // `&&` belongs to the logical level, so a lone `&` is checked for explicitly.
@@ -263,9 +265,9 @@ impl ExprParser {
         Ok(value)
     }
 
-    fn parse_unary(&mut self, depth: usize) -> Result<ExprValue, String> {
+    fn parse_unary(&mut self, depth: usize) -> Result<ExprValue, Message<ReportId>> {
         if depth > MAX_DEPTH {
-            return Err("expression nested too deeply".to_string());
+            return Err(Message::new(report::import::calc::NESTED_TOO_DEEPLY));
         }
         match self.peek() {
             Some('-') => {
@@ -288,7 +290,7 @@ impl ExprParser {
     }
 
     /// A primary followed by component access: `.x()`, `.y()`, `.z()` or `[i]`.
-    fn parse_postfix(&mut self, depth: usize) -> Result<ExprValue, String> {
+    fn parse_postfix(&mut self, depth: usize) -> Result<ExprValue, Message<ReportId>> {
         let mut value = self.parse_primary(depth)?;
         loop {
             let index = match self.peek() {
@@ -298,7 +300,7 @@ impl ExprParser {
                         Some('x') => 0,
                         Some('y') => 1,
                         Some('z') => 2,
-                        _ => return Err("expected `.x()`, `.y()` or `.z()`".to_string()),
+                        _ => return Err(Message::new(report::import::calc::COMPONENT_EXPECTED)),
                     };
                     self.position += 1;
                     self.expect('(')?;
@@ -310,7 +312,8 @@ impl ExprParser {
                     let index = self.parse_conditional(depth + 1)?.scalar("an index")?;
                     self.expect(']')?;
                     if !(0.0..3.0).contains(&index) || index.fract() != 0.0 {
-                        return Err(format!("index {index} is not 0, 1 or 2"));
+                        return Err(Message::new(report::import::calc::INDEX_OUT_OF_RANGE)
+                            .with("index", index));
                     }
                     index as usize
                 }
@@ -318,12 +321,12 @@ impl ExprParser {
             };
             value = match value {
                 ExprValue::Vector(v) => ExprValue::Scalar(v[index]),
-                _ => return Err("only a vector has components".to_string()),
+                _ => return Err(Message::new(report::import::calc::COMPONENTS_OF_SCALAR)),
             };
         }
     }
 
-    fn parse_primary(&mut self, depth: usize) -> Result<ExprValue, String> {
+    fn parse_primary(&mut self, depth: usize) -> Result<ExprValue, Message<ReportId>> {
         match self.peek() {
             Some('(') => {
                 self.position += 1;
@@ -333,21 +336,21 @@ impl ExprParser {
             }
             Some(c) if c.is_ascii_digit() || c == '.' => self.parse_number(),
             Some(c) if c.is_alphabetic() || c == '_' => self.parse_name(depth),
-            Some(c) => Err(format!("unexpected `{c}`")),
-            None => Err("unexpected end of expression".to_string()),
+            Some(c) => Err(Message::new(report::import::calc::UNEXPECTED).with("found", c)),
+            None => Err(Message::new(report::import::calc::UNEXPECTED_END)),
         }
     }
 
-    fn expect(&mut self, wanted: char) -> Result<(), String> {
+    fn expect(&mut self, wanted: char) -> Result<(), Message<ReportId>> {
         if self.peek() == Some(wanted) {
             self.position += 1;
             Ok(())
         } else {
-            Err(format!("expected `{wanted}`"))
+            Err(Message::new(report::import::calc::EXPECTED).with("wanted", wanted))
         }
     }
 
-    fn parse_number(&mut self) -> Result<ExprValue, String> {
+    fn parse_number(&mut self) -> Result<ExprValue, Message<ReportId>> {
         let start = self.position;
         while self
             .chars
@@ -375,10 +378,10 @@ impl ExprParser {
         let text: String = self.chars[start..self.position].iter().collect();
         text.parse::<f64>()
             .map(ExprValue::Scalar)
-            .map_err(|_| format!("invalid number `{text}`"))
+            .map_err(|_| Message::new(report::import::calc::INVALID_NUMBER).with("text", text))
     }
 
-    fn parse_name(&mut self, depth: usize) -> Result<ExprValue, String> {
+    fn parse_name(&mut self, depth: usize) -> Result<ExprValue, Message<ReportId>> {
         let start = self.position;
         while self
             .chars
@@ -417,7 +420,7 @@ impl ExprParser {
                 }
                 "true" => Ok(ExprValue::Bool(true)),
                 "false" => Ok(ExprValue::Bool(false)),
-                _ => Err(format!("unknown name `{raw}`")),
+                _ => Err(Message::new(report::import::calc::UNKNOWN_NAME).with("name", raw)),
             }
         }
     }
@@ -431,18 +434,18 @@ impl ExprParser {
 ///   `label(x)`;
 /// * a number or a vector: `mag magSqr`; a vector: `normalised` (also `hat`);
 /// * two numbers: `pow atan2 fmod hypot min max`; three numbers: `vector`.
-fn call_function(name: &str, args: &[ExprValue]) -> Result<ExprValue, String> {
+fn call_function(name: &str, args: &[ExprValue]) -> Result<ExprValue, Message<ReportId>> {
     use ExprValue::{Scalar, Vector};
     let one = |f: fn(f64) -> f64| match args {
         [a] => Ok(Scalar(f(a.scalar(&format!("`{name}`"))?))),
-        _ => Err(format!("`{name}` takes 1 argument")),
+        _ => Err(Message::new(report::import::calc::TAKES_ONE_ARGUMENT).with("name", name)),
     };
     let two = |f: fn(f64, f64) -> f64| match args {
         [a, b] => Ok(Scalar(f(
             a.scalar(&format!("`{name}`"))?,
             b.scalar(&format!("`{name}`"))?,
         ))),
-        _ => Err(format!("`{name}` takes 2 arguments")),
+        _ => Err(Message::new(report::import::calc::TAKES_TWO_ARGUMENTS).with("name", name)),
     };
     let length = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     match (name, args) {
@@ -454,13 +457,13 @@ fn call_function(name: &str, args: &[ExprValue]) -> Result<ExprValue, String> {
             y.scalar("`vector`")?,
             z.scalar("`vector`")?,
         ])),
-        ("vector", _) => Err("`vector` takes 3 arguments".to_string()),
+        ("vector", _) => Err(Message::new(report::import::calc::VECTOR_ARGUMENTS)),
         ("mag" | "fabs" | "abs", [Vector(v)]) => Ok(Scalar(length(*v))),
         ("magSqr", [Vector(v)]) => Ok(Scalar(length(*v).powi(2))),
         ("normalised" | "hat", [Vector(v)]) => {
             let l = length(*v);
             if l == 0.0 {
-                Err("a zero vector cannot be normalised".to_string())
+                Err(Message::new(report::import::calc::ZERO_VECTOR_NORMALISED))
             } else {
                 Ok(Vector(v.map(|c| c / l)))
             }
@@ -498,7 +501,7 @@ fn call_function(name: &str, args: &[ExprValue]) -> Result<ExprValue, String> {
         ("max", _) => two(f64::max),
         ("scalar" | "double" | "float", _) => one(|a| a),
         ("label" | "int", _) => one(f64::trunc),
-        _ => Err(format!("unknown function `{name}`")),
+        _ => Err(Message::new(report::import::calc::UNKNOWN_FUNCTION).with("name", name)),
     }
 }
 

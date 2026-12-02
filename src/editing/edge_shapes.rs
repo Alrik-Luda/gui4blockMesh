@@ -20,6 +20,7 @@ use mesh_model::{
     arc_geometry, hex_face_loops, loop_normal, points_along, with_interior_points,
 };
 pub use mesh_model::{handle_points, interior_points, with_handle_moved};
+use text_src::{Message, ReportId, labels, report};
 
 /// `tan(22.5°)`: the sagitta of a quarter circle is half the chord times this.
 const QUARTER_ARC_SAGITTA_SHARE: f64 = 0.414_213_562_373_095;
@@ -72,13 +73,13 @@ impl ShapeKind {
     /// The name shown.
     pub fn label(self) -> &'static str {
         match self {
-            ShapeKind::Straight => "Straight",
-            ShapeKind::Arc => "Arc",
-            ShapeKind::Spline => "Spline",
-            ShapeKind::PolyLine => "Poly-line",
-            ShapeKind::BSpline => "B-spline",
-            ShapeKind::Project => "Projected onto a surface",
-            ShapeKind::ProjectCurve => "Projected onto a curve",
+            ShapeKind::Straight => text_src::label(labels::shapes::STRAIGHT),
+            ShapeKind::Arc => text_src::label(labels::shapes::ARC),
+            ShapeKind::Spline => text_src::label(labels::shapes::SPLINE),
+            ShapeKind::PolyLine => text_src::label(labels::shapes::POLY_LINE),
+            ShapeKind::BSpline => text_src::label(labels::shapes::B_SPLINE),
+            ShapeKind::Project => text_src::label(labels::shapes::PROJECTED_ONTO_SURFACE),
+            ShapeKind::ProjectCurve => text_src::label(labels::shapes::PROJECTED_ONTO_CURVE),
         }
     }
 
@@ -219,12 +220,11 @@ pub fn arc_point_for_radius(
     radius: f64,
     side: DVec3,
     is_long: bool,
-) -> Result<DVec3, String> {
+) -> Result<DVec3, Message<ReportId>> {
     let half_chord = start.distance(end) / 2.0;
     if radius.is_nan() || radius < half_chord {
-        return Err(format!(
-            "The radius must be at least half the edge's length ({half_chord:.6})."
-        ));
+        return Err(Message::new(report::edges::RADIUS_TOO_SMALL)
+            .with("half_chord", format!("{:.6}", half_chord)));
     }
     let rest = (radius * radius - half_chord * half_chord).max(0.0).sqrt();
     let sagitta = if is_long {

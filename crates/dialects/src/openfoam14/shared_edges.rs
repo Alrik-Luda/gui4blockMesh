@@ -14,6 +14,7 @@ use mesh_model::{BlockId, BlockMeshModel, ElementKey, GradingSegment, HEX_EDGE_C
 
 use super::ExportPlan;
 use crate::{Issue, IssueKind, Severity};
+use text_src::{Message, report};
 
 /// Relative tolerance for comparing expansion ratios and fractions.
 const GRADING_TOLERANCE: f64 = 1e-9;
@@ -99,10 +100,12 @@ pub(super) fn check_shared_edges(
             continue;
         };
         for other in others.iter().filter(|u| u.block != first.block) {
-            let what = if first.n_cells != other.n_cells {
-                format!("{} and {} cells", first.n_cells, other.n_cells)
+            let message = if first.n_cells != other.n_cells {
+                Message::new(report::check::SHARED_EDGE_CELLS)
+                    .with("first_cells", first.n_cells)
+                    .with("other_cells", other.n_cells)
             } else if !is_same_grading(&first.grading, &other.grading) {
-                "different grading".to_string()
+                Message::new(report::check::SHARED_EDGE_GRADING)
             } else {
                 continue;
             };
@@ -110,13 +113,11 @@ pub(super) fn check_shared_edges(
                 severity: Severity::Error,
                 kind: IssueKind::SharedEdgeMismatch,
                 subject: Some(ElementKey::Block(other.block)),
-                message: format!(
-                    "Blocks {} and {} share the edge between points {} and {} but give it {what}; blockMesh will fail with inconsistent point locations.",
-                    first.block,
-                    other.block,
-                    plan.label(low),
-                    plan.label(high)
-                ),
+                message: message
+                    .with("first_block", first.block)
+                    .with("other_block", other.block)
+                    .with("low_point", plan.label(low))
+                    .with("high_point", plan.label(high)),
             });
         }
     }

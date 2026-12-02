@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use diagnostics::{Report, ReportSource, Severity, count_text};
+use diagnostics::{Report, ReportSource, Severity};
 use dialects::openfoam14::surface_spec;
 use foam_io::{GeometryFileLocation, find_geometry_file};
 use geometry::{
@@ -18,6 +18,7 @@ use geometry::{
 };
 
 use super::short_path;
+use text_src::{Message, ReportId, report};
 
 /// The surface file extensions a geometry entry can name and the viewport can read.
 pub const SURFACE_FILE_EXTENSIONS: [&str; 2] = ["stl", "obj"];
@@ -45,17 +46,19 @@ pub fn plan_added_surface(
     picked: &Path,
     taken: &[String],
     metres_per_unit: f64,
-) -> Result<AddedSurface, String> {
+) -> Result<AddedSurface, Message<ReportId>> {
     let extension = picked
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     if !SURFACE_FILE_EXTENSIONS.contains(&extension.as_str()) {
-        return Err(format!("{} is not an STL or OBJ file", short_path(picked)));
+        return Err(
+            Message::new(report::geometry::NOT_SURFACE_FILE).with("file", short_path(picked))
+        );
     }
     let file_name = picked
         .file_name()
-        .ok_or("no file was chosen")?
+        .ok_or(Message::new(report::geometry::NO_FILE_CHOSEN))?
         .to_string_lossy()
         .into_owned();
     let folder = foam_io::geometry_folder_of(case_folder);
@@ -66,10 +69,9 @@ pub fn plan_added_surface(
         let is_same =
             is_target(picked) || std::fs::read(picked).ok() == std::fs::read(&target).ok();
         if !is_same {
-            return Err(format!(
-                "a different {file_name} is already in {}; rename one of them",
-                short_path(&folder)
-            ));
+            return Err(Message::new(report::geometry::FILE_NAME_TAKEN)
+                .with("file_name", file_name)
+                .with("folder", short_path(&folder)));
         }
         None
     } else {
@@ -137,7 +139,7 @@ pub enum GeometryState {
     /// Its type is kept as written and not shown (`plate`, `extrudedCircle`, ...).
     NotShown,
     /// It should have a surface but has none; why, as a sentence.
-    Failed(String),
+    Failed(Message<ReportId>),
 }
 
 /// One entry of the dictionary's geometry as the viewport has it.
@@ -247,7 +249,7 @@ fn load_entry(
     reports: &mut Vec<Report>,
 ) -> GeometryState {
     let name = &entry.name;
-    let mut report = |severity: Severity, message: String| {
+    let mut report = |severity: Severity, message: Message<ReportId>| {
         reports.push(Report::new(severity, ReportSource::Geometry, message));
     };
     let (file_name, metres_per_file_unit) = match surface_spec(entry) {
@@ -265,7 +267,9 @@ fn load_entry(
         Err(SpecProblem::Invalid(problem)) => {
             report(
                 Severity::Warning,
-                format!("Geometry `{name}` is not shown: {problem}."),
+                Message::new(report::geometry::NOT_SHOWN)
+                    .with("name", name)
+                    .with_text("problem", problem.clone()),
             );
             return GeometryState::Failed(problem);
         }
@@ -275,14 +279,11 @@ fn load_entry(
         GeometryFileLocation::FoundElsewhere { found, expected } => {
             report(
                 Severity::Warning,
-                format!(
-                    "Geometry `{name}`: {file_name} is in {}, but OpenFOAM 14 looks for {} \
-                     (it reads constant/triSurface only while the case has no \
-                     constant/geometry folder), so blockMesh will not find it. It is shown \
-                     here anyway.",
-                    folder_text(&found),
-                    short_path(&expected)
-                ),
+                Message::new(report::geometry::FOUND_ELSEWHERE)
+                    .with("name", name)
+                    .with("file", &file_name)
+                    .with("folder", folder_text(&found))
+                    .with("expected", short_path(&expected)),
             );
             found
         }
@@ -291,23 +292,19 @@ fn load_entry(
             let (severity, problem) = if is_in_a_case {
                 (
                     Severity::Error,
-                    format!(
-                        "{} does not exist; blockMesh stops when it cannot find it",
-                        expected.display()
-                    ),
+                    Message::new(report::geometry::FILE_MISSING).with("path", expected.display()),
                 )
             } else {
                 (
                     Severity::Warning,
-                    format!(
-                        "the dictionary is not in a case folder, so {file_name} cannot be \
-                         looked up (a case keeps it in constant/geometry)"
-                    ),
+                    Message::new(report::geometry::NOT_IN_CASE).with("file", &file_name),
                 )
             };
             report(
                 severity,
-                format!("Geometry `{name}` is not shown: {problem}."),
+                Message::new(report::geometry::NOT_SHOWN)
+                    .with("name", name)
+                    .with_text("problem", problem.clone()),
             );
             return GeometryState::Failed(problem);
         }
@@ -315,14 +312,18 @@ fn load_entry(
     let file = match read_surface_file(&path) {
         Ok(file) => file,
         Err(error) => {
-            let problem = format!("{file_name} could not be read: {error}");
+            let problem = Message::new(report::geometry::FILE_UNREADABLE)
+                .with("file", &file_name)
+                .with_text("error", error.message());
             let severity = match error {
                 geometry::SurfaceFileError::UnsupportedFormat(_) => Severity::Warning,
                 _ => Severity::Error,
             };
             report(
                 severity,
-                format!("Geometry `{name}` is not shown: {problem}."),
+                Message::new(report::geometry::NOT_SHOWN)
+                    .with("name", name)
+                    .with_text("problem", problem.clone()),
             );
             return GeometryState::Failed(problem);
         }
@@ -330,7 +331,10 @@ fn load_entry(
     for note in &file.notes {
         report(
             Severity::Warning,
-            format!("Geometry `{name}`, {file_name}: {note}"),
+            Message::new(report::geometry::FILE_NOTE)
+                .with("name", name)
+                .with("file", &file_name)
+                .with_text("note", note.clone()),
         );
     }
     let source = SourceFile {
@@ -341,13 +345,15 @@ fn load_entry(
     };
     report(
         Severity::Note,
-        format!(
-            "Geometry `{name}`: read {} ({}, {}) from {}.",
-            file_name,
-            file.format.label(),
-            count_text(source.n_triangles, "triangle", "triangles"),
-            folder_text(&path)
-        ),
+        Message::new(report::geometry::FILE_READ)
+            .with("name", name)
+            .with("file", &file_name)
+            .with("format", file.format.label())
+            .with_text(
+                "triangles",
+                Message::new(report::count::TRIANGLES).with("n", source.n_triangles),
+            )
+            .with("folder", folder_text(&path)),
     );
     GeometryState::Ready {
         surface: Arc::new(Surface::from_triangles(
@@ -428,7 +434,7 @@ mod tests {
         assert_eq!(reports.len(), 1);
         assert_eq!(reports[0].severity, Severity::Note);
         assert_eq!(
-            reports[0].message,
+            reports[0].message.to_string(),
             "Geometry `plate`: read plate.obj (OBJ, 1 triangle) from constant/geometry."
         );
         assert!(geometry.is_for(&case, &entries));
@@ -451,7 +457,7 @@ mod tests {
         let (geometry, reports) = CaseGeometry::load(&case, &entries);
         assert!(geometry.surface("wing").is_some());
         assert_eq!(
-            reports[0].message,
+            reports[0].message.to_string(),
             "Geometry `wing`: read wing.stl (binary STL, 2 triangles) from constant/triSurface."
         );
 
@@ -462,6 +468,7 @@ mod tests {
         assert!(
             reports[0]
                 .message
+                .to_string()
                 .contains("is in constant/triSurface, but OpenFOAM 14 looks for"),
             "{}",
             reports[0].message
@@ -476,17 +483,22 @@ mod tests {
         let (geometry, reports) = CaseGeometry::load(&case, &entries);
         assert!(geometry.surface("gone").is_none());
         assert_eq!(reports[0].severity, Severity::Error);
-        assert!(reports[0].message.contains("blockMesh stops"));
+        assert!(reports[0].message.to_string().contains("blockMesh stops"));
         assert!(
             // The message shows the path with the system's own separators.
             matches!(&geometry.items()[0].state, GeometryState::Failed(why)
-                if why.replace('\\', "/").contains("constant/geometry/gone"))
+                if why.to_string().replace('\\', "/").contains("constant/geometry/gone"))
         );
         let loose = case.join("loose");
         std::fs::create_dir_all(&loose).unwrap();
         let (_, reports) = CaseGeometry::load(&loose, &entries);
         assert_eq!(reports[0].severity, Severity::Warning);
-        assert!(reports[0].message.contains("not in a case folder"));
+        assert!(
+            reports[0]
+                .message
+                .to_string()
+                .contains("not in a case folder")
+        );
         let _ = std::fs::remove_dir_all(&case);
     }
 
@@ -524,7 +536,7 @@ mod tests {
             },
         ];
         let (geometry, reports) = CaseGeometry::load(&case, &entries);
-        let messages: Vec<&str> = reports.iter().map(|r| r.message.as_str()).collect();
+        let messages: Vec<String> = reports.iter().map(|r| r.message.to_string()).collect();
         assert_eq!(
             messages,
             [
@@ -593,7 +605,10 @@ mod tests {
         let outside = scratch_case("added_clash");
         put(&outside, "3d.stl", b"solid other\nendsolid other\n");
         let problem = plan_added_surface(&case, &outside.join("3d.stl"), &[], 1.0).unwrap_err();
-        assert!(problem.contains("a different 3d.stl"), "{problem}");
+        assert!(
+            problem.to_string().contains("a different 3d.stl"),
+            "{problem}"
+        );
         put(&outside, "same/3d.stl", b"solid a\nendsolid a\n");
         assert_eq!(
             plan_added_surface(&case, &outside.join("same/3d.stl"), &[], 1.0)
@@ -605,6 +620,7 @@ mod tests {
         assert!(
             plan_added_surface(&case, &outside.join("notes.txt"), &[], 1.0)
                 .unwrap_err()
+                .to_string()
                 .contains("not an STL or OBJ")
         );
     }

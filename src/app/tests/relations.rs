@@ -8,6 +8,7 @@ use super::*;
 use crate::app::transform::Placement;
 use crate::editing::PointMap;
 use crate::editing::relations::ConflictPolicy;
+use text_src::Message;
 
 /// The variant_units cube (10 mm) and its eight corners in blockMesh order.
 fn cube(ctx: &egui::Context) -> (ViewportApp, [mesh_model::VertexId; 8]) {
@@ -67,12 +68,12 @@ fn a_relation_is_added_for_the_picks_and_undone_in_one_step() {
         "the edge's own 10 mm"
     );
     assert_eq!(
-        app.history.labels().last().map(String::as_str),
+        app.history.labels().last().map(Message::resolve).as_deref(),
         Some("Add relation")
     );
     app.add_relation(RelationKind::FixedLength);
     assert_eq!(
-        app.notice_text(),
+        app.notice_text().as_deref(),
         Some("That relation is there already."),
         "no twin"
     );
@@ -235,7 +236,7 @@ fn a_relation_that_does_not_hold_is_checked_marked_and_solved() {
     assert!(
         app.reports()
             .iter()
-            .any(|r| r.message.contains("does not hold")),
+            .any(|r| r.message.to_string().contains("does not hold")),
         "the check says so"
     );
     app.toggle_relations_window();
@@ -243,7 +244,7 @@ fn a_relation_that_does_not_hold_is_checked_marked_and_solved() {
     app.solve_relation(0);
     assert_eq!(app.relations.met, vec![true]);
     assert_eq!(
-        app.history.labels().last().map(String::as_str),
+        app.history.labels().last().map(Message::resolve).as_deref(),
         Some("Solve relation")
     );
 }
@@ -296,7 +297,10 @@ fn a_curved_edge_and_its_neighbour_offer_tangent_and_the_arc_bends_to_it() {
     arc.shape = mesh_model::LineShape::ArcThroughPoint(
         p1.lerp(p2, 0.5) + (p1 - position(&app, c[0])).normalize() * 0.003,
     );
-    assert!(app.apply_edit("Arc", vec![mesh_model::ModelCommand::set_line(side, arc)]));
+    assert!(app.apply_edit(
+        crate::editing::test_step("Arc"),
+        vec![mesh_model::ModelCommand::set_line(side, arc)]
+    ));
     app.select_explicitly(ElementKind::Line, &both);
     assert!(
         app.applicable_relation_kinds()
@@ -355,7 +359,7 @@ fn the_first_pick_stays_and_the_last_follows() {
     let after: Vec<DVec3> = c.iter().map(|p| position(&app, *p)).collect();
     assert_eq!(before, after);
     assert_eq!(
-        app.history.labels().last().map(String::as_str),
+        app.history.labels().last().map(Message::resolve).as_deref(),
         Some("Swap relation roles")
     );
 }

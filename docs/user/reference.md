@@ -1,0 +1,1238 @@
+# Reference
+
+_Generated for gui4blockMesh 0.2.0_
+
+<!-- Generated from the help texts by a test (src/user_docs.rs); do not edit by hand.
+Rewrite with `GUI4BLOCKMESH_UPDATE_DOCS=1 cargo test -p gui4blockmesh user_docs`. -->
+
+The full text of every window and command, as the Help window shows it, in the order of [Tools](tools.md).
+
+## Files and history
+
+<a id="welcome-window"></a>
+### Welcome screen
+
+_The start screen: start a new mesh, open one, or begin from a template_
+
+The start screen appears while no dictionary is open. Start a new, empty [blockMeshDict](glossary.md#glossary-blockmeshdict) or one from a [template](glossary.md#glossary-template), written where you choose; open a blockMeshDict file; or open a case folder and let its dictionaries be found. Below are the dictionaries you opened recently; click one to open it again, or remove it from the list.
+
+A dictionary opened from a case shows the case's [geometry](glossary.md#glossary-geometry), and the export writes back into it. Reading a mesh from `constant/polyMesh` is planned.
+
+<a id="file_dialog-window"></a>
+### File dialog
+
+_Choose a file or a folder_
+
+The file dialog chooses a file or a folder: type or edit the folder at the top, or go up with the parent folder button; click a folder in the list to go into it, or a file to take its name; when writing, type the file name at the bottom.
+
+<a id="file_dialog-case_choice_window"></a>
+### Which dictionary?
+
+_The case has more than one blockMeshDict: choose the one to open_
+
+A case can hold more than one blockMeshDict: `system/blockMeshDict`, one per [mesh region](glossary.md#glossary-mesh_region) in `system/<region>/`, or an older one in `constant/polyMesh/`. This window lists those found in the case folder; choose the one to open. gui4blockMesh works on one dictionary at a time.
+
+<a id="export-window"></a>
+### Export
+
+_Check what will be written, then write the blockMeshDict_
+
+The export dialog shows what will be written before it is: the target file, the result of the checks, and what else happens. Open it with [Export blockMeshDict…](#command-file-export) (`Ctrl+E`).
+
+If the checks found errors, blockMesh will probably stop on them; they are listed in the reports panel, and the file can be written anyway. A file that is replaced is kept as a backup beside it. Edges and faces that belong to no block can be kept as comments or left out. A dictionary that used variables, `#calc` or `#include` is written with plain numbers; the original stays in the backup. The dictionary of [non-conformal couples](#couples-window) is written beside the blockMeshDict when there are couples.
+
+"Choose another file" writes somewhere else. [Relations](glossary.md#glossary-relation) and locks are written into the dictionary as comments, which blockMesh ignores.
+
+<a id="recovery-window"></a>
+### Recovering unexported work
+
+_Unexported work on this dictionary was autosaved: restore it, or discard it_
+
+While a dictionary has changes that are not exported, gui4blockMesh autosaves them, every few minutes as set in the [Preferences](#preferences-window), and once more when you close the dictionary, open another or quit. This dialog appears when you open a dictionary that has such work waiting.
+
+**Restore it** puts the autosaved work in place of what was read from the file. It counts as unexported, so export it to write it to the file. **Discard it** removes the autosave and keeps what the file holds.
+
+If the file has changed outside gui4blockMesh since the work began, the dialog says so. Restoring then brings back the work as it was in gui4blockMesh, and the next export replaces the file, which is kept as a backup.
+
+The autosave is removed after every export, and when you close with nothing unexported.
+
+<a id="history-window"></a>
+### History
+
+_Every kept step: click one to go back or forward to it_
+
+The History window lists every kept step, from the oldest kept state on, and marks the step you are at. Click a step to go back or forward to it in one go. Open it with [History… (hold the undo key)](#command-edit-history), or by holding the key of [Undo](#command-edit-undo) (`Ctrl+Z`) or [Redo](#command-edit-redo) (`Ctrl+Shift+Z`).
+
+Edits of the mesh and changes of the selection share one history. A run of selection changes with no edit between them counts as one step, so undoing brings back the selection from before the last change, and the next undo the one from before the run. How many steps are kept is set in the [Preferences](#preferences-window); the oldest are forgotten.
+
+<a id="command-file-new_dictionary"></a>
+### New blockMeshDict…
+
+_Start an empty blockMeshDict and choose where it will be written_ \
+Menu: File > New blockMeshDict… · Keys: `Ctrl+N`
+
+Starts a new, empty [blockMeshDict](glossary.md#glossary-blockmeshdict). Choose where it will be written first; then build the mesh with the Create commands, or add a [template](#templates-window).
+
+<a id="command-file-open_dictionary"></a>
+### Open blockMeshDict…
+
+_Open a blockMeshDict file_ \
+Menu: File > Open blockMeshDict… · Keys: `Ctrl+O`
+
+Opens a blockMeshDict file: from `system/`, `system/<region>/`, `constant/polyMesh/`, or a file meant for `blockMesh -dict`. Problems found while reading are listed in the reports panel.
+
+<a id="command-file-open_case"></a>
+### Open case folder…
+
+_Open the blockMeshDict of an OpenFOAM case folder_ \
+Menu: File > Open case folder… · Keys: `Ctrl+Shift+O`
+
+Opens a case folder and finds its blockMeshDict. When there is more than one, the [case choice window](#file_dialog-case_choice_window) asks which to open.
+
+<a id="command-file-export"></a>
+### Export blockMeshDict…
+
+_Check the mesh and write it as a blockMeshDict_ \
+Menu: File > Export blockMeshDict… · Keys: `Ctrl+E`
+
+Checks the mesh and opens the [export dialog](#export-window), which shows what will be written, and where, before it writes the blockMeshDict.
+
+<a id="command-file-close"></a>
+### Close dictionary
+
+_Close the dictionary and go back to the start screen_ \
+Menu: File > Close dictionary · Keys: `Ctrl+W`
+
+Closes the open dictionary and goes back to the start screen. Changes that have not been exported are autosaved first, and offered back in the [recovery dialog](#recovery-window) when you open the dictionary again. A `*` in the window's title shows that there are such changes.
+
+<a id="command-file-quit"></a>
+### Quit
+
+_Close gui4blockMesh_ \
+Menu: File > Quit · Keys: `Ctrl+Q`
+
+Closes gui4blockMesh. As with [Close dictionary](#command-file-close) (`Ctrl+W`), changes that have not been exported are autosaved first and offered back the next time the dictionary opens.
+
+<a id="command-edit-undo"></a>
+### Undo
+
+_Take back the last edit, or the last change to the selection_ \
+Menu: Edit > Undo · Keys: `Ctrl+Z`
+
+Takes back the last edit, or the last change of the selection. Selection changes with no edit between them count as one step. Holding the key opens the [History window](#history-window) instead. On a large mesh, an undo can take a moment; a banner then shows the step being processed.
+
+<a id="command-edit-redo"></a>
+### Redo
+
+_Do again what was last taken back_ \
+Menu: Edit > Redo · Keys: `Ctrl+Shift+Z`, `Ctrl+Y`
+
+Does again the last step that was taken back. Holding the key opens the [History window](#history-window).
+
+<a id="command-edit-history"></a>
+### History… (hold the undo key)
+
+_Show every kept step, to go back or forward to any of them_ \
+Menu: Edit > History… (hold the undo key)
+
+Opens the [History window](#history-window), to go back or forward to any kept step in one go.
+
+## The view
+
+<a id="viewport-window"></a>
+### Viewport
+
+_The mesh in 3D: point at it, click to pick, drag to move the view_
+
+The viewport shows the mesh in 3D. Point at an element to see what it is, click to pick it, and drag to move the view or, with a transform tool on, the selection.
+
+**Picking.** A click picks what is under the pointer, and a click on empty space lets go of everything. Hold Shift while clicking to add an element or take it out again. Right-click an edge for its menu: its shape, giving the shape to the matching edges, the [Edit edge window](#edit_edge-window), and relations and locks.
+
+**Moving the view.** With the shipped mouse layout, a right drag orbits around the point under the pointer, a middle drag pans, and the wheel zooms toward the pointer; hold Shift to make orbiting and panning finer and to fly along the view with the wheel. The left button belongs to the active tool. Layouts like Blender's and ParaView's can be chosen in the [Preferences](#preferences-window).
+
+**Cameras.** [Fit highlight, or all](#command-view-fit) (`F`) fits the selection, [Fit all](#command-view-fit_all) (`Shift+F`) the whole mesh, and [Home view](#command-view-home) (`H`) goes back to the home view. The standard views, such as [Front](#command-view-front) (`Alt+1`) and [Top](#command-view-top) (`Alt+3`), look along the axes. [Quad view (the pane under the cursor alone)](#command-view-quad) (`Space`) shows top, front, right and 3D side by side, like a technical drawing; each pane has its own camera, and the side panes only pan and zoom.
+
+**What is drawn.** [Skeleton (points and lines)](#command-display-skeleton) (`F5`) shows points and lines, [Surface](#command-display-surface) (`F6`) the outer faces in their patch colours, and [X-ray](#command-display-xray) (`F7`) everything see-through. [Cell divisions](#command-display-divisions) (`F4`) draws the cells blockMesh will make on the block faces, with their grading, as a grid. The view cube or view ball in the corner shows which way you are looking; click it to look from a side, edge or corner.
+
+Where several elements lie exactly on top of each other, a small ring marks the [stack](glossary.md#glossary-stack); rest the pointer on it to choose one.
+
+<a id="legend-window"></a>
+### Legend
+
+_What the colours and marks in the view stand for_
+
+The legend lists the [patches](glossary.md#glossary-patch) with the colours of their faces, and the [regions](glossary.md#glossary-cell_zone) when the view colours by region. Patches in a group are listed under it.
+
+Click a row to select its faces or blocks; hold Shift to add them, or take them out again. Right-click a patch row to edit the patch in the [patch editor](#patch_editor-window), put it into a group, start a new group, or delete it. The [default patch](glossary.md#glossary-default_patch) can be edited the same way.
+
+<a id="command-view-fit"></a>
+### Fit highlight, or all
+
+_Fit the selection into the view; with nothing selected, the highlighted elements or all_ \
+Menu: View > Fit highlight, or all · Keys: `F`
+
+Fits the selected elements into the view; with nothing selected, the highlighted ones; with nothing highlighted, the whole mesh.
+
+<a id="command-view-fit_all"></a>
+### Fit all
+
+_Fit the whole mesh into the view_ \
+Menu: View > Fit all · Keys: `Shift+F`
+
+Fits the whole mesh into the view, whatever is selected or highlighted.
+
+<a id="command-view-home"></a>
+### Home view
+
+_Go back to the home view_ \
+Menu: View > Home view · Keys: `H`
+
+Goes back to the home view: looking at the mesh from above one corner, with orbiting by trackball, and the whole mesh fitted into the view.
+
+<a id="command-view-zoom_in"></a>
+### Zoom in
+
+_Zoom in one step toward the middle of the view_ \
+Menu: View > Zoom in · Keys: `Plus`, `Equals`
+
+Zooms in one step toward the middle of the view. The wheel zooms toward the pointer instead.
+
+<a id="command-view-zoom_out"></a>
+### Zoom out
+
+_Zoom out one step_ \
+Menu: View > Zoom out · Keys: `Minus`
+
+Zooms out one step from the middle of the view.
+
+<a id="command-view-front"></a>
+### Front
+
+_Look at the mesh from the front_ \
+Menu: View > Default camera angles > Front · Keys: `Alt+1`
+
+Looks at the mesh from the front. With Y up, that is looking along −Z with X to the right; with Z up, looking along +Y. The up axis is set in the [Preferences](#preferences-window).
+
+<a id="command-view-back"></a>
+### Back
+
+_Look at the mesh from the back_ \
+Menu: View > Default camera angles > Back · Keys: `Alt+Shift+1`
+
+Looks at the mesh from the back, the opposite of the front view.
+
+<a id="command-view-right"></a>
+### Right
+
+_Look at the mesh from the right_ \
+Menu: View > Default camera angles > Right · Keys: `Alt+2`
+
+Looks at the mesh from the right side.
+
+<a id="command-view-left"></a>
+### Left
+
+_Look at the mesh from the left_ \
+Menu: View > Default camera angles > Left · Keys: `Alt+Shift+2`
+
+Looks at the mesh from the left side, the opposite of the right view.
+
+<a id="command-view-top"></a>
+### Top
+
+_Look at the mesh from the top_ \
+Menu: View > Default camera angles > Top · Keys: `Alt+3`
+
+Looks down on the mesh from above, along the up axis.
+
+<a id="command-view-bottom"></a>
+### Bottom
+
+_Look at the mesh from below_ \
+Menu: View > Default camera angles > Bottom · Keys: `Alt+Shift+3`
+
+Looks up at the mesh from below, the opposite of the top view.
+
+<a id="command-view-turn_clockwise"></a>
+### Turn 90° clockwise
+
+_Turn the view a quarter turn clockwise about the viewing direction_ \
+Menu: View > Default camera angles > Turn 90° clockwise
+
+Turns the view a quarter turn clockwise about the viewing direction, like the arrow above the view cube.
+
+<a id="command-view-turn_counter_clockwise"></a>
+### Turn 90° counter-clockwise
+
+_Turn the view a quarter turn counter-clockwise about the viewing direction_ \
+Menu: View > Default camera angles > Turn 90° counter-clockwise
+
+Turns the view a quarter turn counter-clockwise about the viewing direction, like the arrow above the view cube.
+
+<a id="command-view-quad"></a>
+### Quad view (the pane under the cursor alone)
+
+_Switch between one view and four; in four views, show the one under the pointer alone_ \
+Menu: View > Quad view (the pane under the cursor alone) · Keys: `Space`
+
+Switches to four panes: top, front and right, orthographic and aligned to the axes, and the 3D view. In the four panes, it shows the pane under the pointer alone; used again, it goes back to the four. Keys act on the pane under the pointer.
+
+<a id="command-view-orthographic"></a>
+### Orthographic
+
+_Switch between perspective and orthographic projection_ \
+Menu: View > Orthographic · Keys: `O`
+
+Switches between perspective, where far things look smaller, and orthographic projection, where sizes and parallel lines stay true, as in a technical drawing.
+
+<a id="command-view-lock_rotation"></a>
+### Lock rotation
+
+_Stop or allow orbiting; while orbiting is locked, the orbit gesture pans_ \
+Menu: View > Lock rotation · Keys: `Alt+L`
+
+Stops orbiting, or allows it again. While orbiting is locked, the orbit gesture pans instead, which keeps a 2D view from tipping over.
+
+<a id="command-view-next_orbit_mode"></a>
+### Next orbit mode
+
+_Switch to the next orbit mode: trackball, or turntable with X, Y or Z up_ \
+Menu: View > Next orbit mode (keys only) · Keys: `Alt+Shift+L`
+
+Switches how orbiting turns the view: trackball, which turns freely, then turntable with X, Y or Z kept upright.
+
+<a id="command-display-skeleton"></a>
+### Skeleton (points and lines)
+
+_Draw the mesh as points and lines only_ \
+Menu: View > Skeleton (points and lines) · Keys: `F5`
+
+Draws the mesh as points and lines only, with no faces. Everything can be seen and picked.
+
+<a id="command-display-surface"></a>
+### Surface
+
+_Draw the outer faces of the mesh as solid surfaces_ \
+Menu: View > Surface · Keys: `F6`
+
+Draws the outer faces of the mesh as solid surfaces in the colours of their patches, or their regions. Lines and points behind the faces are hidden.
+
+<a id="command-display-xray"></a>
+### X-ray
+
+_Draw the faces see-through, so that blocks inside can be seen and picked_ \
+Menu: View > X-ray · Keys: `F7`
+
+Draws the faces see-through, so that blocks inside the mesh can be seen and picked, and every line and point is drawn. [Internal faces in X-ray](#command-display-internal_faces) (`F8`) adds the faces between blocks.
+
+<a id="command-display-internal_faces"></a>
+### Internal faces in X-ray
+
+_Show or hide the faces between blocks in X-ray_ \
+Menu: View > Internal faces in X-ray · Keys: `F8`
+
+Shows or hides the faces between blocks in X-ray. They are hidden in the other modes.
+
+<a id="command-display-divisions"></a>
+### Cell divisions
+
+_Show or hide the cell divisions on the block faces_ \
+Menu: View > Cell divisions · Keys: `F4`
+
+Shows or hides the cell divisions: on every block face, the grid of cells blockMesh will make, from the block's [cell counts](glossary.md#glossary-cell_count) and [grading](glossary.md#glossary-grading). The points along each edge are placed as blockMesh places them. The cells inside a block are not drawn.
+
+<a id="command-display-colour_by_region"></a>
+### Colour by region
+
+_Colour the outer faces by region instead of by patch, or back_ \
+Menu: View > Colour by region · Keys: `F3`
+
+Colours the outer faces by the [region](glossary.md#glossary-cell_zone) of their block instead of by their patch, and the legend lists the regions. Used again, it goes back to patch colours.
+
+<a id="command-window-fullscreen"></a>
+### Full screen
+
+_Switch full screen on or off_ \
+Menu: View > Full screen · Keys: `F11`
+
+Switches full screen on or off.
+
+<a id="command-window-view_cube"></a>
+### View cube
+
+_Show or hide the view cube_ \
+Menu: View > View cube (keys only)
+
+Shows or hides the view cube in the corner of the 3D view. Click a face, edge or corner of it to look from there, drag it to orbit, and use its arrows to turn the view a quarter turn.
+
+<a id="command-window-axes"></a>
+### 3D view: axes
+
+_Show the axes as the orientation mark of the 3D view_ \
+Menu: View > 3D view: axes (keys only)
+
+Shows small X, Y and Z axes in the corner of the 3D view, turning with the camera, as its orientation mark.
+
+<a id="command-window-view_ball"></a>
+### 3D view: view ball
+
+_Show the view ball as the orientation mark of the 3D view_ \
+Menu: View > 3D view: view ball (keys only)
+
+Shows the view ball in the corner of the 3D view as its orientation mark: a disc with the six axis directions. Click one to look from that axis, again to look from the opposite side; drag the disc to orbit.
+
+<a id="command-window-controls_on_right"></a>
+### Controls on the right
+
+_Swap the sides of the viewport for the controls and the information_ \
+Menu: View > Controls on the right (keys only)
+
+Swaps the two sides of the view: the controls (view cube, gizmos) and the information (legend, tool dialog).
+
+<a id="command-window-transitions"></a>
+### Animated view changes
+
+_Animate camera moves, or jump straight to the new view_ \
+Menu: View > Animated view changes (keys only)
+
+Switches between animated camera moves and jumping straight to the new view.
+
+<a id="command-window-side_views_fixed"></a>
+### Side views shown alone stay fixed
+
+_Keep a side view shown alone fixed, or let rotating it switch to the 3D view_ \
+Menu: View > Side views shown alone stay fixed (keys only)
+
+Decides what orbiting does to a side view (top, front, right) shown alone: keep it fixed, so the orbit gesture pans, or hand over to the 3D view.
+
+## Selecting
+
+<a id="command-selection-filter_auto"></a>
+### Filter: auto
+
+_Pick whatever lies nearest the pointer: point, edge, face or block_ \
+Menu: View > View filters > Filter: auto · Keys: `0`
+
+Sets the selection filter to auto: a click finds a point, else an edge, else a face under the pointer, and the kind found becomes the active kind. Blocks are only found with [Filter: blocks](#command-selection-filter_blocks) (`4`). Holding Shift with a click finds only the active kind, so a Shift-click that misses a point and hits an edge does nothing.
+
+<a id="command-selection-filter_points"></a>
+### Filter: points
+
+_Pick points only_ \
+Menu: View > View filters > Filter: points · Keys: `1`
+
+Sets the selection filter to points: hovering and clicking find only [points](glossary.md#glossary-point), and the other elements are dimmed. Changing the filter changes neither what is selected nor what is implied.
+
+<a id="command-selection-filter_lines"></a>
+### Filter: lines
+
+_Pick edges only_ \
+Menu: View > View filters > Filter: lines · Keys: `2`
+
+Sets the selection filter to edges: hovering and clicking find only [edges](glossary.md#glossary-edge), and the other elements are dimmed.
+
+<a id="command-selection-filter_faces"></a>
+### Filter: faces
+
+_Pick faces only_ \
+Menu: View > View filters > Filter: faces · Keys: `3`
+
+Sets the selection filter to faces: hovering and clicking find only [faces](glossary.md#glossary-face), and the other elements are dimmed.
+
+<a id="command-selection-filter_blocks"></a>
+### Filter: blocks
+
+_Pick blocks only_ \
+Menu: View > View filters > Filter: blocks · Keys: `4`
+
+Sets the selection filter to blocks: hovering and clicking find only [blocks](glossary.md#glossary-block), and the other elements are dimmed. Auto never finds blocks, so this filter is the way to pick them.
+
+<a id="command-tool-box"></a>
+### Box select
+
+_Select with a box, or go back to the select tool_ \
+Menu: Tools > Selection > Box select · Keys: `B`
+
+Starts the box tool, or goes back to the select tool. Drag a box in the view: the elements of the current kind inside it become the selection. Hold Shift while dragging to toggle them instead.
+
+<a id="command-tool-box_toggle"></a>
+### Box select, toggling
+
+_Toggle the selection of what a box encloses, or go back to the select tool_ \
+Menu: Tools > Selection > Box select, toggling · Keys: `Shift+B`
+
+Starts the box tool in toggling mode, or goes back to the select tool. Each element inside the box flips: selected ones are taken out, the others are added. This covers both adding to and taking from the selection.
+
+<a id="command-tool-lasso"></a>
+### Lasso select (later)
+
+_Select with a lasso (not available yet)_ \
+Menu: Tools > Selection > Lasso select (later)
+
+Lasso selection is planned but not available yet.
+
+<a id="command-tool-select"></a>
+### Leave the tool
+
+_Go back to the select tool; in a tool dialog, leave only the dialog; during a drag, cancel only the drag_ \
+Menu: Tools > Leave the tool (keys only) · Keys: `Escape`
+
+Goes back to the select tool, where a click picks what is under the pointer. It does less when there is something smaller to leave: in the [tool dialog](#tool_dialog-window) it only leaves the dialog, and during a drag it only takes the drag back.
+
+<a id="command-selection-all"></a>
+### Select all
+
+_Pick every element of the current kind_ \
+Menu: Tools > Selection > Select all · Keys: `A`
+
+Picks every element of the current kind: every point, edge, face or block, as the filter or the active kind says. What else was picked stays picked. With points, the edges, faces and blocks follow as [implied](glossary.md#glossary-implied_element) elements, and a transform moves the whole mesh.
+
+<a id="command-selection-none"></a>
+### Select none
+
+_Select nothing_ \
+Menu: Tools > Selection > Select none · Keys: `Shift+A`
+
+Clears the selection.
+
+<a id="command-selection-invert"></a>
+### Invert selection
+
+_Pick the elements of the current kind that are not selected, and let go of the rest_ \
+Menu: Tools > Selection > Invert selection · Keys: `I`
+
+Picks the elements of the current kind that are not selected, picked or implied, and lets go of everything else, so that nothing implies the old selection back.
+
+<a id="command-selection-make_explicit"></a>
+### Make implied explicit
+
+_Turn the implied elements of the current kind into picked ones_ \
+Menu: Tools > Selection > Make implied explicit · Keys: `Shift+I`
+
+Turns the [implied](glossary.md#glossary-implied_element) elements of the current kind into picked ones. Tools that work on one kind, such as Assign patch or Extrude, use only picked elements, so this is how to hand them faces or blocks that were implied by their points.
+
+## Moving, rotating, scaling
+
+<a id="tool_dialog-window"></a>
+### Tool dialog
+
+_Type the exact move, rotation or scale of the transform tool_
+
+The tool dialog takes typed values for the transform tools, below the legend. Go into it with [Tool dialog](#command-transform-dialog) (`Tab`).
+
+**Move**, and every tool while the pivot is being edited: x, y and z in the dictionary's units, either as a shift (Δ) or as the absolute position. **Rotate:** an angle in degrees about x, y and z through the pivot, each applied on its own; a positive angle turns counter-clockwise looking down the axis. **Scale:** a factor for x, y and z.
+
+The fields go one after the other; finishing a field applies it, and leaving the dialog without finishing applies nothing. During a drag, the fields show what the drag does. Hold Ctrl while dragging to snap to points, the grid or geometry surfaces when moving, to 15° steps when rotating, and to steps of 0.1 when scaling.
+
+<a id="command-transform-move"></a>
+### Move
+
+_Move the selection, or go back to the select tool_ \
+Menu: Tools > Transform > Move · Keys: `M`
+
+Starts the move tool, or goes back to the select tool. Drag anywhere in the view to move the selected [points](glossary.md#glossary-point) in the plane through the pivot that faces the view, or drag a handle of the gizmo to move along its axis or plane; the tool never moves points in depth where you can't see it. Hold Ctrl to snap to points, the grid or geometry surfaces. Type exact values in the [tool dialog](#tool_dialog-window).
+
+Letting go makes the move a single step to undo; [Leave the tool](#command-tool-select) (`Escape`) during the drag takes it back. Every edit keeps the [relations](glossary.md#glossary-relation) and [locks](glossary.md#glossary-lock), and points projected onto geometry stay where they are.
+
+<a id="command-transform-rotate"></a>
+### Rotate
+
+_Rotate the selection, or go back to the select tool_ \
+Menu: Tools > Transform > Rotate · Keys: `R`
+
+Starts the rotate tool, or goes back to the select tool. A drag turns the selection about the pivot by the angle the pointer turns around it, as in Blender; a handle of the gizmo or an axis lock turns it about one axis. Hold Ctrl for 15° steps. Type exact angles in the [tool dialog](#tool_dialog-window).
+
+<a id="command-transform-scale"></a>
+### Scale
+
+_Scale the selection, or go back to the select tool_ \
+Menu: Tools > Transform > Scale · Keys: `S`
+
+Starts the scale tool, or goes back to the select tool. A drag scales the selection about the pivot by how much the pointer's distance from it changes; a handle of the gizmo or an axis lock scales along one axis only. Hold Ctrl for steps of 0.1. Type exact factors in the [tool dialog](#tool_dialog-window).
+
+<a id="command-transform-lock_x"></a>
+### Lock to X axis
+
+_Lock the transform to the X axis, or free it_ \
+Menu: Tools > Transform > Lock to X axis · Keys: `X`
+
+While a transform tool is on, limits it to the X axis: move along X, rotate about X, scale along X. Used again, it frees the transform. The other axis and plane locks work the same way.
+
+<a id="command-transform-lock_y"></a>
+### Lock to Y axis
+
+_Lock the transform to the Y axis, or free it_ \
+Menu: Tools > Transform > Lock to Y axis · Keys: `Y`
+
+While a transform tool is on, limits it to the Y axis: move along Y, rotate about Y, scale along Y. Used again, it frees the transform.
+
+<a id="command-transform-lock_z"></a>
+### Lock to Z axis
+
+_Lock the transform to the Z axis, or free it_ \
+Menu: Tools > Transform > Lock to Z axis · Keys: `Z`
+
+While a transform tool is on, limits it to the Z axis: move along Z, rotate about Z, scale along Z. Used again, it frees the transform.
+
+<a id="command-transform-lock_yz"></a>
+### Lock to YZ plane
+
+_Lock the transform to the YZ plane, or free it_ \
+Menu: Tools > Transform > Lock to YZ plane · Keys: `Shift+X`
+
+While a transform tool is on, limits it to the YZ plane, leaving X alone. Used again, it frees the transform.
+
+<a id="command-transform-lock_xz"></a>
+### Lock to XZ plane
+
+_Lock the transform to the XZ plane, or free it_ \
+Menu: Tools > Transform > Lock to XZ plane · Keys: `Shift+Y`
+
+While a transform tool is on, limits it to the XZ plane, leaving Y alone. Used again, it frees the transform.
+
+<a id="command-transform-lock_xy"></a>
+### Lock to XY plane
+
+_Lock the transform to the XY plane, or free it_ \
+Menu: Tools > Transform > Lock to XY plane · Keys: `Shift+Z`
+
+While a transform tool is on, limits it to the XY plane, leaving Z alone. Used again, it frees the transform.
+
+<a id="command-transform-edit_pivot"></a>
+### Edit pivot
+
+_Move the pivot instead of the selection, or back_ \
+Menu: Tools > Transform > Edit pivot · Keys: `P`
+
+Switches between moving the selection and moving the pivot. The pivot is where rotating and scaling turn and grow from: the middle of the selection, unless you have moved it. While the pivot is being edited, every transform tool moves the pivot instead of the selection. A moved pivot stays until the selection changes or the transform tools are left.
+
+<a id="command-transform-dialog"></a>
+### Tool dialog
+
+_Go into the tool's dialog at its first field, or out of it_ \
+Menu: Tools > Transform > Tool dialog · Keys: `Tab`
+
+Goes into the [tool dialog](#tool_dialog-window) of the transform tool at its first field, or out of it again, to type an exact shift, angle or factor.
+
+## Creating
+
+<a id="command-create-vertex"></a>
+### Vertex
+
+_Create a point at the placement point_ \
+Menu: Mesh > Create > Vertex · Keys: `Alt+V`
+
+Creates a [point](glossary.md#glossary-point) at the placement point: the middle of the selection, else under the pointer on the plane facing the view, else the point the camera looks at. The new point is selected, so a transform tool can move it at once.
+
+<a id="command-create-edge"></a>
+### Edge
+
+_Create an edge: from two new points, from one point, or between two_ \
+Menu: Mesh > Create > Edge · Keys: `Alt+E`
+
+Creates an [edge](glossary.md#glossary-edge). Between two selected points it joins them; from one selected point it runs to a new point under the pointer; with nothing selected it makes two new points around the placement point, along the axis nearest to the screen's horizontal. New edges are a convenient length on screen, rounded to 1, 2 or 5 times a power of ten. The new edge is selected.
+
+<a id="command-create-face"></a>
+### Face
+
+_Create a face: from nothing, from three or four points, or from edges_ \
+Menu: Mesh > Create > Face · Keys: `Alt+F`
+
+Creates a [face](glossary.md#glossary-face) of three or four corners. Picked points are put in order around their middle. Picked edges are read as a loop: a closed loop of three or four is that face, an open chain of two or three is closed by one more edge, two separate edges are joined into a quad, and a single edge becomes one side of a new square, on the side of the pointer. With nothing selected, it makes a square in the axis plane nearest to the screen.
+
+<a id="command-create-block"></a>
+### Block
+
+_Create a block: from nothing, from eight points, from two faces or from a closed shell_ \
+Menu: Mesh > Create > Block · Keys: `Alt+B`
+
+Creates a [block](glossary.md#glossary-block): from eight selected points; from two picked faces, the block between them; from a closed shell of picked faces, the block they bound; or, with nothing selected, a box at the placement point. Two faces that share an edge, or two triangles, give a wedge: a block with one edge collapsed. The corners are put in a right-handed order.
+
+The new block takes the cell counts and grading of the blocks it shares edges with, and 10 even cells elsewhere. It is selected, and the [Edit block window](#edit_block-window) opens on it.
+
+<a id="command-create-extrude"></a>
+### Extrude faces
+
+_Grow a block out of each picked face, along its normal_ \
+Menu: Mesh > Extrude faces · Keys: `E`
+
+Grows a new [block](glossary.md#glossary-block) out of each picked [face](glossary.md#glossary-face), along its normal: away from its block, or toward you for a face of no block. Faces that share an edge give blocks that share a side. The picked face becomes an internal face, and the new outer face takes its [patch](glossary.md#glossary-patch). Faces between two blocks are left out, with a note.
+
+The new blocks take the cell counts of the blocks below, and 10 cells across. Their outer faces are selected, so a transform tool can move them at once, and the [Edit block window](#edit_block-window) opens on the first new block, with the depth to type.
+
+<a id="command-create-join_automatically"></a>
+### Close faces and blocks automatically
+
+_Close faces and blocks by themselves: an edge that closes a loop makes a face, a face that closes a shell makes a block_ \
+Menu: Edit > Close faces and blocks automatically (keys only)
+
+Switches joining on or off. While it is on, an edge that closes a loop of three or four edges makes their [face](glossary.md#glossary-face), and a face that closes a shell makes the [block](glossary.md#glossary-block) inside, as part of the same step. It is off by default.
+
+<a id="command-edit-delete"></a>
+### Delete
+
+_Delete the picked elements, and what can't exist without them_ \
+Menu: Mesh > Delete · Keys: `Delete`, `Backspace`
+
+Deletes the picked elements, and everything that can't exist without them: a point takes its edges, the faces through it and the blocks on it; an edge takes the faces and blocks it bounds; a face takes the blocks on it. A picked block also takes its faces, edges and corners that nothing else uses, so a neighbour keeps what it shares. Deleted faces leave their patches. It is a single step to undo.
+
+## Editing elements
+
+<a id="edit_block-window"></a>
+### Edit block
+
+_Cell counts, grading and region of the selected block_
+
+The Edit block window sets how a [block](glossary.md#glossary-block) is divided into cells: the [cell count](glossary.md#glossary-cell_count) and the [grading](glossary.md#glossary-grading) in each of its three [directions](glossary.md#glossary-block_direction), x1, x2 and x3, and its [region](glossary.md#glossary-cell_zone). Open it on a selected block with [Edit block…](#command-create-edit_block) or [Edit element…](#command-mesh-edit_element) (`F2`). While it is open, the block shows which way its directions run.
+
+Each direction is one row. With **one ratio**, a single [expansion ratio](glossary.md#glossary-expansion_ratio) grades the whole direction. With **segments**, the direction is cut into [segments](glossary.md#glossary-grading_segment), each with its share of the length, its share of the cells and its own ratio. Under each row the window shows what blockMesh will make of it: how long the direction is, the first and last cell size, and the cells of each segment.
+
+To refine toward a wall, choose segments, type the first cell size after "refine with first cell", and click start, end or both. The window lays out segments that begin with that size at the chosen ends and grow smoothly into a core of even cells. Start is the end at the block's point 0. When neighbouring cells differ in size by more than the checks allow, the row says how steep the steepest step is.
+
+Cell counts and gradings belong to edges, and every block that shares an edge must agree on it. A change therefore carries over to all the blocks connected along that direction; the window says how many follow. If two directions of this block are linked through its neighbours, they need the same count and grading, and the window tells you when they don't.
+
+**Edge grading** shows the four edges of each direction one by one, for a block whose edges are graded differently ([edgeGrading](glossary.md#glossary-simple_edge_grading)). A direction whose edges differ shows "edge by edge" and is kept as it is until you give it one ratio or segments again.
+
+Apply makes all of it a single step to undo. Cancel, or closing the window, leaves the mesh as it was. Right after [Extrude faces](#command-create-extrude) (`E`), the window also shows the depth of the extrusion. A new depth takes effect as soon as you leave the field, as a step of its own.
+
+<a id="edit_face-window"></a>
+### Edit face
+
+_Patch, cell counts and grading of the selected face_
+
+The Edit face window shows one [face](glossary.md#glossary-face). Open it on a selected face with [Edit face…](#command-mesh-edit_face) or [Edit element…](#command-mesh-edit_element) (`F2`).
+
+On the boundary, the first row is the [patch](glossary.md#glossary-patch) the face belongs to; choosing another works like [Assign patch…](#command-mesh-assign_patch) (`P`) for this one face. A face between two blocks lies inside the mesh and has no patch.
+
+Below come the [cell counts](glossary.md#glossary-cell_count) and [grading](glossary.md#glossary-grading) of the two [directions](glossary.md#glossary-block_direction) of its block that lie in the face, as rows like those of the Edit block window. They belong to the block: a change here changes the block, and carries over to the blocks sharing edges with it, as in Edit block. A face that belongs to no block has only the patch row.
+
+Apply makes all of it a single step to undo.
+
+<a id="edit_edge-window"></a>
+### Edit edge
+
+_The grading of one edge_
+
+The Edit edge window shows one [edge](glossary.md#glossary-edge): its shape and, if it belongs to a block, its [grading](glossary.md#glossary-grading). Open it on a selected edge with [Edit edge…](#command-mesh-edit_edge) or [Edit element…](#command-mesh-edit_element) (`F2`).
+
+**Shape:** straight, arc, spline, poly-line, B-spline, or projected onto [geometry](glossary.md#glossary-geometry). An arc is given by a point on it or by its angle and axis; you can also type its radius, or flip it to the other side. Splines, poly-lines and B-splines are given by points along them: add, remove, or spread them evenly. When the edge has matching edges in its block direction, a checkbox offers to give them the same shape.
+
+**Grading:** the same row as a direction in the Edit block window, with one ratio or segments and the presets that refine toward a wall. The arrow on the edge shows which way the grading runs, and Flip turns it round. The cell count is only shown: it belongs to the [block direction](glossary.md#glossary-block_direction), so change it in the Edit block window.
+
+Apply sets the shape on the edge and the grading in every block that uses it, reversed where a block runs the edge the other way, as a single step to undo. A block whose four edges in a direction then differ is written with [edgeGrading](glossary.md#glossary-simple_edge_grading).
+
+An edge that belongs to no block has a shape but no grading.
+
+<a id="command-mesh-edit_element"></a>
+### Edit element…
+
+_Open the editor for what is selected: a block, else a face, else an edge_ \
+Menu: Mesh > Edit element… · Keys: `F2`
+
+Opens the editor that fits the selection: the [Edit block window](#edit_block-window) when a block is selected, else the [Edit face window](#edit_face-window) for a face, else the [Edit edge window](#edit_edge-window) for an edge.
+
+<a id="command-create-edit_block"></a>
+### Edit block…
+
+_Open the Edit block window on the selected block: cell counts, grading, region_ \
+Menu: Mesh > Edit block…
+
+Opens the [Edit block window](#edit_block-window) on the selected [block](glossary.md#glossary-block): its [cell counts](glossary.md#glossary-cell_count), [grading](glossary.md#glossary-grading) and [region](glossary.md#glossary-cell_zone). It needs exactly one block, picked or [implied](glossary.md#glossary-implied_element) by its selected corners.
+
+[Edit element…](#command-mesh-edit_element) (`F2`) opens the editor that fits the selection, whatever it is.
+
+<a id="command-mesh-edit_face"></a>
+### Edit face…
+
+_Open the Edit face window on the selected face: patch, cell counts and grading_ \
+Menu: Mesh > Edit face…
+
+Opens the [Edit face window](#edit_face-window) on the selected [face](glossary.md#glossary-face): its [patch](glossary.md#glossary-patch), and the cell counts and grading of the two block directions that lie in it.
+
+<a id="command-mesh-edit_edge"></a>
+### Edit edge…
+
+_Open the Edit edge window on the selected edge: its grading_ \
+Menu: Mesh > Edit edge…
+
+Opens the [Edit edge window](#edit_edge-window) on the selected [edge](glossary.md#glossary-edge): its shape and its [grading](glossary.md#glossary-grading).
+
+## Edge shapes
+
+<a id="edge_shape-project_window"></a>
+### Project edges
+
+_Choose the geometry the picked edges are projected onto_
+
+The Project edges window chooses the [geometry](glossary.md#glossary-geometry) that the picked edges follow. Open it with [Project onto geometry…](#command-mesh-edge_project).
+
+**Onto surfaces** (`project`) moves each edge onto one surface. With a second surface chosen ("and"), the edge follows the line where the two meet.
+
+**Onto a curve** (`projectCurve`) does the same, but when a surface is an extruded circle, such as a pipe bent along a curve, blockMesh places the edge's points by their position along that curve. That keeps them evenly spread where a plain projection could bunch them up.
+
+blockMesh projects the edges when it builds the mesh. In the view, a projected edge is drawn along the surface while its geometry is shown, and straight and dashed otherwise. The dictionary needs geometry for this; without any, the window says so.
+
+<a id="command-mesh-edge_straight"></a>
+### Straight
+
+_Make the picked edges straight again_ \
+Menu: Mesh > Edge shape > Straight
+
+Makes the picked edges straight lines between their two points again. Straight is what blockMesh assumes, so a straight edge is left out of the `edges` list.
+
+<a id="command-mesh-edge_arc"></a>
+### Arc
+
+_Make the picked edges arcs_ \
+Menu: Mesh > Edge shape > Arc
+
+Makes each picked [edge](glossary.md#glossary-edge) an `arc`: part of a circle through its two points. A new arc bulges away from the blocks. Set its radius, give it by angle and axis, or flip it to the other side in the [Edit edge window](#edit_edge-window). To reshape it in the view, move the diamond on it with [Move](#command-transform-move) (`M`): with the tool on, drag the diamond, or pick it and type the shift. In the select tool, a drag slides the diamond along the arc and leaves the circle as it is.
+
+<a id="command-mesh-edge_spline"></a>
+### Spline
+
+_Make the picked edges splines through points along them_ \
+Menu: Mesh > Edge shape > Spline
+
+Makes each picked edge a `spline`: a smooth curve that passes through every one of its points. To bend it, move the diamonds on the picked edge with [Move](#command-transform-move) (`M`); in the select tool, a drag slides a diamond along the curve instead. Points can also be added, removed and spread in the [Edit edge window](#edit_edge-window).
+
+blockMesh writes it as a Catmull-Rom spline.
+
+<a id="command-mesh-edge_polyline"></a>
+### Poly-line
+
+_Make the picked edges poly-lines through points along them_ \
+Menu: Mesh > Edge shape > Poly-line
+
+Makes each picked edge a `polyLine`: straight pieces from point to point. The cells follow the pieces, so a poly-line has corners where a spline would be smooth. Edit its points like those of a spline.
+
+<a id="command-mesh-edge_bspline"></a>
+### B-spline
+
+_Make the picked edges B-splines near points along them_ \
+Menu: Mesh > Edge shape > B-spline
+
+Makes each picked edge a `BSpline`: a smooth curve that starts and ends at the edge's points but only passes near the points between, which pull it like handles. For the same points it is smoother than a spline, and further from them. Edit its points like those of a spline.
+
+<a id="command-mesh-edge_project"></a>
+### Project onto geometry…
+
+_Project the picked edges onto geometry, chosen in a window_ \
+Menu: Mesh > Edge shape > Project onto geometry…
+
+Opens the [Project edges window](#edge_shape-project_window), to make the picked edges follow [geometry](glossary.md#glossary-geometry): one surface, the line where two surfaces meet, or a curve.
+
+<a id="command-mesh-edge_copy_shape"></a>
+### Copy to the matching edges
+
+_Give the picked edge's shape to the matching edges_ \
+Menu: Mesh > Edge shape > Copy to the matching edges
+
+Gives the shape of the picked edge to the matching edges: the other edges of the same [block direction](glossary.md#glossary-block_direction), in every block that uses the edge. The shape is carried across the block sides the edges share, keeping its place relative to the line between the ends and scaled to each edge's length. A block bent by one curved edge is then bent the same way along all four.
+
+## Relations, locks and anchors
+
+<a id="relations-window"></a>
+### Relations and locks
+
+_The relations between points and edges, and what is locked in place_
+
+The Relations and locks window keeps the shape of the mesh as you edit, like the constraints of a CAD sketch. Open it with [Relations and locks…](#command-mesh-relations).
+
+**Adding.** Pick edges and points, then click a kind under "Add for the picks": along an axis, parallel, perpendicular, collinear, equal length or radius, fixed length or radius, concentric, coradial, tangent, midpoint, coincident, symmetric, and more. The kinds are sorted by what they act on, and each is greyed out until the picks fit it; rest the pointer on it to see what it takes. The first element you pick is the [reference](glossary.md#glossary-relation), which stays; the others follow it. A fixed length or radius starts at the edge's own and can be changed in the list. Adding is refused when it contradicts the relations already there. The right-click menu on an edge offers the same kinds.
+
+**Locking.** Under "Lock the picks", tick the axes whose coordinates the picked elements keep, and for edges, faces and blocks the axes they must not turn about, then click "Lock as ticked". [Lock in place](#command-mesh-lock) locks in every direction at once, and [Unlock](#command-mesh-unlock) takes the locks away. A [lock](glossary.md#glossary-lock) holds against your own edits too, and never breaks.
+
+**Anchoring.** An [anchored](glossary.md#glossary-anchor) point is one no relation moves, though you still can. "Anchor points" anchors the picked points, and "Release anchors" frees them. Points you type or snap into place are anchored as you place them, as long as the Editing page of the [Preferences](#preferences-window) says so, which it does at first.
+
+**The list** shows every relation and lock, whether it is met, and how free its followers still are ([degrees of freedom](glossary.md#glossary-degrees_of_freedom)). Select picks its elements, Solve makes an unmet one hold again, Swap turns its roles round, and Flip chooses the other way of a tangent or pairing. A relation marked over-defined says nothing the others don't already say.
+
+Every edit keeps the relations true. When an edit can't, it is refused with the reason, unless the preference "Edits that conflict with relations" says to break the relations in the way; each broken one is named. In the view, each relation shows a small badge on its edges, with a red rim while it is not met. [Relation marks](#command-display-relation_marks) hides them.
+
+Relations are not part of OpenFOAM: they are written into the blockMeshDict as comments, and come back when you open it again.
+
+<a id="command-mesh-relations"></a>
+### Relations and locks…
+
+_Open or close the Relations and locks window_ \
+Menu: Mesh > Relations > Relations and locks…
+
+Opens the [Relations and locks window](#relations-window), or closes it when it is open: adding [relations](glossary.md#glossary-relation) between the picked points and edges, locking, anchoring, and the list of what there is.
+
+<a id="command-mesh-lock"></a>
+### Lock in place
+
+_Lock the picked elements in place_ \
+Menu: Mesh > Relations > Lock in place
+
+Locks the picked points, edges, faces and blocks in place: every point keeps all three coordinates, and edges, faces and blocks don't turn. A [locked](glossary.md#glossary-lock) element doesn't move, neither by your own edits nor through a relation; an edit that would move it has the locked coordinates put back. To lock only some axes, use the lock row of the [Relations and locks window](#relations-window).
+
+<a id="command-mesh-unlock"></a>
+### Unlock
+
+_Take the locks off the picked elements_ \
+Menu: Mesh > Relations > Unlock
+
+Takes the locks off the picked elements, so that they can move again. It is a single step to undo.
+
+<a id="command-display-relation_marks"></a>
+### Relation marks
+
+_Show or hide the marks of relations and locks_ \
+Menu: View > Relation marks
+
+Shows or hides the small badges that mark [relations](glossary.md#glossary-relation) and [locks](glossary.md#glossary-lock) on the edges.
+
+## Patches and regions
+
+<a id="patch_editor-assign_patch_window"></a>
+### Assign patch
+
+_Put the picked faces into a patch_
+
+Assign patch puts boundary [faces](glossary.md#glossary-face) into [patches](glossary.md#glossary-patch). Open it with [Assign patch…](#command-mesh-assign_patch) (`P`): the selection filter switches to faces, and the window stays open while you pick faces as usual, by clicking or with a box.
+
+Choose the target: an existing patch, or "New patch…", which asks for a name, a [type](glossary.md#glossary-patch_type) and groups. [Assign (in an Assign window)](#command-assign-assign) (`Enter`) puts all picked faces into the target. [Unassign (in an Assign window)](#command-assign-unassign) (`U`) takes them out of their patches, so they go to the [default patch](glossary.md#glossary-default_patch). [New patch or region (in an Assign window)](#command-assign-new) (`N`) starts a new patch at its name field.
+
+Faces between two blocks lie inside the mesh and can't belong to a patch: the window counts them and leaves them out. Right-clicking a face gives the same actions as a menu, and also puts the patches of the picked faces into a group.
+
+Every assignment is a single step to undo, and the checks run at once. [Assign patch…](#command-mesh-assign_patch) (`P`) again closes the window.
+
+<a id="patch_editor-assign_region_window"></a>
+### Assign region
+
+_Put the picked blocks into a region_
+
+Assign region puts [blocks](glossary.md#glossary-block) into [regions](glossary.md#glossary-cell_zone); blockMesh writes each region as a cell zone. Open it with [Assign region…](#command-mesh-assign_region) (`Shift+P`): the selection filter switches to blocks, and the window stays open while you pick blocks as usual.
+
+Choose the target: an existing region, or "New region…" with a name of a single word. [Assign (in an Assign window)](#command-assign-assign) (`Enter`) puts all picked blocks into it, and [Unassign (in an Assign window)](#command-assign-unassign) (`U`) takes them out, so they belong to no region. [New patch or region (in an Assign window)](#command-assign-new) (`N`) starts a new region at its name field.
+
+The region row of the Edit block window does the same for one block. Every assignment is a single step to undo. [Assign region…](#command-mesh-assign_region) (`Shift+P`) again closes the window.
+
+<a id="patch_editor-window"></a>
+### Patch editor
+
+_The name, type and groups of one patch_
+
+The patch editor changes one [patch](glossary.md#glossary-patch): its name, its [type](glossary.md#glossary-patch_type) and the groups it belongs to. Open it from the legend: right-click a patch row and choose Edit…. For the [default patch](glossary.md#glossary-default_patch) it sets the name and type that faces in no patch get. The same menu deletes a patch; its faces then go to the default patch.
+
+A name must be a single word, and no other patch may have it.
+
+[Coupled and mapped types](glossary.md#glossary-coupled_patch) need more than the type word. `cyclic` and `cyclicSlip` name their neighbour patch and the transform between the two sides: automatic, none, rotational or translational. "Work out from the geometry" fills in the rotation or shift that OpenFOAM 14 would find from the faces. "Couple both sides" gives the neighbour the matching type, naming this patch, with the inverse transform, in the same step. The mapped types name the region and patch their values come from; `mappedInternal` samples the cells at a distance along the normals or at an offset, and `mappedExtrudedWall` says which side is the extruded region.
+
+Lengths are typed in the display unit. Apply makes all of it a single step to undo.
+
+<a id="patch_editor-new_group_window"></a>
+### New group
+
+_Name a new group for the patches it was opened for_
+
+Patches can belong to groups (`inGroups`), so that a case can set boundary conditions for the whole group at once instead of patch by patch. This window names a new group for the patches it was opened for: from a patch row in the legend, or from the right-click menu on faces in the Assign patch window, where it takes the patches of the picked faces.
+
+A group name is one word: if you type more, the first word is taken. Assign makes it a single step to undo.
+
+<a id="couples-window"></a>
+### Non-conformal couples
+
+_Join patches whose faces do not match, after blockMesh has run_
+
+Non-conformal couples join two [patches](glossary.md#glossary-patch) whose faces need not match, such as the sliding interface around a rotating part. OpenFOAM 14 does not do this in blockMesh. blockMesh builds the two sides as plain `patch` or `wall`, and the utility createNonConformalCouples couples them afterwards, from `createNonConformalCouplesDict`. The export writes that dictionary beside the blockMeshDict. Open the window with [Non-conformal couples…](#command-mesh-non_conformal_couples).
+
+The window lists the couples and edits one at a time: its name, the owner and neighbour patches, and the transform that carries the neighbour onto the owner, which can be none, rotational or translational, or worked out from the geometry. Each Add, Apply or Remove is a single step to undo. Couples the window can't edit, such as those between mesh regions or with patch fields, are kept as written and counted.
+
+For a couple named `<name>`, the utility adds the patches `<name>_on_<owner>` and `<name>_on_<neighbour>`. The case's fields get their conditions from `#includeEtc "caseDicts/setConstraintTypes"`. [Split (interface)…](#command-mesh-split) can make such a pair of patches with their couple in one go.
+
+<a id="command-mesh-assign_patch"></a>
+### Assign patch…
+
+_Open or close the Assign patch window on the selected faces_ \
+Menu: Mesh > Assign patch… · Keys: `P`
+
+Opens the [Assign patch window](#patch_editor-assign_patch_window), or closes it when it is open. While it is open, the selection filter is set to faces, and the picked faces can be put into a [patch](glossary.md#glossary-patch) or taken out of theirs.
+
+<a id="command-mesh-assign_region"></a>
+### Assign region…
+
+_Open or close the Assign region window on the selected blocks_ \
+Menu: Mesh > Assign region… · Keys: `Shift+P`
+
+Opens the [Assign region window](#patch_editor-assign_region_window), or closes it when it is open. While it is open, the selection filter is set to blocks, and the picked blocks can be put into a [region](glossary.md#glossary-cell_zone) or taken out of theirs.
+
+<a id="command-mesh-non_conformal_couples"></a>
+### Non-conformal couples…
+
+_Open the Non-conformal couples window_ \
+Menu: Mesh > Non-conformal couples…
+
+Opens the [Non-conformal couples window](#couples-window), to join patches whose faces need not match through createNonConformalCouples, after blockMesh has run.
+
+<a id="command-assign-assign"></a>
+### Assign (in an Assign window)
+
+_Put the picked faces or blocks into the chosen patch or region_ \
+Menu: Mesh > Assign (in an Assign window) (keys only) · Keys: `Enter`
+
+In the [Assign patch window](#patch_editor-assign_patch_window), puts every picked boundary face into the chosen patch, or into the new one described there. In the [Assign region window](#patch_editor-assign_region_window), puts every picked block into the chosen region. Either way it is a single step to undo.
+
+<a id="command-assign-unassign"></a>
+### Unassign (in an Assign window)
+
+_Take the picked faces out of their patches, or the picked blocks out of their region_ \
+Menu: Mesh > Unassign (in an Assign window) (keys only) · Keys: `U`
+
+In the [Assign patch window](#patch_editor-assign_patch_window), takes the picked faces out of their patches; they go to the [default patch](glossary.md#glossary-default_patch). In the [Assign region window](#patch_editor-assign_region_window), takes the picked blocks out of their regions, so their cells belong to no cell zone.
+
+<a id="command-assign-new"></a>
+### New patch or region (in an Assign window)
+
+_Start a new patch or region, at its name field_ \
+Menu: Mesh > New patch or region (in an Assign window) (keys only) · Keys: `N`
+
+In an Assign window, chooses a new patch or region as the target and puts the cursor in its name field, ready to type.
+
+## Mesh tools
+
+<a id="replicate-window"></a>
+### Replicate
+
+_Mirror what is selected, or copy it along a direction or about an axis_
+
+Replicate copies what is selected: every selected point, and every line, face and block whose points are all selected. Open it with [Mirror…](#command-mesh-mirror), [Linear…](#command-mesh-linear_pattern) or [Polar…](#command-mesh-polar_pattern); the window can switch between the three.
+
+**Mirror** reflects the selection across a plane, set by a point and a normal. "Remove the original" moves the selection to the mirror side instead of copying it. **Linear** makes copies along a direction, a given spacing apart or "one instance apart", so each copy starts where the one before ends. **Polar** makes copies about an axis, a given angle apart or sharing the full circle evenly; the axis can also come from a picked edge, the line of a straight edge or the axis of an arc. Planes and axes go through a point that you type, take from the pivot, or drag by the round handle in the view; the square handle turns the direction.
+
+The copies keep the shapes of their edges, the cell counts, grading and [region](glossary.md#glossary-cell_zone) of their blocks, and the patches of their faces. Mirrored blocks have their corners reordered so that they are not inside out. Points of a copy that land on existing points are merged into them, so copies that touch form one connected mesh, and a face that ends up between two blocks leaves its patch.
+
+While the window is open, the view shows the copies as faint lines. Apply makes them a single step to undo and selects them.
+
+<a id="merge_points-window"></a>
+### Merge points
+
+_Join the selected points into one, or every pair closer than a tolerance_
+
+Merge points joins the selected [points](glossary.md#glossary-point). Open it with [Merge points…](#command-mesh-merge_points).
+
+Merge them all into one: one of them, which stays where it is; a new point in their middle; or a point at a position you type. Or merge only the pairs closer than a tolerance, among the selected points; where two merge, the one with the lower number stays.
+
+The lines, faces and blocks of the merged points move over to the point that stays, and any that then duplicate one already there are removed. A merge that would collapse a block further than a wedge is refused. Apply makes it a single step to undo.
+
+Points dropped exactly onto another, as a snap does, merge by themselves while "merge coincident points" is on in the preferences.
+
+<a id="subdivide-window"></a>
+### Subdivide tool
+
+_Cut a ring of blocks in two, at a ratio along their edges_
+
+Subdivide cuts [blocks](glossary.md#glossary-block) in two. Switch the tool on with [Subdivide (ring cut)](#command-mesh-subdivide) (`Ctrl+R`), then point at an edge of a block: a ring shows where the cut would run. Click to cut there, or press on the edge and drag along it to move the ring before letting go.
+
+A cut doesn't stop at one block. It runs as a ring through every block that shares a cut edge, across all four edges of that [direction](glossary.md#glossary-block_direction), until it reaches the boundary or closes on itself. blockMesh needs this: a block cut without its neighbour would leave the neighbour one face where it now has two. A ring that would cut an edge twice at different places, or a block in two directions, is refused.
+
+Each cut block keeps its cells: they are shared out at the cell boundary nearest the cut, and the [grading](glossary.md#glossary-grading) is split so that the cells next to the cut keep their size. Curved edges are cut along their curve and keep their shape, and the faces crossed take the patch of the face they came from.
+
+The window can set more than one cut, spread evenly, and cut a picked edge at a typed fraction of its length. Each cut is a single step to undo and selects the new points, so a transform tool can move the ring at once. [Join blocks](#command-mesh-join_blocks) (`Ctrl+J`) undoes a cut.
+
+<a id="split-window"></a>
+### Split
+
+_Split the mesh along a plane into a pair of coincident patches_
+
+Split cuts the mesh along a plane into two sides that touch but don't share points. The faces between them become a pair of [patches](glossary.md#glossary-patch) lying on each other, `<name>_a` on the near side and `<name>_b` on the side the normal points to: an interface for a fan, a baffle or a sliding part. Open it with [Split (interface)…](#command-mesh-split).
+
+Set the plane by the point it passes through and its normal: type them, take the pivot, or drag the handles in the view, the round one to move the plane and the square one to turn it. While the window is open, the view shows the plane and where it would cut. Choose how the pair is coupled: two plain patches, a `cyclic` pair, `mappedWall`s that exchange values, plain walls, or a [non-conformal couple](#couples-window).
+
+Every block the plane crosses is cut the way [Subdivide (ring cut)](#command-mesh-subdivide) (`Ctrl+R`) cuts it. The plane must cross the four edges of one [direction](glossary.md#glossary-block_direction) of each such block, so that both parts stay hexahedra; a block crossed any other way is shown in the warning colour, and Apply refuses and selects it.
+
+Apply makes it a single step to undo. Split is not available while "merge coincident points" is on in the preferences, because the next move would weld the interface shut again.
+
+<a id="templates-window"></a>
+### Templates
+
+_Add a ready-made mesh, sized by the numbers you type in_
+
+The Templates window adds a [ready-made mesh](glossary.md#glossary-template): a box, a channel, O-grids, a pipe or an axisymmetric wedge. Templates still to come are listed greyed out. Choose one, type its sizes and cell counts, and see it described before it is made.
+
+Insert puts it into the open mesh, at the pivot or at a point you type, as a single step to undo, with its blocks selected. From the start screen, a template starts a new dictionary instead, written where you choose, and opens at once. Either way the result is an ordinary mesh of blocks with patches, to edit like any other.
+
+<a id="templates-reorder_window"></a>
+### Reorder vertices
+
+_Choose the order of the corners of the selected block_
+
+Reorder vertices takes the eight corners of a [block](glossary.md#glossary-block) in another order. Nothing moves: only which corner is point 0, and so which way the [directions](glossary.md#glossary-block_direction) x1, x2 and x3 run. The cell counts and grading go with their directions. Open it on one selected block with [Reorder vertices (advanced)…](#command-mesh-reorder_vertices_advanced).
+
+Choose the axis x1 runs along and the axis x2 runs along; x3 follows. A block that is inside out (its corners in a left-handed order) is marked, and "Turn it right side out" mends it without changing anything else. Apply makes it a single step to undo; the window stays on the block.
+
+[Reorder vertices](#command-mesh-reorder_vertices) does the common case for every selected block at once.
+
+<a id="command-mesh-mirror"></a>
+### Mirror…
+
+_Mirror the picked blocks across a plane_ \
+Menu: Mesh > Replicate > Mirror…
+
+Opens the [Replicate window](#replicate-window) to mirror the selection across a plane, as a copy or in place of the original.
+
+<a id="command-mesh-linear_pattern"></a>
+### Linear…
+
+_Copy the picked blocks along a direction_ \
+Menu: Mesh > Replicate > Linear…
+
+Opens the [Replicate window](#replicate-window) to copy the selection along a direction, a spacing apart or one instance apart.
+
+<a id="command-mesh-polar_pattern"></a>
+### Polar…
+
+_Copy the picked blocks about an axis_ \
+Menu: Mesh > Replicate > Polar…
+
+Opens the [Replicate window](#replicate-window) to copy the selection about an axis, an angle apart or around the full circle.
+
+<a id="command-mesh-merge_points"></a>
+### Merge points…
+
+_Open the Merge points window, to join points that lie close together_ \
+Menu: Mesh > Merge points…
+
+Opens the [Merge points window](#merge_points-window), to join the selected points into one, or only those closer than a tolerance.
+
+<a id="command-mesh-subdivide"></a>
+### Subdivide (ring cut)
+
+_Switch the Subdivide tool on or off: cut a ring of blocks in two_ \
+Menu: Mesh > Subdivide (ring cut) · Keys: `Ctrl+R`
+
+Switches the [Subdivide tool](#subdivide-window) on or off. While it is on, pointing at a block edge shows the ring a cut would make; a click or a drag cuts the blocks there in two.
+
+<a id="command-mesh-join_blocks"></a>
+### Join blocks
+
+_Join the two picked blocks into one_ \
+Menu: Mesh > Join blocks · Keys: `Ctrl+J`
+
+Joins the two picked [blocks](glossary.md#glossary-block) into one, when they share a face whose points belong to nothing else: the cells add up, the grading of the joined edges becomes two [segments](glossary.md#glossary-grading_segment), and the side faces join. It undoes a cut made with [Subdivide (ring cut)](#command-mesh-subdivide) (`Ctrl+R`).
+
+<a id="command-mesh-split"></a>
+### Split (interface)…
+
+_Split the mesh along a plane into a pair of coincident patches_ \
+Menu: Mesh > Split (interface)…
+
+Opens the [Split window](#split-window), to cut the mesh along a plane into two sides with a pair of patches between them.
+
+<a id="command-mesh-templates"></a>
+### Templates…
+
+_Open the Templates window, to add a ready-made mesh_ \
+Menu: Mesh > Templates…
+
+Opens the [Templates window](#templates-window), to add a [ready-made mesh](glossary.md#glossary-template) from a few sizes.
+
+<a id="command-mesh-reorder_vertices"></a>
+### Reorder vertices
+
+_Reorder the corners of the selected blocks: right side out, directions near +X, +Y, +Z_ \
+Menu: Mesh > Reorder vertices
+
+Reorders the corners of every selected [block](glossary.md#glossary-block), picked or with all its corners selected: blocks that are inside out are turned right side out, and the [directions](glossary.md#glossary-block_direction) x1, x2 and x3 run as near +X, +Y and +Z as each block allows. Nothing moves, and cell counts and grading go with their directions. It is a single step to undo.
+
+<a id="command-mesh-reorder_vertices_advanced"></a>
+### Reorder vertices (advanced)…
+
+_Open the Reorder vertices window on the selected block, to choose the order_ \
+Menu: Mesh > Reorder vertices (advanced)…
+
+Opens the [Reorder vertices window](#templates-reorder_window) on the one selected block, to choose which axes x1 and x2 run along.
+
+## Geometry
+
+<a id="geometry-window"></a>
+### Geometry
+
+_The geometry surfaces of the dictionary, each shown or hidden_
+
+The Geometry window lists the surfaces of the dictionary's [geometry](glossary.md#glossary-geometry) entries: shapes such as a box, sphere, cylinder or plane, and surface files. Each row says what it was read from and has its own switch for showing it in the view; [Geometry surfaces](#command-display-geometry) (`Alt+G`) shows or hides all of them. Open the window with [Geometry…](#command-display-geometry_window).
+
+A surface file is looked up where OpenFOAM 14 looks for it: in `constant/geometry` if that folder exists, else in `constant/triSurface`. STL files, text or binary, and OBJ files are read. A file that can't be found or read is listed with the reason. Reading happens in the background, so a large file never holds up the window, and it never changes the dictionary.
+
+"Add surface file" takes an STL or OBJ file as a new `triSurface` entry. A file from outside the case is copied into its geometry folder, where blockMesh will find it.
+
+Surfaces are drawn see-through. Points, edges and faces projected onto them are shown where blockMesh will put them, and the move tool snaps to their corners, edges and faces while Ctrl is held.
+
+<a id="command-display-geometry"></a>
+### Geometry surfaces
+
+_Show or hide the geometry surfaces_ \
+Menu: View > Geometry surfaces · Keys: `Alt+G`
+
+Shows or hides the [geometry](glossary.md#glossary-geometry) surfaces of the dictionary. Which surfaces are shown is chosen in the [Geometry window](#geometry-window).
+
+<a id="command-display-geometry_window"></a>
+### Geometry…
+
+_Open or close the Geometry window: the surfaces, each shown or hidden_ \
+Menu: View > Geometry…
+
+Opens or closes the [Geometry window](#geometry-window), which lists the surfaces of the dictionary's [geometry](glossary.md#glossary-geometry) and shows or hides each.
+
+## Checks and reports
+
+<a id="reports-window"></a>
+### Reports panel
+
+_What the checks found: errors, warnings and notes_
+
+The model is checked as you edit, and the reports panel lists what the checks found. [Errors](glossary.md#glossary-report) are what blockMesh would stop on, warnings what it accepts but would probably give a poor or unintended mesh, and notes are information only. The counts in the status bar open the panel.
+
+The checks cover blocks that are broken or inside out, cell counts and grading that neighbouring blocks disagree on, cells that grow too fast or jump in size from one block to the next, patch problems, coupled patches that don't match, and edge shapes blockMesh can't use.
+
+Click a report to select its element and bring it into view. The buttons at the top show or hide each kind of report. Short notices about what was just done, such as "Opened …", appear over the viewport; click one to close it.
+
+<a id="command-window-reports"></a>
+### Reports panel
+
+_Show or hide the reports panel_ \
+Menu: View > Reports panel · Keys: `F9`
+
+Shows or hides the [reports panel](#reports-window).
+
+## Preferences
+
+<a id="preferences-window"></a>
+### Preferences
+
+_How gui4blockMesh looks and works: display, units, navigation, keys, language_
+
+The Preferences window sets how gui4blockMesh looks and works. Every change applies at once. Open it with [Preferences…](#command-edit-preferences) (`Ctrl+Comma`).
+
+**General:** the display unit you see and type in, the unit the dictionary is written in, the significant digits of written coordinates, the OpenFOAM dialect, the language, and how many undo steps are kept. **Appearance:** the theme (dark, light, or as the system is set; dark and light also with high contrast), the size of the gizmos, which side of the view holds the controls, and the view cube and 3D gizmo. **Navigation:** the mouse layout, how orbiting turns, the up axis, and animated view changes. **Editing:** joining faces and blocks automatically, merging coincident points, anchoring placed points, checking while dragging, the cells of a new block, and what happens when an edit conflicts with [relations](glossary.md#glossary-relation). **Keys:** the keymap, and each command's keys.
+
+Your settings apply to every project. On the General and Editing pages, a value can also be set for the open project alone; it is kept in gui4blockMesh's own record of the project, under `~/.gui4blockMesh`, not in the dictionary. A mark next to each row says whose value applies. "Apply as default" makes a page's project values your own, and "Use defaults" makes the project follow yours again. Appearance, navigation and keys are always your own.
+
+While there are changes that are not exported, they are autosaved at the interval set on the General page, and once more on closing; see the [recovery dialog](#recovery-window).
+
+<a id="command-edit-preferences"></a>
+### Preferences…
+
+_Open or close the Preferences: display, units, keys and language_ \
+Menu: Edit > Preferences… · Keys: `Ctrl+Comma`
+
+Opens or closes the [Preferences window](#preferences-window).
+
+## Help
+
+<a id="command-help-show"></a>
+### Help on what is under the pointer
+
+_Show the documentation of what is under the pointer_ \
+Menu: Help > Help on what is under the pointer (keys only) · Keys: `F1`
+
+Opens the Help window on what is under the pointer: a field, a button, a menu item, a window or the view. Where there is nothing with help, it opens the contents.
+
+<a id="command-help-contents"></a>
+### Help contents
+
+_Show the contents of the help: the glossary and every command_ \
+Menu: Help > Help contents
+
+Opens the Help window on its contents: the glossary, the explanations of the reports by family, and every command, menu by menu.

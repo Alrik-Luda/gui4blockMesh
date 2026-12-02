@@ -4,7 +4,7 @@ members = [".", "crates/*"]
 default-members = [".", "crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "GPL-3.0-only"
 authors = ["Alrik Luda"]
@@ -36,6 +36,13 @@ path = "src/lib.rs"
 name = "gui4blockMesh"
 path = "src/main.rs"
 
+# Makes the screenshots of the user documentation: `cargo run --features screenshots --bin
+# screenshots`, on a screen of its own (see docs/development.md).
+[[bin]]
+name = "screenshots"
+path = "src/bin/screenshots.rs"
+required-features = ["screenshots"]
+
 [dependencies]
 diagnostics = { path = "crates/diagnostics" }
 foam_dict = { path = "crates/foam_dict" }
@@ -43,16 +50,20 @@ foam_io = { path = "crates/foam_io" }
 geometry = { path = "crates/geometry" }
 mesh_model = { path = "crates/mesh_model" }
 dialects = { path = "crates/dialects" }
+text_src = { path = "crates/text_src" }
 project_storage = { path = "crates/project_storage" }
 glam.workspace = true
 eframe = { version = "0.36", features = ["glow"] }
 egui = "0.36"
 env_logger = "0.11.12"
+png = { version = "0.18", optional = true }
 
 [features]
 # Keeps the console window of a Windows release build, so that log output, panics and
 # --help can be read. For diagnosing problems on Windows; no effect elsewhere.
 console = []
+# The screenshot driver of the user documentation (src/app/screenshots).
+screenshots = ["dep:png"]
 
 [lints]
 workspace = true

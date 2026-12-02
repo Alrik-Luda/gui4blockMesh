@@ -18,7 +18,8 @@ use crate::editing::regions::{commands_to_set_region, region_names, region_note}
 use crate::selection::{ElementKind, element_key};
 use crate::ui::overlay::{OverlayEdge, OverlayLayout, OverlaySide};
 use crate::viewport::scene::Hovered;
-use diagnostics::{Severity, count_text};
+use diagnostics::Severity;
+use text_src::{Message, labels, report, status};
 
 /// Width of the name field and the dropdown, in points.
 const FIELD_WIDTH: f32 = 150.0;
@@ -155,7 +156,7 @@ impl ViewportApp {
         if blocks.is_empty() {
             self.notices.post(
                 Severity::Note,
-                "Pick the blocks first (the block filter is on).".to_string(),
+                Message::new(report::regions::PICK_BLOCKS_FIRST),
             );
             return false;
         }
@@ -175,10 +176,10 @@ impl ViewportApp {
             return false;
         }
         let label = match region {
-            Some(region) => format!("Assign blocks to {region}"),
-            None => "Unassign blocks".to_string(),
+            Some(region) => Message::new(status::step::ASSIGN_BLOCKS).with("region", region),
+            None => Message::new(status::step::UNASSIGN_BLOCKS),
         };
-        let is_done = self.apply_edit(&label, change.commands);
+        let is_done = self.apply_edit(label, change.commands);
         if is_done {
             self.notices.post(Severity::Note, note);
         }
@@ -205,15 +206,21 @@ impl ViewportApp {
         let (mut is_assign_clicked, mut is_unassign_clicked, mut is_close_clicked) =
             (false, false, false);
         egui::Area::new(id).fixed_pos(place.min).show(ctx, |ui| {
+            crate::ui::help::window_area(ui, text_src::help::patch_editor::ASSIGN_REGION_WINDOW);
             egui::Frame::popup(ui.style())
                 .multiply_with_opacity(0.95)
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.label(egui::RichText::new("Assign region").strong());
+                    ui.label(
+                        egui::RichText::new(text_src::label(labels::regions::ASSIGN_REGION))
+                            .strong(),
+                    );
                     let dialog = &mut self.region_state.dialog;
                     let shown = match &dialog.target {
                         RegionChoice::Existing(name) => name.clone(),
-                        RegionChoice::New => "New region…".to_string(),
+                        RegionChoice::New => {
+                            text_src::label(labels::regions::NEW_REGION).to_string()
+                        }
                     };
                     egui::ComboBox::from_id_salt("region_target")
                         .selected_text(shown)
@@ -229,17 +236,17 @@ impl ViewportApp {
                             ui.selectable_value(
                                 &mut dialog.target,
                                 RegionChoice::New,
-                                "New region…",
+                                text_src::label(labels::regions::NEW_REGION),
                             );
                         });
                     if dialog.target == RegionChoice::New {
                         ui.horizontal(|ui| {
-                            ui.label("Name");
+                            ui.label(text_src::label(labels::common::NAME));
                             let field = ui.add(
                                 egui::TextEdit::singleline(&mut dialog.new_name)
                                     .id(region_name_field_id())
                                     .desired_width(FIELD_WIDTH)
-                                    .hint_text("fluid"),
+                                    .hint_text(text_src::label(labels::regions::FLUID)),
                             );
                             if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                                 is_assign_clicked = true;
@@ -247,20 +254,30 @@ impl ViewportApp {
                         });
                     }
                     ui.horizontal(|ui| {
-                        is_assign_clicked |= ui.button("Assign (Enter)").clicked();
-                        is_unassign_clicked |= ui.button("Unassign (U)").clicked();
-                        is_close_clicked = ui.button("Close").clicked();
+                        is_assign_clicked |= ui
+                            .button(text_src::label(labels::common::ASSIGN_ENTER))
+                            .clicked();
+                        is_unassign_clicked |= ui
+                            .button(text_src::label(labels::common::UNASSIGN_U))
+                            .clicked();
+                        is_close_clicked =
+                            ui.button(text_src::label(labels::common::CLOSE)).clicked();
                     });
                     let status = if n_picked == 0 {
-                        "No blocks picked.".to_string()
+                        Message::new(status::window::regions::NONE_PICKED)
                     } else {
-                        format!("{} picked", count_text(n_picked, "block", "blocks"))
+                        Message::new(status::window::regions::PICKED).with_text(
+                            "blocks",
+                            Message::new(report::count::BLOCKS).with("n", n_picked),
+                        )
                     };
-                    ui.label(egui::RichText::new(status).small().weak());
+                    ui.label(egui::RichText::new(status.resolve()).small().weak());
                     ui.label(
-                        egui::RichText::new("A region is written as the block's cell zone.")
-                            .small()
-                            .weak(),
+                        egui::RichText::new(text_src::label(
+                            labels::regions::REGION_IS_WRITTEN_AS_BLOCK,
+                        ))
+                        .small()
+                        .weak(),
                     );
                 });
         });
@@ -314,22 +331,32 @@ impl ViewportApp {
             .map_or_else(Vec::new, |d| region_names(&d.model));
         let mut choice = None;
         let shown = response.context_menu(|ui| {
-            let what = count_text(blocks.len(), "block", "blocks");
+            let what = Message::new(report::count::BLOCKS)
+                .with("n", blocks.len())
+                .resolve();
             ui.label(egui::RichText::new(what).small().weak());
-            ui.menu_button("Assign region", |ui| {
+            ui.menu_button(text_src::label(labels::regions::ASSIGN_REGION), |ui| {
                 for name in &names {
                     if ui.button(name).clicked() {
                         choice = Some(BlockMenuChoice::Assign(name.clone()));
                     }
                 }
                 if names.is_empty() {
-                    ui.label(egui::RichText::new("(none yet)").weak());
+                    ui.label(
+                        egui::RichText::new(text_src::label(labels::regions::NONE_YET)).weak(),
+                    );
                 }
             });
-            if ui.button("Unassign").clicked() {
+            if ui
+                .button(text_src::label(labels::common::UNASSIGN))
+                .clicked()
+            {
                 choice = Some(BlockMenuChoice::Unassign);
             }
-            if ui.button("New region…").clicked() {
+            if ui
+                .button(text_src::label(labels::regions::NEW_REGION))
+                .clicked()
+            {
                 choice = Some(BlockMenuChoice::NewRegion);
             }
         });

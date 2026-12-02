@@ -1,6 +1,6 @@
 # gui4blockMesh
 
-_Last changed: 2026-11-30_
+_Last changed: 2026-12-02_
 
 A graphical editor for OpenFOAM `blockMeshDict` files. Open an existing dictionary or start
 from a template, build and shape blocks with the mouse, set cell counts, grading and
@@ -33,7 +33,10 @@ Unpack the archive and start the program; there is nothing to install.
   and CAD-like relations between edges.
 - **Checks** the mesh as you work, with the errors blockMesh would stop on and warnings
   about poor cells.
-- **Writes** a clean dictionary, keeping a backup of the file it replaces.
+- **Writes** a clean dictionary, keeping a backup of the file it replaces, and keeps
+  unexported work safe with an autosave.
+- **Explains** itself: a tip on every control, a longer hint when the pointer rests on it,
+  the full text with `F1`, and an explanation of every report.
 
 What works today, what is coming and what is not planned:
 [capabilities](docs/capabilities.md).
@@ -42,7 +45,10 @@ What works today, what is coming and what is not planned:
 
 - [Getting started](docs/user/getting-started.md): installing, opening, exporting
 - [Workflows](docs/user/workflows.md): step-by-step ways to build common meshes
-- [Tools](docs/user/tools.md): every tool and window explained
+- [Tools](docs/user/tools.md): every tool and window, with its commands
+- [Reference](docs/user/reference.md): the full text of every window and command
+- [Glossary](docs/user/glossary.md): the words of blockMesh and of the program
+- [Reports](docs/user/reports.md): what each report means and how to fix it
 - [Keys and menus](docs/user/keys.md): all commands with their keys
 - [Coupled patches](docs/coupled-patches.md): cyclic and mapped patches in OpenFOAM 14
 - [Building from source and contributing](docs/development.md)

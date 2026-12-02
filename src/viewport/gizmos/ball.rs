@@ -10,7 +10,9 @@
 //!
 //! Like the axes gizmo, the ball uses only the camera's rotation.
 
+use crate::ui::help::HelpHover;
 use glam::{DVec2, DVec3};
+use text_src::{HelpMessage, help};
 
 use super::axes::axis_colour;
 use super::{GizmoEvent, show_turn_arrows};
@@ -176,9 +178,11 @@ pub fn show_view_ball(
     if let Some(bubble) = hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         let sign = if bubble.sign > 0.0 { "+" } else { "−" };
-        response
-            .clone()
-            .on_hover_text(format!("Look from {sign}{}", bubble.axis.label()));
+        response.clone().help_message(
+            &HelpMessage::new(help::view_gizmos::LOOK_FROM)
+                .with("sign", sign)
+                .with("axis", bubble.axis.label()),
+        );
     }
 
     if response.dragged() {

@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 use glam::{DQuat, DVec3};
 pub use mesh_model::Axis;
 use mesh_model::{BlockMeshModel, Line, LineShape, ModelCommand, VertexId};
+use text_src::{Message, labels};
 
 /// Where a transform may go: freely in the view plane, along an axis, or in a plane
 /// perpendicular to an axis.
@@ -32,7 +33,11 @@ impl TransformConstraint {
     pub fn label(self) -> Option<String> {
         match self {
             TransformConstraint::Free => None,
-            TransformConstraint::Axis(axis) => Some(format!("{} axis", axis.label())),
+            TransformConstraint::Axis(axis) => Some(
+                Message::new(labels::transform::AXIS_LOCK)
+                    .with("axis", axis.label())
+                    .resolve(),
+            ),
             TransformConstraint::Plane(axis) => Some(axis.plane_label().to_string()),
         }
     }

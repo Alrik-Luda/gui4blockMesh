@@ -16,6 +16,7 @@ use mesh_model::{BlockMeshModel, ModelCommand, Patch};
 use super::apply_to_scratch;
 use super::replicate::{PointMapping, Replica, ReplicaSource, commands_to_copy_from};
 use dialects::Dialect;
+use text_src::{LabelId, Message, ReportId, labels, report};
 
 /// The templates there are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,19 +36,19 @@ pub enum TemplateKind {
 }
 
 /// The templates planned but not built yet, shown greyed with "Add later".
-pub const LATER_TEMPLATES: [&str; 12] = [
-    "Annulus (pipe with an inner wall)",
-    "Sphere (projected onto a sphere)",
-    "Cylinder in a channel",
-    "Backward-facing step",
-    "Pipe bend (arc edges)",
-    "T-junction",
-    "Airfoil C-grid (projected)",
-    "Plate with a hole",
-    "2D cavity (empty patches)",
-    "Nozzle (graded throat)",
-    "Curved duct (spline, polyLine)",
-    "Cyclic periodic channel",
+pub const LATER_TEMPLATES: [LabelId; 12] = [
+    labels::templates::ANNULUS_PIPE_WITH_INNER_WALL,
+    labels::templates::SPHERE_PROJECTED_ONTO_SPHERE,
+    labels::templates::CYLINDER_IN_CHANNEL,
+    labels::templates::BACKWARD_FACING_STEP,
+    labels::templates::PIPE_BEND_ARC_EDGES,
+    labels::templates::T_JUNCTION,
+    labels::templates::AIRFOIL_C_GRID_PROJECTED,
+    labels::templates::PLATE_WITH_HOLE,
+    labels::templates::N_2D_CAVITY_EMPTY_PATCHES,
+    labels::templates::NOZZLE_GRADED_THROAT,
+    labels::templates::CURVED_DUCT_SPLINE_POLYLINE,
+    labels::templates::CYCLIC_PERIODIC_CHANNEL,
 ];
 
 /// The sizes a template is made from (metres; not every template uses every one).
@@ -104,37 +105,28 @@ impl TemplateKind {
     /// Its name.
     pub fn label(self) -> &'static str {
         match self {
-            TemplateKind::Box => "Box",
-            TemplateKind::Channel => "Channel",
-            TemplateKind::OGrid => "O-grid (1 + 4)",
-            TemplateKind::OGridImproved => "O-grid, improved (4 + 8)",
-            TemplateKind::Pipe => "Pipe",
-            TemplateKind::Wedge => "Axisymmetric wedge",
+            TemplateKind::Box => text_src::label(labels::templates::BOX),
+            TemplateKind::Channel => text_src::label(labels::templates::CHANNEL),
+            TemplateKind::OGrid => text_src::label(labels::templates::O_GRID_1_4),
+            TemplateKind::OGridImproved => text_src::label(labels::templates::O_GRID_IMPROVED_4_8),
+            TemplateKind::Pipe => text_src::label(labels::templates::PIPE),
+            TemplateKind::Wedge => text_src::label(labels::templates::AXISYMMETRIC_WEDGE),
         }
     }
 
     /// What it shows of blockMesh, in one line.
     pub fn description(self) -> &'static str {
         match self {
-            TemplateKind::Box => {
-                "One block; inlet, outlet and walls. The smallest valid dictionary."
-            }
+            TemplateKind::Box => text_src::label(labels::templates::ONE_BLOCK_INLET_OUTLET_AND),
             TemplateKind::Channel => {
-                "Three blocks in a row sharing faces; inlet, outlet, walls and sides."
+                text_src::label(labels::templates::THREE_BLOCKS_IN_ROW_SHARING)
             }
-            TemplateKind::OGrid => {
-                "A square core and four blocks with arc edges around it: the standard topology \
-                 for a round section."
-            }
+            TemplateKind::OGrid => text_src::label(labels::templates::SQUARE_CORE_AND_FOUR_BLOCKS),
             TemplateKind::OGridImproved => {
-                "Four core blocks around the middle in a diamond and eight around them: better \
-                 cells than the standard O-grid near the circle."
+                text_src::label(labels::templates::FOUR_CORE_BLOCKS_AROUND_MIDDLE)
             }
-            TemplateKind::Pipe => "The standard O-grid run along z: inlet, outlet and a wall.",
-            TemplateKind::Wedge => {
-                "A 5° slice about the x axis, collapsed on the axis, between two wedge patches: \
-                 axisymmetric flow."
-            }
+            TemplateKind::Pipe => text_src::label(labels::templates::STANDARD_O_GRID_RUN_ALONG),
+            TemplateKind::Wedge => text_src::label(labels::templates::N_5_SLICE_ABOUT_X_AXIS),
         }
     }
 
@@ -492,12 +484,19 @@ boundary (
 ///
 /// # Errors
 /// The dictionary cannot be read (a bug in the template), in words.
-pub fn template_model(kind: TemplateKind, size: &TemplateSize) -> Result<BlockMeshModel, String> {
+pub fn template_model(
+    kind: TemplateKind,
+    size: &TemplateSize,
+) -> Result<BlockMeshModel, Message<ReportId>> {
     let text = kind.dictionary(size);
     dialects::openfoam14::OpenFoam14
         .read(&text, &foam_dict::NoIncludes)
         .map(|imported| imported.model)
-        .map_err(|error| format!("the {} template could not be read: {error:?}", kind.label()))
+        .map_err(|error| {
+            Message::new(report::templates::TEMPLATE_UNREADABLE)
+                .with("template", kind.label())
+                .with_text("error", error.message())
+        })
 }
 
 /// The commands that insert `template` into `model` moved by `offset`: its patches first
@@ -511,7 +510,7 @@ pub fn commands_to_insert(
     template: &BlockMeshModel,
     offset: DVec3,
     tolerance: f64,
-) -> Result<Replica, String> {
+) -> Result<Replica, Message<ReportId>> {
     let mut patches = Vec::new();
     for patch in template.iter_patches() {
         if model.patch(&patch.name).is_none() {
@@ -550,7 +549,7 @@ mod tests {
             let errors: Vec<String> = crate::project::check_reports(&model)
                 .into_iter()
                 .filter(|r| r.severity == diagnostics::Severity::Error)
-                .map(|r| r.message)
+                .map(|r| r.message.to_string())
                 .collect();
             assert!(errors.is_empty(), "{}: {errors:#?}", kind.label());
             let written = dialects::openfoam14::OpenFoam14

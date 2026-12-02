@@ -44,7 +44,8 @@ use crate::viewport::panes::PaneId;
 use crate::viewport::scene::{DisplayMode, SELECTION_COLOUR};
 use crate::viewport::{clip_segment_at_near_plane, rect_centre, screen_position};
 use ::geometry::SnapKind;
-use diagnostics::{Severity, count_text};
+use diagnostics::Severity;
+use text_src::{Message, StatusId, labels, report, status};
 
 /// Radius of the pivot mark, in pixels.
 const PIVOT_MARK_RADIUS_PX: f32 = 6.0;
@@ -204,10 +205,10 @@ impl ViewportApp {
     /// The name of the active transform tool, `Move pivot` while the pivot is being edited.
     pub(super) fn transform_title(&self) -> &'static str {
         match self.mouse_tool {
-            _ if self.transform.is_pivot_editing => "Move pivot",
-            MouseTool::Rotate => "Rotate",
-            MouseTool::Scale => "Scale",
-            _ => "Move",
+            _ if self.transform.is_pivot_editing => text_src::label(labels::transform::MOVE_PIVOT),
+            MouseTool::Rotate => text_src::label(labels::transform::ROTATE),
+            MouseTool::Scale => text_src::label(labels::transform::SCALE),
+            _ => text_src::label(labels::transform::MOVE),
         }
     }
 
@@ -393,10 +394,8 @@ impl ViewportApp {
                 }
                 (None, _) => self.notices.post(
                     Severity::Note,
-                    format!(
-                        "Select something to {} first.",
-                        self.transform_title().to_lowercase()
-                    ),
+                    Message::new(report::transform::SELECT_TO_TRANSFORM)
+                        .with("action", self.transform_title().to_lowercase()),
                 ),
                 _ => {}
             }
@@ -558,8 +557,13 @@ impl ViewportApp {
     }
 
     /// The undo label of the active transform tool: "Move points", "Rotate points", …
-    fn transform_label(&self) -> String {
-        format!("{} points", self.transform_title())
+    fn transform_label(&self) -> Message<StatusId> {
+        Message::new(match self.mouse_tool {
+            _ if self.transform.is_pivot_editing => status::step::MOVE_PIVOT_POINTS,
+            MouseTool::Rotate => status::step::ROTATE_POINTS,
+            MouseTool::Scale => status::step::SCALE_POINTS,
+            _ => status::step::MOVE_POINTS,
+        })
     }
 
     /// Takes a drag's shown transform back from the model; returns the drag.
@@ -600,11 +604,11 @@ impl ViewportApp {
             map => self.transform_selection(map, placement, policy),
         }
         if let Some(refusal) = &drag.preview.refusal {
-            let text = format!(
-                "Stopped where the relations allow. {}",
-                self.refusal_text(&self.transform_label(), refusal)
+            let message = Message::new(report::relations::STOPPED_WHERE_ALLOWED).with_text(
+                "refusal",
+                self.refusal_text(&self.transform_label(), refusal),
             );
-            self.notices.post(Severity::Warning, text);
+            self.notices.post(Severity::Warning, message);
         }
     }
 
@@ -701,9 +705,9 @@ impl ViewportApp {
         if n_held > 0 {
             self.notices.post(
                 Severity::Note,
-                format!(
-                    "{} projected onto geometry stayed on it.",
-                    count_text(n_held, "point", "points")
+                Message::new(report::transform::POINTS_STAYED_ON_GEOMETRY).with_text(
+                    "points",
+                    Message::new(report::count::POINTS).with("n", n_held),
                 ),
             );
         }
@@ -728,7 +732,7 @@ impl ViewportApp {
     /// they went to.
     fn apply_edit_merging(
         &mut self,
-        label: &str,
+        label: Message<StatusId>,
         mut commands: Vec<ModelCommand>,
         points: &BTreeSet<VertexId>,
         policy: ConflictPolicy,
@@ -749,8 +753,11 @@ impl ViewportApp {
         let merge = match merge {
             Ok(merge) => merge,
             Err(problem) => {
-                self.notices
-                    .post(Severity::Warning, format!("Points not merged: {problem}."));
+                self.notices.post(
+                    Severity::Warning,
+                    Message::new(report::transform::POINTS_NOT_MERGED)
+                        .with_text("problem", problem),
+                );
                 Merge::default()
             }
         };
@@ -770,9 +777,9 @@ impl ViewportApp {
         if is_done {
             self.notices.post(
                 Severity::Note,
-                format!(
-                    "{} merged into the points they landed on.",
-                    count_text(merge.pairs.len(), "point", "points")
+                Message::new(report::transform::POINTS_MERGED_ON_LANDING).with_text(
+                    "points",
+                    Message::new(report::count::POINTS).with("n", merge.pairs.len()),
                 ),
             );
         }
@@ -817,8 +824,12 @@ impl ViewportApp {
             return;
         }
         self.anchor_if_placed(&mut commands, &points, placement);
-        if self.apply_edit_merging("Move points", commands, &points, policy)
-            && let Some((pivot, _)) = &mut self.transform.pivot_override
+        if self.apply_edit_merging(
+            Message::new(status::step::MOVE_POINTS),
+            commands,
+            &points,
+            policy,
+        ) && let Some((pivot, _)) = &mut self.transform.pivot_override
         {
             *pivot += delta;
             self.transform.pivot_override = Some((*pivot, self.selection.clone()));
@@ -845,11 +856,11 @@ impl ViewportApp {
             self.selection.control_points(),
             &map,
         );
-        let label = match map {
-            PointMap::Translate(_) => "Move points",
-            PointMap::Rotate { .. } => "Rotate points",
-            PointMap::Scale { .. } => "Scale points",
-        };
+        let label = Message::new(match map {
+            PointMap::Translate(_) => status::step::MOVE_POINTS,
+            PointMap::Rotate { .. } => status::step::ROTATE_POINTS,
+            PointMap::Scale { .. } => status::step::SCALE_POINTS,
+        });
         if !commands.is_empty() {
             self.anchor_if_placed(&mut commands, &points, placement);
             self.apply_edit_merging(label, commands, &points, policy);
@@ -871,7 +882,7 @@ impl ViewportApp {
             InputAction::ToggleLassoTool => {
                 self.notices.post(
                     Severity::Note,
-                    "Lasso select is not built yet; the key is reserved for it.".to_string(),
+                    Message::new(report::transform::LASSO_NOT_BUILT),
                 );
             }
             InputAction::LockAxis(axis) | InputAction::LockPlane(axis) => {
@@ -921,7 +932,10 @@ impl ViewportApp {
     pub(super) fn transform_tool_text(&self) -> String {
         let name = self.transform_title();
         match self.effective_constraint().label() {
-            Some(lock) => format!("{name} ({lock})"),
+            Some(lock) => Message::new(status::bar::TOOL_WITH_LOCK)
+                .with("tool", name)
+                .with("lock", lock)
+                .resolve(),
             None => name.to_string(),
         }
     }

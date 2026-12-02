@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 mesh_model = { path = "../mesh_model" }
+text_src = { path = "../text_src" }
 ron = "0.10"
 serde = { version = "1", features = ["derive"] }
 

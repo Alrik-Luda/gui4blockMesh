@@ -1,0 +1,161 @@
+# Relations
+
+Notices and failure texts of relations, locks and anchors, and what each relation takes.
+
+## edge_missing
+edge {edge} does not exist
+
+## named_twice
+an element is named twice
+
+## for_arcs
+it is for arcs, and an edge is no arc
+
+## for_straight_and_arcs
+it is for straight edges and arcs, not other curves
+
+## cannot_mirror_arc
+a straight edge cannot mirror an arc
+
+## point_is_edge_end
+the point is an end of the edge
+
+## tangent_two_edges
+tangent takes two edges
+
+## edges_share_no_point
+the edges do not share exactly one point
+
+## projected_edge
+a projected edge's way depends on its surface
+
+## straight_tangent_collinear
+two straight edges are tangent only when collinear
+
+## value_not_positive
+its value must be above 0
+
+## for_straight
+it is for straight edges, and an edge is curved
+
+## kind_takes
+{relation} takes {picks}
+
+## takes_tangent_edges
+two edges sharing a point, at least one of them curved
+
+## takes_mirror_about_edge
+two points or two edges, and the edge to mirror about
+
+## takes_arcs_or_point
+two or more arcs, or arcs and a point
+
+## takes_point_and_edge
+a point and a straight edge or an arc
+
+## takes_straight_edges
+two or more straight edges
+
+## takes_points_or_edges
+two points or two edges
+
+## takes_edges
+two or more edges
+
+## takes_one_straight_edge
+one straight edge
+
+## takes_arcs
+two or more arcs
+
+## takes_two_edges
+two edges
+
+## takes_one_edge
+one edge
+
+## takes_one_arc
+one arc
+
+## stops_edit
+count: n
+one: {names} stops this edit.
+other: {names} stop this edit.
+
+## now_straight
+{edge} is straight now
+
+## points_kept_place
+count: n
+one: {n} point kept its place: it is locked.
+other: {n} points kept their place: they are locked.
+
+## removed_item
+{relation} ({reason})
+
+## removed_no_longer_fit
+count: n
+one: {n} relation was removed, as it no longer fits: {relations}.
+other: {n} relations were removed, as they no longer fit: {relations}.
+
+## broke_to_edit
+Broke {relations} to make the edit: {names}.
+
+## relation_exists
+That relation is there already.
+
+## holds_already
+It holds already.
+
+## pick_to_lock
+Pick the points, edges, faces or blocks to lock first.
+
+## refused
+{step} was refused: {reason}
+
+## refused_setting_hint
+{step} was refused: {reason} (Preferences > Editing can let Alt break relations.)
+
+## refused_alt_hint
+{step} was refused: {reason} Hold Alt to break them.
+
+## stopped_where_allowed
+Stopped where the relations allow. {refusal}
+
+## swapped_roles
+{reference} cannot move to meet it, so it stays and {follower} follows.
+
+## corner_moved_by
+{corner} by {distance} {unit}
+
+## corners_moved
+count: n
+one: The relations moved block corner {moves}.
+other: The relations moved block corners {moves}.
+
+## kind_takes_pick_first
+{relation} takes {picks}: pick those first.
+
+## added
+Added the relation {relation}.
+
+## locked_in_place
+Locked in place: {elements}.
+
+## locked
+Locked: {elements}.
+
+## unlocked
+Unlocked: {elements}.
+
+## anchored
+Anchored: {points}.
+
+## released
+Released: {points}.
+
+## nothing_to_anchor
+Pick points that are not anchored yet first.
+
+## nothing_to_release
+Pick anchored points first.

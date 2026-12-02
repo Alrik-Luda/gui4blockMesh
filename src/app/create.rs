@@ -22,6 +22,7 @@ use crate::viewport::camera::{CameraState, DEFAULT_FOCAL_LENGTH_PX};
 use crate::viewport::panes::PaneId;
 use crate::viewport::rect_centre;
 use diagnostics::Severity;
+use text_src::{Message, StatusId, report, status};
 
 /// The length of new edges and the side of new squares on screen, in pixels, before it is
 /// rounded to a tidy number of dictionary units.
@@ -119,7 +120,12 @@ impl ViewportApp {
         };
         let id = document.model.allocate_vertex_id();
         let commands = vec![ModelCommand::add_vertex(id, Vertex::at(frame.point))];
-        self.finish_creation("Create vertex", commands, ElementKind::Point, &[id]);
+        self.finish_creation(
+            Message::new(status::step::CREATE_VERTEX),
+            commands,
+            ElementKind::Point,
+            &[id],
+        );
     }
 
     /// Create > Edge (`Alt+E`): see [`plan_edge`]; the new edge is selected.
@@ -146,7 +152,7 @@ impl ViewportApp {
                     },
                 ));
                 self.finish_creation_joining(
-                    "Create edge",
+                    Message::new(status::step::CREATE_EDGE),
                     commands,
                     &Created::Edge(ends),
                     ElementKind::Line,
@@ -169,9 +175,7 @@ impl ViewportApp {
         {
             self.notices.post(
                 Severity::Note,
-                "Create face builds on vertices or edges; select those instead of faces or \
-                 blocks."
-                    .to_string(),
+                Message::new(report::create::CREATE_FACE_WRONG_PICK),
             );
             return;
         }
@@ -194,7 +198,7 @@ impl ViewportApp {
         if has_loose_points {
             self.notices.post(
                 Severity::Note,
-                "Create face builds on vertices or on edges, not on both.".to_string(),
+                Message::new(report::create::CREATE_FACE_MIXED_PICK),
             );
             return;
         }
@@ -220,7 +224,7 @@ impl ViewportApp {
         if document.model.find_face_by_loop(&loop_ids).is_some() {
             self.select_explicitly(ElementKind::Face, &[loop_ids]);
             self.notices
-                .post(Severity::Note, "This face exists already.".to_string());
+                .post(Severity::Note, Message::new(report::create::FACE_EXISTS));
             return;
         }
         commands.extend(commands_to_add_closed_face(
@@ -229,7 +233,7 @@ impl ViewportApp {
             FaceKind::Plain,
         ));
         self.finish_creation_joining(
-            "Create face",
+            Message::new(status::step::CREATE_FACE),
             commands,
             &Created::Face(loop_ids.clone()),
             ElementKind::Face,
@@ -242,7 +246,7 @@ impl ViewportApp {
     /// was done.
     pub(super) fn finish_creation(
         &mut self,
-        label: &str,
+        label: Message<StatusId>,
         commands: Vec<ModelCommand>,
         kind: ElementKind,
         element: &[VertexId],

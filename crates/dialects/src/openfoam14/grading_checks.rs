@@ -12,6 +12,7 @@ use mesh_model::{BlockId, BlockMeshModel, ElementKey, GradingEntry, HEX_EDGE_COR
 use super::ExportPlan;
 use super::format::number;
 use crate::{Issue, IssueKind, Severity};
+use text_src::{Message, report};
 
 /// Neighbouring cells inside a block that differ in size by more than this get a note.
 pub const STEEP_GRADING_FACTOR: f64 = 1.5;
@@ -45,21 +46,16 @@ pub(super) fn check_grading_values(
         let entries = block.grading.edge_entries();
         let bad = entries.iter().find_map(|entry| match entry {
             GradingEntry::Single(ratio) => (!is_usable(*ratio)).then(|| {
-                format!(
-                    "the grading {}; expansion ratios must be positive numbers",
-                    number(*ratio)
-                )
+                Message::new(report::check::GRADING_RATIO_INVALID).with("ratio", number(*ratio))
             }),
             GradingEntry::Multi(segments) => segments
                 .iter()
                 .find(|s| !(is_usable(s.fraction) && is_usable(s.cells) && is_usable(s.expansion)))
                 .map(|s| {
-                    format!(
-                        "the grading segment ({} {} {}); its shares and expansion ratio must be positive numbers",
-                        number(s.fraction),
-                        number(s.cells),
-                        number(s.expansion)
-                    )
+                    Message::new(report::check::GRADING_SEGMENT_INVALID)
+                        .with("length_share", number(s.fraction))
+                        .with("cell_share", number(s.cells))
+                        .with("ratio", number(s.expansion))
                 }),
         });
         let empty = || {
@@ -67,20 +63,18 @@ pub(super) fn check_grading_values(
                 let direction = edge / 4;
                 let counts = entry.section_cells(block.cells[direction]);
                 (counts.len() > 1 && counts.contains(&0)).then(|| {
-                    format!(
-                        "a grading segment along x{} that gets none of its {} cells; more cells or a larger cell share give it at least one",
-                        direction + 1,
-                        block.cells[direction]
-                    )
+                    Message::new(report::check::GRADING_SEGMENT_EMPTY)
+                        .with("direction", direction + 1)
+                        .with("n_cells", block.cells[direction])
                 })
             })
         };
-        if let Some(what) = bad.or_else(empty) {
+        if let Some(message) = bad.or_else(empty) {
             issues.push(Issue {
                 severity: Severity::Error,
                 kind: IssueKind::InvalidGrading,
                 subject: Some(ElementKey::Block(written.id)),
-                message: format!("Block {} has {what}.", written.id),
+                message: message.with("block", written.id),
             });
         }
     }
@@ -108,12 +102,11 @@ pub(super) fn check_steep_grading(
                     severity: Severity::Note,
                     kind: IssueKind::SteepGrading,
                     subject: Some(ElementKey::Block(written.id)),
-                    message: format!(
-                        "In block {} neighbouring cells along x{} differ in size by a factor of {:.2}; more cells or a smaller ratio keep it under {STEEP_GRADING_FACTOR}.",
-                        written.id,
-                        direction + 1,
-                        steepest
-                    ),
+                    message: Message::new(report::check::STEEP_GRADING)
+                        .with("block", written.id)
+                        .with("direction", direction + 1)
+                        .with("steepest", format!("{:.2}", steepest))
+                        .with("limit", STEEP_GRADING_FACTOR),
                 });
             }
         }
@@ -203,10 +196,11 @@ pub(super) fn check_cell_size_jumps(
             severity: Severity::Warning,
             kind: IssueKind::CellSizeJump,
             subject: Some(ElementKey::Block(larger)),
-            message: format!(
-                "Cells jump in size by a factor of {factor:.2} from block {smaller} to block {larger} at point {}; grading toward the shared face, or more cells in block {larger}, smooths it.",
-                plan.label(corner)
-            ),
+            message: Message::new(report::check::CELL_SIZE_JUMP)
+                .with("factor", format!("{:.2}", factor))
+                .with("smaller", smaller)
+                .with("larger", larger)
+                .with("point", plan.label(corner)),
         });
     }
 }

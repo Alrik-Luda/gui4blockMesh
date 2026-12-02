@@ -8,6 +8,7 @@
 //! can. Lengths are typed in the display unit; the fields hold text and give a [`LineShape`]
 //! seen from the window's start.
 
+use crate::ui::help::HelpHover;
 use glam::DVec3;
 use mesh_model::{LineShape, arc_geometry, points_along};
 
@@ -19,6 +20,7 @@ use crate::editing::edge_shapes::{
     ShapeKind, across, arc_by_angle, arc_by_point, arc_point_for_radius, converted, flipped_arc,
     interior_points, with_point_inserted, with_points,
 };
+use text_src::{Message, ReportId, help, labels, report, status};
 
 /// How an arc is given.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -103,22 +105,25 @@ impl ShapeFields {
     ///
     /// # Errors
     /// A number that is not one, a zero axis, a projection without geometry.
-    pub(super) fn value(&self) -> Result<LineShape, String> {
+    pub(super) fn value(&self) -> Result<LineShape, Message<ReportId>> {
         let factor = self.factor;
         Ok(match self.kind {
             ShapeKind::Straight => LineShape::Straight,
             ShapeKind::Arc => match self.arc_form {
-                ArcForm::ThroughPoint => {
-                    LineShape::ArcThroughPoint(parse_vector(&self.point, factor, "arc point")?)
-                }
+                ArcForm::ThroughPoint => LineShape::ArcThroughPoint(parse_vector(
+                    &self.point,
+                    factor,
+                    Message::new(report::fields::ARC_POINT),
+                )?),
                 ArcForm::AngleAxis => {
-                    let axis = parse_vector(&self.axis, 1.0, "arc axis")?;
+                    let axis =
+                        parse_vector(&self.axis, 1.0, Message::new(report::fields::ARC_AXIS))?;
                     if axis.length() == 0.0 {
-                        return Err("The arc's axis cannot be zero.".to_string());
+                        return Err(Message::new(report::edges::ARC_AXIS_ZERO));
                     }
                     LineShape::ArcAngleAxis {
                         angle_deg: parse_field(&self.angle)
-                            .ok_or_else(|| "The arc's angle needs a number.".to_string())?,
+                            .ok_or_else(|| Message::new(report::fields::ARC_ANGLE_NOT_NUMBER))?,
                         axis,
                     }
                 }
@@ -128,19 +133,23 @@ impl ShapeFields {
                     .points
                     .iter()
                     .enumerate()
-                    .map(|(i, text)| parse_vector(text, factor, &format!("point {}", i + 1)))
+                    .map(|(i, text)| {
+                        parse_vector(
+                            text,
+                            factor,
+                            Message::new(report::fields::POINT_N).with("n", i + 1),
+                        )
+                    })
                     .collect::<Result<Vec<_>, _>>()?;
                 if points.is_empty() {
-                    return Err(format!(
-                        "A {} needs at least one point.",
-                        self.kind.label().to_lowercase()
-                    ));
+                    return Err(Message::new(report::edges::SHAPE_NEEDS_POINT)
+                        .with("shape", self.kind.label().to_lowercase()));
                 }
                 with_points(self.kind, points)
             }
             ShapeKind::Project | ShapeKind::ProjectCurve => {
                 if self.first_geometry.is_empty() {
-                    return Err("Pick the geometry to project onto.".to_string());
+                    return Err(Message::new(report::edges::PICK_PROJECTION_GEOMETRY));
                 }
                 let mut names = vec![self.first_geometry.clone()];
                 if self.kind == ShapeKind::Project
@@ -173,11 +182,11 @@ impl ShapeFields {
         place: &EdgePlace,
         geometry: &[String],
         unit: &str,
-    ) -> Option<String> {
+    ) -> Option<Message<ReportId>> {
         let mut problem = None;
         let before = self.kind;
         ui.horizontal(|ui| {
-            ui.label("Shape");
+            ui.label(text_src::label(labels::edit_edge::SHAPE));
             egui::ComboBox::from_id_salt("edge_shape_kind")
                 .selected_text(self.kind.label())
                 .width(FIELD_WIDTH)
@@ -218,13 +227,26 @@ impl ShapeFields {
     }
 
     /// The arc's rows.
-    fn show_arc(&mut self, ui: &mut egui::Ui, place: &EdgePlace, unit: &str) -> Option<String> {
+    fn show_arc(
+        &mut self,
+        ui: &mut egui::Ui,
+        place: &EdgePlace,
+        unit: &str,
+    ) -> Option<Message<ReportId>> {
         let mut problem = None;
         let before = self.arc_form;
         ui.horizontal(|ui| {
-            ui.label("By");
-            ui.radio_value(&mut self.arc_form, ArcForm::ThroughPoint, "a point on it");
-            ui.radio_value(&mut self.arc_form, ArcForm::AngleAxis, "angle and axis");
+            ui.label(text_src::label(labels::edit_edge::BY));
+            ui.radio_value(
+                &mut self.arc_form,
+                ArcForm::ThroughPoint,
+                text_src::label(labels::edit_edge::POINT_ON_IT),
+            );
+            ui.radio_value(
+                &mut self.arc_form,
+                ArcForm::AngleAxis,
+                text_src::label(labels::edit_edge::ANGLE_AND_AXIS),
+            );
         });
         if self.arc_form != before {
             let wanted = self.arc_form;
@@ -237,23 +259,35 @@ impl ShapeFields {
                 Some(shape) => self.reload(place, &shape),
                 None => {
                     self.arc_form = wanted;
-                    problem = Some(
-                        "The arc as it stands cannot be built; it was not converted.".to_string(),
-                    );
+                    problem = Some(Message::new(report::edges::ARC_NOT_CONVERTED));
                 }
             }
         }
         match self.arc_form {
-            ArcForm::ThroughPoint => vector_row(ui, "Point", &mut self.point, unit),
+            ArcForm::ThroughPoint => vector_row(
+                ui,
+                text_src::label(labels::edit_edge::POINT_2),
+                &mut self.point,
+                unit,
+            ),
             ArcForm::AngleAxis => {
                 ui.horizontal(|ui| {
-                    ui.label("Angle");
+                    ui.label(text_src::label(labels::common::ANGLE));
                     ui.add(egui::TextEdit::singleline(&mut self.angle).desired_width(NUMBER_WIDTH));
                     ui.label("°");
                 });
-                vector_row(ui, "Axis", &mut self.axis, "");
+                vector_row(
+                    ui,
+                    text_src::label(labels::edit_edge::AXIS_2),
+                    &mut self.axis,
+                    "",
+                );
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("axis").small().weak());
+                    ui.label(
+                        egui::RichText::new(text_src::label(labels::edit_edge::AXIS))
+                            .small()
+                            .weak(),
+                    );
                     for (label, axis) in [("X", DVec3::X), ("Y", DVec3::Y), ("Z", DVec3::Z)] {
                         if ui.small_button(label).clicked() {
                             self.axis = [axis.x, axis.y, axis.z].map(field_text);
@@ -267,14 +301,14 @@ impl ShapeFields {
             .as_ref()
             .and_then(|shape| arc_geometry(place.start, place.end, shape));
         ui.horizontal(|ui| {
-            ui.label("Radius");
+            ui.label(text_src::label(labels::edit_edge::RADIUS));
             let field =
                 ui.add(egui::TextEdit::singleline(&mut self.radius).desired_width(NUMBER_WIDTH));
             ui.label(unit);
             let is_entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if (ui
-                .small_button("Set")
-                .on_hover_text("The arc takes this radius, on the side it bulges to now")
+                .small_button(text_src::label(labels::common::SET))
+                .help(help::edge_shape::SET_RADIUS)
                 .clicked()
                 || is_entered)
                 && let Some(radius) = parse_field(&self.radius)
@@ -314,8 +348,8 @@ impl ShapeFields {
                 }
             }
             if ui
-                .small_button("Flip")
-                .on_hover_text("Bulge to the other side")
+                .small_button(text_src::label(labels::common::FLIP))
+                .help(help::edge_shape::FLIP_ARC)
                 .clicked()
                 && let Some(shape) = &current
             {
@@ -324,21 +358,25 @@ impl ShapeFields {
             }
         });
         let info = match geometry {
-            Some(arc) => format!(
-                "Turns {:.2}° about the centre ({}, {}, {}).",
-                arc.angle_rad.to_degrees(),
-                field_text(arc.centre.x / self.factor),
-                field_text(arc.centre.y / self.factor),
-                field_text(arc.centre.z / self.factor)
-            ),
-            None => "This arc cannot be built: its point lies on the edge's line, or its angle or axis is unusable.".to_string(),
+            Some(arc) => Message::new(status::window::edit_edge::ARC_TURNS)
+                .with("angle", format!("{:.2}", arc.angle_rad.to_degrees()))
+                .with("x", field_text(arc.centre.x / self.factor))
+                .with("y", field_text(arc.centre.y / self.factor))
+                .with("z", field_text(arc.centre.z / self.factor))
+                .resolve(),
+            None => Message::new(status::window::edit_edge::ARC_UNBUILDABLE).resolve(),
         };
         ui.label(egui::RichText::new(info).small().weak());
         problem
     }
 
     /// The rows of the points of a spline, poly-line or B-spline.
-    fn show_points(&mut self, ui: &mut egui::Ui, place: &EdgePlace, unit: &str) -> Option<String> {
+    fn show_points(
+        &mut self,
+        ui: &mut egui::Ui,
+        place: &EdgePlace,
+        unit: &str,
+    ) -> Option<Message<ReportId>> {
         let mut problem = None;
         let mut removed = None;
         for (index, text) in self.points.iter_mut().enumerate() {
@@ -350,7 +388,7 @@ impl ShapeFields {
                 ui.label(unit);
                 if ui
                     .small_button("🗑")
-                    .on_hover_text("Remove this point")
+                    .help(help::edge_shape::REMOVE_POINT)
                     .clicked()
                 {
                     removed = Some(index);
@@ -362,8 +400,8 @@ impl ShapeFields {
         }
         ui.horizontal(|ui| {
             if ui
-                .small_button("+ point")
-                .on_hover_text("A point between the last one and the end, on the curve")
+                .small_button(text_src::label(labels::edit_edge::POINT))
+                .help(help::edge_shape::ADD_POINT)
                 .clicked()
             {
                 match self.value() {
@@ -375,11 +413,11 @@ impl ShapeFields {
                     Err(text) => problem = Some(text),
                 }
             }
-            ui.label("Spread");
+            ui.label(text_src::label(labels::edit_edge::SPREAD));
             ui.add(egui::TextEdit::singleline(&mut self.n_spread).desired_width(30.0));
             if ui
-                .small_button("points evenly")
-                .on_hover_text("Puts this many points evenly along the curve as it is now")
+                .small_button(text_src::label(labels::edit_edge::POINTS_EVENLY))
+                .help(help::edge_shape::SPREAD_POINTS)
                 .clicked()
             {
                 let n = parse_field(&self.n_spread).map_or(3, |n| n.clamp(1.0, 100.0) as usize);
@@ -396,9 +434,11 @@ impl ShapeFields {
     fn show_geometry(&mut self, ui: &mut egui::Ui, geometry: &[String]) {
         if geometry.is_empty() {
             ui.label(
-                egui::RichText::new("The dictionary has no geometry to project onto.")
-                    .small()
-                    .weak(),
+                egui::RichText::new(text_src::label(
+                    labels::edit_edge::DICTIONARY_HAS_NO_GEOMETRY_TO,
+                ))
+                .small()
+                .weak(),
             );
             return;
         }
@@ -406,7 +446,7 @@ impl ShapeFields {
         let rows: Vec<(&str, &mut String, &str, bool)> = if is_surface {
             vec![
                 (
-                    "Onto",
+                    text_src::label(labels::edit_edge::ONTO),
                     &mut self.first_geometry,
                     "edge_geometry_first",
                     false,
@@ -420,7 +460,7 @@ impl ShapeFields {
             ]
         } else {
             vec![(
-                "Onto",
+                text_src::label(labels::edit_edge::ONTO),
                 &mut self.first_geometry,
                 "edge_geometry_first",
                 false,
@@ -431,14 +471,18 @@ impl ShapeFields {
                 ui.label(label);
                 egui::ComboBox::from_id_salt(salt)
                     .selected_text(if value.is_empty() {
-                        "(none)"
+                        text_src::label(labels::common::NONE)
                     } else {
                         value.as_str()
                     })
                     .width(FIELD_WIDTH)
                     .show_ui(ui, |ui| {
                         if can_skip {
-                            ui.selectable_value(value, String::new(), "(none)");
+                            ui.selectable_value(
+                                value,
+                                String::new(),
+                                text_src::label(labels::common::NONE),
+                            );
                         }
                         for name in geometry {
                             ui.selectable_value(value, name.clone(), name);
@@ -447,10 +491,9 @@ impl ShapeFields {
             });
         }
         ui.label(
-            egui::RichText::new(
-                "Drawn along the surface when its geometry is shown; straight and dashed \
-                 otherwise.",
-            )
+            egui::RichText::new(text_src::label(
+                labels::edit_edge::DRAWN_ALONG_SURFACE_WHEN_ITS,
+            ))
             .small()
             .weak(),
         );
@@ -493,7 +536,13 @@ mod tests {
     fn a_spline_needs_points_and_an_arc_axis_is_not_zero() {
         let mut fields = ShapeFields::of(&place(), &LineShape::Spline(vec![DVec3::Y]), 1.0);
         fields.points.clear();
-        assert!(fields.value().unwrap_err().contains("at least one point"));
+        assert!(
+            fields
+                .value()
+                .unwrap_err()
+                .to_string()
+                .contains("at least one point")
+        );
         let mut fields = ShapeFields::of(
             &place(),
             &LineShape::ArcAngleAxis {
@@ -503,6 +552,6 @@ mod tests {
             1.0,
         );
         fields.axis = ["0", "0", "0"].map(String::from);
-        assert!(fields.value().unwrap_err().contains("zero"));
+        assert!(fields.value().unwrap_err().to_string().contains("zero"));
     }
 }

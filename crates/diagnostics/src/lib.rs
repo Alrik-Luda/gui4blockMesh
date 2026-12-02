@@ -9,22 +9,27 @@
 //!
 //! # Examples
 //!
+//! Every message is a [`text_src::Message`] (an id with its values), turned into words in
+//! the language set when it is shown; logs and crash reports use English.
+//!
 //! ```
 //! use diagnostics::{Report, ReportList, ReportSource, Severity};
+//! use text_src::{Message, report};
 //!
 //! let mut reports = ReportList::new();
-//! reports.push(Report::new(Severity::Error, ReportSource::Import, "Point 4 is not `(x y z)`"));
-//! reports.push(Report::new(Severity::Error, ReportSource::Import, "Point 5 is not `(x y z)`"));
-//! assert_eq!(reports.counts().n_errors, 2);
-//! // Messages that differ only in numbers or quoted names form one group.
+//! let exists = Message::new(report::create::BLOCK_EXISTS);
+//! reports.push(Report::new(Severity::Note, ReportSource::Program, exists.clone()));
+//! reports.push(Report::new(Severity::Note, ReportSource::Program, exists));
+//! assert_eq!(reports.counts().n_notes, 2);
+//! // Reports of the same message (whatever their values) form one group.
 //! assert_eq!(reports.groups().len(), 1);
 //! ```
 #![warn(missing_docs)]
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 
 use mesh_model::ElementKey;
+use text_src::{LabelId, Message, ReportId, labels, report};
 
 /// How serious a report is. None of them blocks an export: the user decides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -44,10 +49,15 @@ impl Severity {
 
     /// Word for the user interface.
     pub fn label(self) -> &'static str {
+        text_src::label(self.label_id())
+    }
+
+    /// The id of its word.
+    pub fn label_id(self) -> LabelId {
         match self {
-            Severity::Note => "Note",
-            Severity::Warning => "Warning",
-            Severity::Error => "Error",
+            Severity::Note => labels::reports::NOTE,
+            Severity::Warning => labels::reports::WARNING,
+            Severity::Error => labels::reports::ERROR,
         }
     }
 }
@@ -70,12 +80,17 @@ pub enum ReportSource {
 impl ReportSource {
     /// Word for the user interface.
     pub fn label(self) -> &'static str {
+        text_src::label(self.label_id())
+    }
+
+    /// The id of its word.
+    pub fn label_id(self) -> LabelId {
         match self {
-            ReportSource::Import => "Import",
-            ReportSource::Check => "Check",
-            ReportSource::Export => "Export",
-            ReportSource::Geometry => "Geometry",
-            ReportSource::Program => "Program",
+            ReportSource::Import => labels::reports::IMPORT,
+            ReportSource::Check => labels::reports::CHECK,
+            ReportSource::Export => labels::reports::EXPORT,
+            ReportSource::Geometry => labels::reports::GEOMETRY,
+            ReportSource::Program => labels::reports::PROGRAM,
         }
     }
 }
@@ -87,19 +102,19 @@ pub struct Report {
     pub severity: Severity,
     /// Where it comes from.
     pub source: ReportSource,
-    /// The message, as a full sentence.
-    pub message: String,
+    /// The message: its id and values, a full sentence when resolved.
+    pub message: Message<ReportId>,
     /// The element it is about, if any; clicking the report focuses it.
     pub subject: Option<ElementKey>,
 }
 
 impl Report {
     /// A report about no particular element.
-    pub fn new(severity: Severity, source: ReportSource, message: impl Into<String>) -> Self {
+    pub fn new(severity: Severity, source: ReportSource, message: Message<ReportId>) -> Self {
         Self {
             severity,
             source,
-            message: message.into(),
+            message,
             subject: None,
         }
     }
@@ -110,13 +125,13 @@ impl Report {
         self
     }
 
-    /// One line of plain text, for log files and crash reports.
+    /// One line of plain English text, for log files and crash reports.
     pub fn to_line(&self) -> String {
         format!(
             "{} [{}] {}",
-            self.severity.label(),
-            self.source.label(),
-            self.message
+            Message::new(self.severity.label_id()).english(),
+            Message::new(self.source.label_id()).english(),
+            self.message.english()
         )
     }
 }
@@ -144,39 +159,44 @@ impl SeverityCounts {
 
     /// The count for one severity in words, for example "1 warning" or "3 errors".
     pub fn text_of(&self, severity: Severity) -> String {
-        let (singular, plural) = match severity {
-            Severity::Error => ("error", "errors"),
-            Severity::Warning => ("warning", "warnings"),
-            Severity::Note => ("note", "notes"),
+        let count_id = match severity {
+            Severity::Error => report::count::ERRORS,
+            Severity::Warning => report::count::WARNINGS,
+            Severity::Note => report::count::NOTES,
         };
-        count_text(self.of(severity), singular, plural)
+        Message::new(count_id)
+            .with("n", self.of(severity))
+            .resolve()
+    }
+
+    /// For example "2 errors, 1 warning, 0 notes", as a message for notices.
+    pub fn summary_message(&self) -> Message<ReportId> {
+        Message::new(report::count::SEVERITY_SUMMARY)
+            .with_text(
+                "errors",
+                Message::new(report::count::ERRORS).with("n", self.n_errors),
+            )
+            .with_text(
+                "warnings",
+                Message::new(report::count::WARNINGS).with("n", self.n_warnings),
+            )
+            .with_text(
+                "notes",
+                Message::new(report::count::NOTES).with("n", self.n_notes),
+            )
     }
 
     /// For example "2 errors, 1 warning, 0 notes".
     pub fn summary_text(&self) -> String {
-        let texts: Vec<String> = Severity::MOST_SERIOUS_FIRST
-            .iter()
-            .map(|severity| self.text_of(*severity))
-            .collect();
-        texts.join(", ")
+        self.summary_message().resolve()
     }
 }
 
-/// A count with its noun, for every message that counts something: "1 face", "3 faces",
-/// "0 faces". The one place that decides between singular and plural.
-pub fn count_text(n: usize, singular: &str, plural: &str) -> String {
-    if n == 1 {
-        format!("1 {singular}")
-    } else {
-        format!("{n} {plural}")
-    }
-}
-
-/// Reports that differ only in numbers or quoted names, shown as one line.
+/// Reports of the same message that differ only in their values, shown as one line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReportGroup {
-    /// The shared form of the messages (numbers as `#`, quoted names as `…`).
-    pub pattern: String,
+    /// The message they share.
+    pub id: ReportId,
     /// Positions of the reports in the list, in list order; the first one stands for the
     /// group.
     pub report_indices: Vec<usize>,
@@ -253,29 +273,25 @@ impl ReportList {
         counts
     }
 
-    /// The reports grouped by severity, source and message pattern: errors first, then
+    /// The reports grouped by severity, source and message id: errors first, then
     /// warnings, then notes, each in the order their first report was made.
     ///
     /// One cause often produces a run of similar messages (one per point built from a
     /// broken `#calc`); grouping keeps the list readable.
     pub fn groups(&self) -> Vec<ReportGroup> {
         let mut groups: Vec<(Severity, ReportSource, ReportGroup)> = Vec::new();
-        let mut group_of: HashMap<(Severity, ReportSource, String), usize> = HashMap::new();
+        let mut group_of: HashMap<(Severity, ReportSource, ReportId), usize> = HashMap::new();
         for (index, report) in self.reports.iter().enumerate() {
-            let key = (
-                report.severity,
-                report.source,
-                message_pattern(&report.message),
-            );
+            let key = (report.severity, report.source, report.message.id());
             match group_of.get(&key) {
                 Some(position) => groups[*position].2.report_indices.push(index),
                 None => {
-                    group_of.insert(key.clone(), groups.len());
+                    group_of.insert(key, groups.len());
                     groups.push((
                         report.severity,
                         report.source,
                         ReportGroup {
-                            pattern: key.2,
+                            id: key.2,
                             report_indices: vec![index],
                         },
                     ));
@@ -288,64 +304,32 @@ impl ReportList {
     }
 }
 
-/// The form a message shares with similar ones: every number becomes `#` and every name in
-/// backticks becomes `…`.
-///
-/// "Point 4 is not `(x y z)`" and "Point 12 is not `(x y z)`" both become
-/// "Point # is not `…`".
-pub fn message_pattern(message: &str) -> String {
-    let mut pattern = String::with_capacity(message.len());
-    let mut is_in_quote = false;
-    let mut chars = message.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '`' {
-            if is_in_quote {
-                pattern.push_str("…`");
-            } else {
-                pattern.push('`');
-            }
-            is_in_quote = !is_in_quote;
-            continue;
-        }
-        if is_in_quote {
-            continue;
-        }
-        if c.is_ascii_digit() {
-            while chars
-                .peek()
-                .is_some_and(|n| n.is_ascii_digit() || matches!(n, '.' | 'e' | 'E' | '-'))
-            {
-                chars.next();
-            }
-            pattern.push('#');
-            continue;
-        }
-        pattern.push(c);
-    }
-    pattern
+/// One message of several sentences, each following the one before; `None` for none.
+pub fn joined_sentences(
+    sentences: impl IntoIterator<Item = Message<ReportId>>,
+) -> Option<Message<ReportId>> {
+    text_src::joined(sentences, report::common::FOLLOWED_BY)
 }
 
 /// The text of a crash report: what went wrong, where, and the stack, so the user can attach
-/// it to a bug report.
+/// it to a bug report. Always in English, as crash reports are never translated.
 pub fn crash_report_text(
     program_version: &str,
     panic_message: &str,
     location: Option<&str>,
     backtrace: &str,
 ) -> String {
-    let mut text = String::new();
-    let _ = writeln!(
-        text,
-        "gui4blockMesh {program_version} stopped unexpectedly."
-    );
-    let _ = writeln!(text);
-    let _ = writeln!(text, "Message: {panic_message}");
+    let line = |message: Message<ReportId>| message.english() + "\n";
+    let mut text = line(Message::new(report::crash::STOPPED).with("version", program_version));
+    text.push('\n');
+    text += &line(Message::new(report::crash::MESSAGE).with("message", panic_message));
     if let Some(location) = location {
-        let _ = writeln!(text, "Location: {location}");
+        text += &line(Message::new(report::crash::LOCATION).with("location", location));
     }
-    let _ = writeln!(text);
-    let _ = writeln!(text, "Stack:");
-    let _ = writeln!(text, "{backtrace}");
+    text.push('\n');
+    text += &line(Message::new(report::crash::STACK));
+    text += backtrace;
+    text.push('\n');
     text
 }
 
@@ -354,24 +338,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn numbers_and_quoted_names_are_replaced_in_the_pattern() {
-        assert_eq!(
-            message_pattern("Point 12 is not `(x y z)`; it was placed at the origin."),
-            "Point # is not `…`; it was placed at the origin."
-        );
-        assert_eq!(
-            message_pattern("`$halfAngle` is not a single value"),
-            "`…` is not a single value"
-        );
-        assert_eq!(message_pattern("value 1.5e-3 here"), "value # here");
-    }
-
-    #[test]
     fn counts_cover_every_severity() {
         let mut reports = ReportList::new();
-        reports.push(Report::new(Severity::Note, ReportSource::Check, "a"));
-        reports.push(Report::new(Severity::Warning, ReportSource::Check, "b"));
-        reports.push(Report::new(Severity::Warning, ReportSource::Import, "c"));
+        let message = || Message::new(text_src::report::create::BLOCK_EXISTS);
+        reports.push(Report::new(Severity::Note, ReportSource::Check, message()));
+        reports.push(Report::new(
+            Severity::Warning,
+            ReportSource::Check,
+            message(),
+        ));
+        reports.push(Report::new(
+            Severity::Warning,
+            ReportSource::Import,
+            message(),
+        ));
         let counts = reports.counts();
         assert_eq!(
             (counts.n_errors, counts.n_warnings, counts.n_notes),

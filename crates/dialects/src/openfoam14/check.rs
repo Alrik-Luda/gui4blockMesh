@@ -2,11 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use diagnostics::count_text;
 use mesh_model::{BlockMeshModel, ElementKey, ElementState, FaceId, FaceKind, LineShape, VertexId};
 
 use super::{ExportPlan, format};
 use crate::{Issue, IssueKind, Severity};
+use text_src::{Message, ReportId, report};
 
 /// Collects all findings for the model under the given plan.
 pub(crate) fn collect_issues(model: &BlockMeshModel, plan: &ExportPlan) -> Vec<Issue> {
@@ -40,7 +40,7 @@ fn push(
     severity: Severity,
     kind: IssueKind,
     subject: Option<ElementKey>,
-    message: String,
+    message: Message<ReportId>,
 ) {
     issues.push(Issue {
         severity,
@@ -58,7 +58,7 @@ fn check_blocks(model: &BlockMeshModel, plan: &ExportPlan, issues: &mut Vec<Issu
             Severity::Error,
             IssueKind::NoBlocks,
             None,
-            "There is no block that can be written; blockMesh needs at least one.".into(),
+            Message::new(report::check::NO_BLOCKS),
         );
     }
     for block in &plan.blocks {
@@ -68,10 +68,7 @@ fn check_blocks(model: &BlockMeshModel, plan: &ExportPlan, issues: &mut Vec<Issu
                 Severity::Error,
                 IssueKind::DiagonalCollapse,
                 Some(ElementKey::Block(block.id)),
-                format!(
-                    "Block {} collapses a corner onto the diagonally opposite corner of a face; only collapses onto a neighbouring corner are valid.",
-                    block.id
-                ),
+                Message::new(report::check::DIAGONAL_COLLAPSE).with("block", block.id),
             );
         }
     }
@@ -84,7 +81,7 @@ fn check_blocks(model: &BlockMeshModel, plan: &ExportPlan, issues: &mut Vec<Issu
                 Severity::Error,
                 IssueKind::BlockNotWritable,
                 key,
-                format!("Block {id} uses a deleted point and is left out of the file."),
+                Message::new(report::check::BLOCK_NOT_WRITABLE).with("id", id),
             );
         } else if model.block_state(id) == Some(ElementState::Broken) {
             push(
@@ -92,9 +89,7 @@ fn check_blocks(model: &BlockMeshModel, plan: &ExportPlan, issues: &mut Vec<Issu
                 Severity::Warning,
                 IssueKind::BrokenBlock,
                 key,
-                format!(
-                    "Block {id} lost a line, face or point that was not redrawn; it is written from its corner points."
-                ),
+                Message::new(report::check::BROKEN_BLOCK).with("id", id),
             );
         }
     }
@@ -110,7 +105,7 @@ fn check_faces(model: &BlockMeshModel, plan: &ExportPlan, issues: &mut Vec<Issue
                 Severity::Warning,
                 IssueKind::BrokenFace,
                 key.clone(),
-                format!("Face {id} lost a line or point that was not redrawn."),
+                Message::new(report::check::BROKEN_FACE).with("id", id),
             );
         }
         let is_special = !matches!(face.kind, FaceKind::Plain);
@@ -123,7 +118,7 @@ fn check_faces(model: &BlockMeshModel, plan: &ExportPlan, issues: &mut Vec<Issue
                 Severity::Note,
                 IssueKind::FaceNotUsedByBlock,
                 key,
-                format!("Face {id} is projected or swept but no block uses it; it is left out."),
+                Message::new(report::check::FACE_NOT_USED_BY_BLOCK).with("id", id),
             );
         }
     }
@@ -137,9 +132,7 @@ fn check_names(model: &BlockMeshModel, plan: &ExportPlan, issues: &mut Vec<Issue
             Severity::Warning,
             IssueKind::InvalidName,
             Some(ElementKey::Vertex(*id)),
-            format!(
-                "The name of point {id} is not a valid unique word; its index is used instead."
-            ),
+            Message::new(report::check::POINT_NAME_INVALID).with("id", id),
         );
     }
     let mut block_names = BTreeSet::new();
@@ -154,10 +147,9 @@ fn check_names(model: &BlockMeshModel, plan: &ExportPlan, issues: &mut Vec<Issue
                     Severity::Warning,
                     IssueKind::InvalidName,
                     Some(ElementKey::Block(block.id)),
-                    format!(
-                        "The name `{name}` of block {} is not a valid unique word; it is left out.",
-                        block.id
-                    ),
+                    Message::new(report::check::BLOCK_NAME_INVALID)
+                        .with("name", name)
+                        .with("block", block.id),
                 );
             }
         }
@@ -168,10 +160,9 @@ fn check_names(model: &BlockMeshModel, plan: &ExportPlan, issues: &mut Vec<Issue
                     Severity::Warning,
                     IssueKind::InvalidName,
                     Some(ElementKey::Block(block.id)),
-                    format!(
-                        "The zone `{zone}` of block {} is not a valid word; it is left out.",
-                        block.id
-                    ),
+                    Message::new(report::check::BLOCK_ZONE_INVALID)
+                        .with("zone", zone)
+                        .with("block", block.id),
                 );
             }
         }
@@ -183,10 +174,7 @@ fn check_names(model: &BlockMeshModel, plan: &ExportPlan, issues: &mut Vec<Issue
                 Severity::Error,
                 IssueKind::InvalidName,
                 Some(ElementKey::Patch(patch.name.clone())),
-                format!(
-                    "The patch name `{}` is not a valid dictionary word.",
-                    patch.name
-                ),
+                Message::new(report::check::PATCH_NAME_INVALID).with("patch_name", &patch.name),
             );
         }
     }
@@ -207,7 +195,7 @@ fn check_geometry(model: &BlockMeshModel, plan: &ExportPlan, issues: &mut Vec<Is
                 Severity::Error,
                 IssueKind::UnknownGeometry,
                 Some(key.clone()),
-                format!("`project` refers to the undefined geometry `{name}`."),
+                Message::new(report::check::UNKNOWN_GEOMETRY).with("name", name),
             );
         }
     };
@@ -232,10 +220,8 @@ fn check_geometry(model: &BlockMeshModel, plan: &ExportPlan, issues: &mut Vec<Is
                     Severity::Warning,
                     IssueKind::ExternalGeometryUnits,
                     Some(ElementKey::Settings),
-                    format!(
-                        "Geometry `{}` is kept in its original units and is not rescaled; exporting with a different scale shifts it relative to the mesh.",
-                        entry.name
-                    ),
+                    Message::new(report::check::EXTERNAL_GEOMETRY_UNITS)
+                        .with("geometry", &entry.name),
                 );
             }
         }
@@ -259,7 +245,7 @@ fn check_edge_shapes(model: &BlockMeshModel, plan: &ExportPlan, issues: &mut Vec
         }
         let (p, q) = (start.world_position, end.world_position);
         let name = format!("{}–{}", plan.label(line.start), plan.label(line.end));
-        let mut report = |severity, message: String| {
+        let mut report = |severity, message: Message<ReportId>| {
             push(
                 issues,
                 severity,
@@ -273,9 +259,7 @@ fn check_edge_shapes(model: &BlockMeshModel, plan: &ExportPlan, issues: &mut Vec
                 if mesh_model::arc_geometry(p, q, &line.shape).is_none() {
                     report(
                         Severity::Error,
-                        format!(
-                            "The arc of edge {name} has its point on the line of the edge; blockMesh stops (\"lies on the line of edge\"). Move the point off the line."
-                        ),
+                        Message::new(report::check::ARC_POINT_ON_LINE).with("name", name),
                     );
                 }
             }
@@ -283,30 +267,28 @@ fn check_edge_shapes(model: &BlockMeshModel, plan: &ExportPlan, issues: &mut Vec
                 if angle_deg.is_nan() || *angle_deg <= 0.0 {
                     report(
                         Severity::Error,
-                        format!(
-                            "The arc of edge {name} turns by {angle_deg}°; OpenFOAM 14 takes only angles above 0 (turn the other way with the opposite axis)."
-                        ),
+                        Message::new(report::check::ARC_ANGLE_NOT_POSITIVE)
+                            .with("name", name)
+                            .with("angle_deg", angle_deg),
                     );
                 } else if axis.length() == 0.0 {
                     report(
                         Severity::Error,
-                        format!("The arc of edge {name} has a zero axis; it cannot be built."),
+                        Message::new(report::check::ARC_ZERO_AXIS).with("name", name),
                     );
                 } else if *angle_deg >= 360.0 {
                     report(
                         Severity::Warning,
-                        format!(
-                            "The arc of edge {name} turns by {angle_deg}°, a full turn or more."
-                        ),
+                        Message::new(report::check::ARC_FULL_TURN)
+                            .with("name", name)
+                            .with("angle_deg", angle_deg),
                     );
                 } else if mesh_model::arc_geometry(p, q, &line.shape)
                     .is_none_or(|arc| arc.radius <= p.distance(q) * 1e-9)
                 {
                     report(
                         Severity::Warning,
-                        format!(
-                            "The arc of edge {name} has its axis along the edge, so blockMesh makes it a straight line."
-                        ),
+                        Message::new(report::check::ARC_AXIS_ALONG_EDGE).with("name", name),
                     );
                 }
             }
@@ -326,7 +308,7 @@ fn check_edge_shapes(model: &BlockMeshModel, plan: &ExportPlan, issues: &mut Vec
                 {
                     report(
                         Severity::Warning,
-                        format!("Two neighbouring points of the curved edge {name} coincide."),
+                        Message::new(report::check::CURVE_POINTS_COINCIDE).with("name", name),
                     );
                 } else if knots.windows(3).any(|w| {
                     let (a, b) = ((w[1] - w[0]).normalize(), (w[2] - w[1]).normalize());
@@ -334,9 +316,7 @@ fn check_edge_shapes(model: &BlockMeshModel, plan: &ExportPlan, issues: &mut Vec
                 }) {
                     report(
                         Severity::Warning,
-                        format!(
-                            "The curved edge {name} turns back on itself at one of its points; check their order."
-                        ),
+                        Message::new(report::check::CURVE_TURNS_BACK).with("name", name),
                     );
                 }
             }
@@ -364,10 +344,9 @@ fn check_patches(model: &BlockMeshModel, plan: &ExportPlan, issues: &mut Vec<Iss
                     Severity::Error,
                     IssueKind::PatchFaceNotWritable,
                     Some(key.clone()),
-                    format!(
-                        "Face {face_id} of patch `{}` is not part of any writable block and is left out.",
-                        patch.name
-                    ),
+                    Message::new(report::check::PATCH_FACE_NOT_WRITABLE)
+                        .with("face_id", face_id)
+                        .with("patch_name", &patch.name),
                 );
                 continue;
             }
@@ -377,10 +356,10 @@ fn check_patches(model: &BlockMeshModel, plan: &ExportPlan, issues: &mut Vec<Iss
                     Severity::Error,
                     IssueKind::FaceInTwoPatches,
                     Some(key.clone()),
-                    format!(
-                        "Face {face_id} is listed in the patches `{other}` and `{}`; blockMesh fails on a face that already belongs to another patch.",
-                        patch.name
-                    ),
+                    Message::new(report::check::FACE_IN_TWO_PATCHES)
+                        .with("face_id", face_id)
+                        .with("other", other)
+                        .with("patch_name", &patch.name),
                 );
             }
             if plan.count_blocks_using_loop(&face.vertices) >= 2 {
@@ -389,10 +368,9 @@ fn check_patches(model: &BlockMeshModel, plan: &ExportPlan, issues: &mut Vec<Iss
                     Severity::Error,
                     IssueKind::InternalFaceInPatch,
                     Some(key.clone()),
-                    format!(
-                        "Face {face_id} of patch `{}` lies between two blocks; blockMesh fails on an internal face in a patch.",
-                        patch.name
-                    ),
+                    Message::new(report::check::INTERNAL_FACE_IN_PATCH)
+                        .with("face_id", face_id)
+                        .with("patch_name", &patch.name),
                 );
             }
             loops_in_patches.push(&face.vertices);
@@ -406,33 +384,28 @@ fn check_patches(model: &BlockMeshModel, plan: &ExportPlan, issues: &mut Vec<Iss
                     Severity::Error,
                     IssueKind::MergePairUnknownPatch,
                     Some(ElementKey::Settings),
-                    format!("`mergePatchPairs` names the missing patch `{name}`."),
+                    Message::new(report::check::MERGE_PAIR_UNKNOWN_PATCH).with("name", name),
                 );
             }
         }
     }
     let n_unassigned = count_unassigned_outer_faces(plan, &loops_in_patches);
     if n_unassigned > 0 {
-        let (severity, target) = match &model.settings().default_patch {
+        let faces = Message::new(report::count::OUTER_FACES).with("n", n_unassigned);
+        let (severity, message) = match &model.settings().default_patch {
             Some(default) => (
                 Severity::Note,
-                format!("the default patch `{}`", default.name),
+                Message::new(report::check::UNASSIGNED_FACES_TO_DEFAULT_PATCH)
+                    .with_text("outer_faces", faces)
+                    .with("patch", &default.name),
             ),
             None => (
                 Severity::Warning,
-                "blockMesh's automatic `defaultFaces` patch (type empty)".to_string(),
+                Message::new(report::check::UNASSIGNED_FACES_TO_DEFAULT_FACES)
+                    .with_text("outer_faces", faces),
             ),
         };
-        push(
-            issues,
-            severity,
-            IssueKind::UnassignedFaces,
-            None,
-            format!(
-                "{} without a patch, going to {target}.",
-                count_text(n_unassigned, "outer face", "outer faces")
-            ),
-        );
+        push(issues, severity, IssueKind::UnassignedFaces, None, message);
     }
 }
 

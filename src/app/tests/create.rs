@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::app::block_window::DirectionGrading;
+use text_src::{Message, status};
 
 #[test]
 fn alt_v_puts_a_vertex_under_the_cursor_on_the_edit_plane_and_one_undo_takes_it_back() {
@@ -33,7 +34,7 @@ fn alt_v_puts_a_vertex_under_the_cursor_on_the_edit_plane_and_one_undo_takes_it_
         "on the plane facing the camera through its focus point"
     );
     assert_eq!(
-        app.history.labels().last().map(String::as_str),
+        app.history.labels().last().map(Message::resolve).as_deref(),
         Some("Create vertex")
     );
     assert!(app.is_modified());
@@ -205,7 +206,7 @@ fn a_box_on_a_face_inherits_its_counts_and_takes_the_shared_face_out_of_its_patc
     };
     old.cells = [4, 5, 6];
     assert!(app.apply_edit(
-        "Edit block",
+        Message::new(status::step::EDIT_BLOCK),
         vec![mesh_model::ModelCommand::set_block(old_id, old.clone())]
     ));
     let mm = 1e-3;
@@ -233,7 +234,7 @@ fn a_box_on_a_face_inherits_its_counts_and_takes_the_shared_face_out_of_its_patc
         &raised,
         mesh_model::FaceKind::Plain,
     ));
-    assert!(app.apply_edit("Create face", commands));
+    assert!(app.apply_edit(Message::new(status::step::CREATE_FACE), commands));
     app.select_explicitly(ElementKind::Face, &[top.clone(), raised.clone()]);
     app.handle_action(InputAction::CreateBlock, &ctx);
     assert_eq!(n_blocks(&app), 2);
@@ -270,7 +271,7 @@ fn a_box_on_a_face_inherits_its_counts_and_takes_the_shared_face_out_of_its_patc
     assert_eq!(model.block(new_id).unwrap().cells[along_x], 7);
     assert!(app.notice_text().unwrap().contains("1 block sharing edges"));
     assert_eq!(
-        app.history.labels().last().map(String::as_str),
+        app.history.labels().last().map(Message::resolve).as_deref(),
         Some("Edit block")
     );
 }
@@ -409,7 +410,7 @@ fn joining_automatically_turns_a_closed_loop_into_a_face_and_a_closed_shell_into
         }
         commands.extend(face_commands);
     }
-    assert!(app.apply_edit("Five faces", commands));
+    assert!(app.apply_edit(crate::editing::test_step("Five faces"), commands));
     assert_eq!(n_blocks(&app), 1);
     let last: Vec<Vec<mesh_model::VertexId>> = loops[5].iter().map(|v| vec![*v]).collect();
     app.select_explicitly(ElementKind::Point, &last);
@@ -452,7 +453,7 @@ fn e_extrudes_the_picked_face_into_a_block_whose_outer_face_takes_its_patch() {
     assert!(heights.iter().all(|z| *z > 10.0 * mm && *z == heights[0]));
     assert!(app.block_window.is_some());
     assert_eq!(
-        app.history.labels().last().map(String::as_str),
+        app.history.labels().last().map(Message::resolve).as_deref(),
         Some("Extrude faces")
     );
     tap_and_wait(&ctx, &mut app, 20, egui::Key::Z, egui::Modifiers::COMMAND);
@@ -476,7 +477,7 @@ fn shared_edge_problems(app: &ViewportApp) -> Vec<String> {
         .unwrap()
         .into_iter()
         .filter(|issue| issue.kind == dialects::IssueKind::SharedEdgeMismatch)
-        .map(|issue| issue.message)
+        .map(|issue| issue.message.to_string())
         .collect()
 }
 
@@ -495,7 +496,7 @@ fn a_block_extruded_from_a_graded_one_takes_its_grading_and_a_new_ratio_carries_
         mesh_model::GradingEntry::Single(0.5),
     ]);
     assert!(app.apply_edit(
-        "Edit block",
+        Message::new(status::step::EDIT_BLOCK),
         vec![mesh_model::ModelCommand::set_block(old_id, old.clone())]
     ));
     let mm = 1e-3;
@@ -577,7 +578,7 @@ fn a_direction_graded_edge_by_edge_opens_edge_by_edge_and_is_kept_until_given_on
     entries[1] = mesh_model::GradingEntry::Single(3.0);
     block.grading = mesh_model::Grading::from_edge_entries(entries);
     assert!(app.apply_edit(
-        "Edit block",
+        Message::new(status::step::EDIT_BLOCK),
         vec![mesh_model::ModelCommand::set_block(id, block.clone())]
     ));
     app.select_explicitly(
@@ -743,7 +744,7 @@ fn the_depth_of_an_extrusion_can_be_typed_in_the_edit_block_window() {
     app.set_extrusion_depth(25.0 * mm);
     assert!(all_at(heights(&app), 35.0));
     assert_eq!(
-        app.history.labels().last().map(String::as_str),
+        app.history.labels().last().map(Message::resolve).as_deref(),
         Some("Extrude depth")
     );
     app.set_extrusion_depth(5.0 * mm);
@@ -791,7 +792,7 @@ fn delete_removes_a_picked_block_completely_and_one_undo_brings_it_back() {
             .is_empty()
     );
     assert_eq!(
-        app.notice_text(),
+        app.notice_text().as_deref(),
         Some("Deleted 1 block, 6 faces, 12 edges, 8 points.")
     );
     tap_and_wait(&ctx, &mut app, 20, egui::Key::Z, egui::Modifiers::COMMAND);

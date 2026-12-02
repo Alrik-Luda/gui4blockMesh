@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 diagnostics = { path = "../diagnostics" }
+text_src = { path = "../text_src" }
 foam_dict = { path = "../foam_dict" }
 geometry = { path = "../geometry" }
 glam.workspace = true

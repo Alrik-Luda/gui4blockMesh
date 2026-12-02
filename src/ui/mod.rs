@@ -2,6 +2,7 @@
 //! viewport overlay layout and (later) panels, themes and icons.
 
 pub mod file_dialog;
+pub mod help;
 pub mod icons;
 pub mod menu;
 pub mod overlay;

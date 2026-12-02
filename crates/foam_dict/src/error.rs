@@ -1,6 +1,7 @@
 //! Parse errors with source positions.
 
 use std::fmt;
+use text_src::{Message, ReportId, report};
 
 /// What went wrong while parsing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,18 +33,46 @@ pub struct ParseError {
     pub column: usize,
 }
 
+impl ParseErrorKind {
+    /// What went wrong, as a message.
+    pub fn message(&self) -> Message<ReportId> {
+        match self {
+            ParseErrorKind::UnterminatedString => {
+                Message::new(report::import::syntax::UNTERMINATED_STRING)
+            }
+            ParseErrorKind::UnterminatedComment => {
+                Message::new(report::import::syntax::UNTERMINATED_COMMENT)
+            }
+            ParseErrorKind::UnterminatedCodeBlock => {
+                Message::new(report::import::syntax::UNTERMINATED_CODE_BLOCK)
+            }
+            ParseErrorKind::UnexpectedToken(t) => {
+                Message::new(report::import::syntax::UNEXPECTED_TOKEN).with("token", t)
+            }
+            ParseErrorKind::UnexpectedEnd => Message::new(report::import::syntax::UNEXPECTED_END),
+            ParseErrorKind::MissingSemicolon(k) => {
+                Message::new(report::import::syntax::MISSING_SEMICOLON).with("keyword", k)
+            }
+            ParseErrorKind::NestingTooDeep => {
+                Message::new(report::import::syntax::NESTING_TOO_DEEP)
+            }
+        }
+    }
+}
+
+impl ParseError {
+    /// The error with its position, as a message.
+    pub fn message(&self) -> Message<ReportId> {
+        Message::new(report::import::syntax::AT_POSITION)
+            .with("line", self.line)
+            .with("column", self.column)
+            .with_text("problem", self.kind.message())
+    }
+}
+
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let what = match &self.kind {
-            ParseErrorKind::UnterminatedString => "unterminated string".to_string(),
-            ParseErrorKind::UnterminatedComment => "unterminated comment".to_string(),
-            ParseErrorKind::UnterminatedCodeBlock => "unterminated #{ code block".to_string(),
-            ParseErrorKind::UnexpectedToken(t) => format!("unexpected token `{t}`"),
-            ParseErrorKind::UnexpectedEnd => "unexpected end of input".to_string(),
-            ParseErrorKind::MissingSemicolon(k) => format!("entry `{k}` is missing a `;`"),
-            ParseErrorKind::NestingTooDeep => "nesting too deep".to_string(),
-        };
-        write!(f, "line {}, column {}: {what}", self.line, self.column)
+        f.write_str(&self.message().resolve())
     }
 }
 

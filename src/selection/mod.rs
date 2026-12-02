@@ -23,6 +23,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mesh_model::VertexId;
+use text_src::labels;
 
 /// A kind of model element.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -42,20 +43,20 @@ impl ElementKind {
     /// The name in the singular, for the status bar.
     pub fn label(self) -> &'static str {
         match self {
-            ElementKind::Point => "point",
-            ElementKind::Line => "line",
-            ElementKind::Face => "face",
-            ElementKind::Block => "block",
+            ElementKind::Point => text_src::label(labels::selection::POINT),
+            ElementKind::Line => text_src::label(labels::selection::LINE),
+            ElementKind::Face => text_src::label(labels::selection::FACE),
+            ElementKind::Block => text_src::label(labels::selection::BLOCK),
         }
     }
 
     /// The name in the plural, for the menu and the status bar.
     pub fn plural(self) -> &'static str {
         match self {
-            ElementKind::Point => "points",
-            ElementKind::Line => "lines",
-            ElementKind::Face => "faces",
-            ElementKind::Block => "blocks",
+            ElementKind::Point => text_src::label(labels::selection::POINTS),
+            ElementKind::Line => text_src::label(labels::selection::LINES),
+            ElementKind::Face => text_src::label(labels::selection::FACES),
+            ElementKind::Block => text_src::label(labels::selection::BLOCKS),
         }
     }
 }
@@ -145,8 +146,8 @@ impl BoxMode {
     /// The name in the status bar's tool path.
     pub fn label(self) -> &'static str {
         match self {
-            BoxMode::Replace => "Box",
-            BoxMode::Toggle => "Box (toggle)",
+            BoxMode::Replace => text_src::label(labels::selection::BOX),
+            BoxMode::Toggle => text_src::label(labels::selection::BOX_TOGGLE),
         }
     }
 }

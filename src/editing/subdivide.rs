@@ -33,6 +33,7 @@ use mesh_model::{
 
 use super::apply_to_scratch;
 use crate::selection::element_key;
+use text_src::{Message, ReportId, report};
 
 /// Samples per span when measuring a curve by its length.
 const LENGTH_SAMPLES: usize = 64;
@@ -206,9 +207,9 @@ pub fn plan_subdivision(
     start: VertexId,
     end: VertexId,
     fraction: f64,
-) -> Result<SubdivisionPlan, String> {
+) -> Result<SubdivisionPlan, Message<ReportId>> {
     if !(MIN_CUT_FRACTION..=1.0 - MIN_CUT_FRACTION).contains(&fraction) {
-        return Err("the cut must lie inside the edge".to_string());
+        return Err(Message::new(report::subdivide::CUT_OUTSIDE_EDGE));
     }
     let mut edges: BTreeMap<(VertexId, VertexId), f64> = BTreeMap::new();
     let mut blocks: BTreeMap<BlockId, BlockCut> = BTreeMap::new();
@@ -218,7 +219,7 @@ pub fn plan_subdivision(
         let t_key = if u <= v { t } else { 1.0 - t };
         if let Some(existing) = edges.get(&key) {
             if u != v && (existing - t_key).abs() > SAME_FRACTION {
-                return Err("the ring meets an edge it already cuts at another place".to_string());
+                return Err(Message::new(report::subdivide::RING_MEETS_EDGE_TWICE));
             }
             continue;
         }
@@ -244,12 +245,10 @@ pub fn plan_subdivision(
             let direction = edge / 4;
             if let Some(cut) = blocks.get(&id) {
                 if cut.direction != direction {
-                    return Err("the ring would cut a block in two directions".to_string());
+                    return Err(Message::new(report::subdivide::RING_CUTS_TWO_DIRECTIONS));
                 }
                 if (cut.fraction - t_block).abs() > SAME_FRACTION {
-                    return Err(
-                        "the ring meets a block it already cuts at another place".to_string()
-                    );
+                    return Err(Message::new(report::subdivide::RING_MEETS_BLOCK_TWICE));
                 }
                 continue;
             }
@@ -268,7 +267,7 @@ pub fn plan_subdivision(
         }
     }
     if blocks.is_empty() {
-        return Err("the edge belongs to no block".to_string());
+        return Err(Message::new(report::subdivide::EDGE_IN_NO_BLOCK));
     }
     let edges = edges
         .into_iter()
@@ -449,7 +448,7 @@ pub fn commands_to_subdivide(
     start: VertexId,
     end: VertexId,
     fraction: f64,
-) -> Result<Subdivision, String> {
+) -> Result<Subdivision, Message<ReportId>> {
     let plan = plan_subdivision(model, start, end, fraction)?;
     commands_for_plan(model, &plan)
 }
@@ -462,7 +461,7 @@ pub fn commands_to_subdivide(
 pub fn commands_for_plan(
     model: &BlockMeshModel,
     plan: &SubdivisionPlan,
-) -> Result<Subdivision, String> {
+) -> Result<Subdivision, Message<ReportId>> {
     let mut scratch = model.clone();
     let mut commands: Vec<ModelCommand> = Vec::new();
     let run = |scratch: &mut BlockMeshModel,
@@ -529,9 +528,8 @@ pub fn commands_for_plan(
         }
     }
     for (id, face) in &crossed {
-        let parts = split_loop(&face.vertices, &|a, b| cut_point(a, b)).ok_or_else(|| {
-            "a face the ring crosses on one side only cannot be split (a loose face?)".to_string()
-        })?;
+        let parts = split_loop(&face.vertices, &|a, b| cut_point(a, b))
+            .ok_or_else(|| Message::new(report::subdivide::FACE_CROSSED_ONE_SIDE))?;
         let patch = model
             .iter_patches()
             .find(|p| p.faces.contains(id))
@@ -705,7 +703,7 @@ pub fn commands_to_subdivide_evenly(
     start: VertexId,
     end: VertexId,
     cuts: u32,
-) -> Result<Subdivision, String> {
+) -> Result<Subdivision, Message<ReportId>> {
     let mut scratch = model.clone();
     let mut total = Subdivision::default();
     let mut far_end = end;
@@ -718,7 +716,7 @@ pub fn commands_to_subdivide_evenly(
             .iter()
             .copied()
             .find(|p| scratch.find_line_between(start, *p).is_some())
-            .ok_or("the cut point on the edge is missing")?;
+            .ok_or(Message::new(report::subdivide::CUT_POINT_MISSING))?;
         far_end = new_on_edge;
         total.commands.extend(step.commands);
         total.new_points.extend(step.new_points);
@@ -747,11 +745,15 @@ fn joined_pair(
     model: &BlockMeshModel,
     first: BlockId,
     second: BlockId,
-) -> Result<JoinedPair, String> {
-    let a = model.block(first).ok_or("a block is gone")?;
-    let b = model.block(second).ok_or("a block is gone")?;
+) -> Result<JoinedPair, Message<ReportId>> {
+    let a = model
+        .block(first)
+        .ok_or(Message::new(report::subdivide::BLOCK_GONE))?;
+    let b = model
+        .block(second)
+        .ok_or(Message::new(report::subdivide::BLOCK_GONE))?;
     if a.zone != b.zone {
-        return Err("the two blocks are in different regions".to_string());
+        return Err(Message::new(report::subdivide::JOIN_DIFFERENT_REGIONS));
     }
     let a_set: BTreeSet<VertexId> = a.vertices.iter().copied().collect();
     let b_set: BTreeSet<VertexId> = b.vertices.iter().copied().collect();
@@ -766,10 +768,10 @@ fn joined_pair(
         })
     };
     let (Some(face_a), Some(face_b)) = (face_of(a), face_of(b)) else {
-        return Err("the two blocks share no face".to_string());
+        return Err(Message::new(report::subdivide::JOIN_NO_SHARED_FACE));
     };
     if shared.len() != 4 {
-        return Err("the shared face must have four corners".to_string());
+        return Err(Message::new(report::subdivide::JOIN_FACE_NOT_QUAD));
     }
     let (d_a, d_b) = (face_a / 2, face_b / 2);
     // Across direction d, each corner's partner on the other side.
@@ -805,10 +807,10 @@ fn joined_pair(
         .iter()
         .map(|v| model.vertex(*v).map(|x| x.world_position))
         .collect();
-    let positions = positions.ok_or("a corner is gone")?;
+    let positions = positions.ok_or(Message::new(report::subdivide::CORNER_GONE))?;
     let quality = super::blocks::hex_quality(&std::array::from_fn(|i| positions[i]));
     if !quality.is_some_and(|q| q > 0.0) {
-        return Err("the two blocks would not make a sound hex together".to_string());
+        return Err(Message::new(report::subdivide::JOIN_NOT_SOUND));
     }
     // Cells and grading: along d_a the two counts add up; the other directions keep a's.
     let a_entries = a.grading.edge_entries();
@@ -961,11 +963,13 @@ fn joined_pair(
             .unwrap_or_default();
         let (pa, pb) = (patch_of(&a_loop), patch_of(&b_loop));
         if pa != pb {
-            return Err(format!(
-                "a side of the join lies half in {} and half in {}",
-                pa.as_deref().unwrap_or("the default patch"),
-                pb.as_deref().unwrap_or("the default patch")
-            ));
+            let patch_text = |patch: &Option<String>| match patch {
+                Some(name) => Message::new(report::common::AS_GIVEN).with("text", name),
+                None => Message::new(report::common::DEFAULT_PATCH),
+            };
+            return Err(Message::new(report::subdivide::JOIN_SIDE_SPLIT)
+                .with_text("first_patch", patch_text(&pa))
+                .with_text("second_patch", patch_text(&pb)));
         }
         new_side_patches.push((joined_loop, pa));
     }
@@ -987,7 +991,7 @@ pub fn join_ring(
     model: &BlockMeshModel,
     first: BlockId,
     second: BlockId,
-) -> Result<Vec<(BlockId, BlockId)>, String> {
+) -> Result<Vec<(BlockId, BlockId)>, Message<ReportId>> {
     let face_corners = |block: &Block, f: usize| -> BTreeSet<VertexId> {
         HEX_FACE_CORNERS[f]
             .iter()
@@ -1000,8 +1004,12 @@ pub fn join_ring(
             .map(|[x, y]| pair(block.vertices[*x], block.vertices[*y]))
             .collect()
     };
-    let a = model.block(first).ok_or("a block is gone")?;
-    let b = model.block(second).ok_or("a block is gone")?;
+    let a = model
+        .block(first)
+        .ok_or(Message::new(report::subdivide::BLOCK_GONE))?;
+    let b = model
+        .block(second)
+        .ok_or(Message::new(report::subdivide::BLOCK_GONE))?;
     let a_set: BTreeSet<VertexId> = a.vertices.iter().copied().collect();
     let shared: BTreeSet<VertexId> = b
         .vertices
@@ -1013,7 +1021,7 @@ pub fn join_ring(
         (0..6).find(|f| face_corners(block, *f) == *corners)
     };
     let (Some(face_a), Some(face_b)) = (face_of(a, &shared), face_of(b, &shared)) else {
-        return Err("the two blocks share no face".to_string());
+        return Err(Message::new(report::subdivide::JOIN_NO_SHARED_FACE));
     };
     let mut pairs = vec![(first, second)];
     let mut paired: BTreeSet<BlockId> = [first, second].into_iter().collect();
@@ -1040,16 +1048,14 @@ pub fn join_ring(
                 .filter(|f| face_corners(block, *f).iter().any(|v| layer.contains(v)))
                 .collect();
             let [f] = faces.as_slice() else {
-                return Err("the cut cannot be followed through a block along it".to_string());
+                return Err(Message::new(report::subdivide::CUT_NOT_FOLLOWED));
             };
             let corners = face_corners(block, *f);
             let partner = model.iter_blocks().find(|(other, blk)| {
                 *other != id && !paired.contains(other) && face_of(blk, &corners).is_some()
             });
             let Some((other, other_block)) = partner else {
-                return Err(
-                    "the cut reaches a block with nothing across it to join with".to_string(),
-                );
+                return Err(Message::new(report::subdivide::CUT_NOTHING_ACROSS));
             };
             let other_face = face_of(other_block, &corners).expect("found above");
             found = Some((
@@ -1076,7 +1082,7 @@ pub fn join_ring(
         .iter_blocks()
         .any(|(id, blk)| !paired.contains(&id) && blk.vertices.iter().any(|v| layer.contains(v)));
     if stray {
-        return Err("the cut cannot be followed through every block along it".to_string());
+        return Err(Message::new(report::subdivide::CUT_NOT_FOLLOWED_EVERY));
     }
     Ok(pairs)
 }
@@ -1104,7 +1110,7 @@ pub fn commands_to_join_blocks(
     model: &BlockMeshModel,
     first: BlockId,
     second: BlockId,
-) -> Result<Joining, String> {
+) -> Result<Joining, Message<ReportId>> {
     let pairs = join_ring(model, first, second)?;
     let joined: Vec<JoinedPair> = pairs
         .iter()
@@ -1125,7 +1131,7 @@ pub fn commands_to_join_blocks(
             && !f.vertices.iter().all(|v| corners_of_pairs.contains(v))
     });
     if stray_face {
-        return Err("a face across the cut belongs to no block being joined".to_string());
+        return Err(Message::new(report::subdivide::JOIN_FACE_OUTSIDE));
     }
     let mut scratch = model.clone();
     let mut commands = Vec::new();
@@ -1214,7 +1220,7 @@ mod tests {
         let problems: Vec<String> = crate::project::check_reports(model)
             .into_iter()
             .filter(|r| r.severity == diagnostics::Severity::Error)
-            .map(|r| r.message)
+            .map(|r| r.message.to_string())
             .collect();
         assert!(problems.is_empty(), "{problems:#?}");
     }

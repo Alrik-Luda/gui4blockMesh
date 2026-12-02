@@ -9,6 +9,7 @@
 //! picked edge (a straight edge's line, an arc's axis). Merge points merges the selected
 //! points into one, or every pair closer than a tolerance.
 
+use crate::ui::help::HelpHover;
 use std::collections::BTreeSet;
 
 use glam::DVec3;
@@ -26,7 +27,8 @@ use crate::viewport::camera::{CameraState, DEFAULT_FOCAL_LENGTH_PX};
 use crate::viewport::panes::PaneId;
 use crate::viewport::scene::SELECTION_COLOUR;
 use crate::viewport::screen_position;
-use diagnostics::{Severity, count_text};
+use diagnostics::Severity;
+use text_src::{Message, help, labels, report, status};
 
 /// Radius of the handles of the plane's or axis's point and tip, in pixels.
 const HANDLE_RADIUS_PX: f32 = 7.0;
@@ -52,9 +54,9 @@ impl ReplicateMode {
     /// Its name.
     fn label(self) -> &'static str {
         match self {
-            ReplicateMode::Mirror => "Mirror",
-            ReplicateMode::Linear => "Linear",
-            ReplicateMode::Polar => "Polar",
+            ReplicateMode::Mirror => text_src::label(labels::replicate::MIRROR),
+            ReplicateMode::Linear => text_src::label(labels::replicate::LINEAR),
+            ReplicateMode::Polar => text_src::label(labels::replicate::POLAR),
         }
     }
 }
@@ -213,7 +215,7 @@ impl ViewportApp {
         if source.is_empty() {
             self.notices.post(
                 Severity::Note,
-                "Select what to replicate first (points, edges, faces or blocks).".to_string(),
+                Message::new(report::replicate::SELECT_TO_REPLICATE),
             );
             return;
         }
@@ -309,13 +311,14 @@ impl ViewportApp {
         let pivot = self.resting_pivot();
         let n_source = (window.source.blocks.len(), window.source.points.len());
         let (mut is_open, mut is_applied, mut is_cancelled) = (true, false, false);
-        egui::Window::new("Replicate")
+        egui::Window::new(text_src::label(labels::replicate::REPLICATE))
             .id(egui::Id::new("replicate_window"))
             .open(&mut is_open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
             .show(ctx, |ui| {
+                crate::ui::help::window_area(ui, text_src::help::replicate::WINDOW);
                 ui.horizontal(|ui| {
                     for mode in [
                         ReplicateMode::Mirror,
@@ -326,11 +329,18 @@ impl ViewportApp {
                     }
                 });
                 ui.label(
-                    egui::RichText::new(format!(
-                        "Copies {} and {}.",
-                        count_text(n_source.0, "block", "blocks"),
-                        count_text(n_source.1, "point", "points")
-                    ))
+                    egui::RichText::new(
+                        Message::new(status::window::replicate::COPIES)
+                            .with_text(
+                                "blocks",
+                                Message::new(report::count::BLOCKS).with("n", n_source.0),
+                            )
+                            .with_text(
+                                "points",
+                                Message::new(report::count::POINTS).with("n", n_source.1),
+                            )
+                            .resolve(),
+                    )
                     .small()
                     .weak(),
                 );
@@ -339,11 +349,11 @@ impl ViewportApp {
                     ui.horizontal(|ui| {
                         ui.label(what);
                         if ui
-                            .add_enabled(pivot.is_some(), egui::Button::new("at the pivot"))
-                            .on_hover_text(
-                                "Or drag the round handle in the view; the square one turns \
-                                 the direction",
+                            .add_enabled(
+                                pivot.is_some(),
+                                egui::Button::new(text_src::label(labels::common::AT_PIVOT)),
                             )
+                            .help(help::replicate::DIRECTION_HANDLE)
                             .clicked()
                             && let Some(pivot) = pivot
                         {
@@ -354,24 +364,39 @@ impl ViewportApp {
                 };
                 match window.mode {
                     ReplicateMode::Mirror => {
-                        direction_row(ui, "Plane normal", &mut window.direction);
-                        point_rows(ui, &mut window, "Plane through");
-                        ui.checkbox(&mut window.removes_original, "remove the original");
+                        direction_row(
+                            ui,
+                            text_src::label(labels::replicate::PLANE_NORMAL),
+                            &mut window.direction,
+                        );
+                        point_rows(
+                            ui,
+                            &mut window,
+                            text_src::label(labels::replicate::PLANE_THROUGH),
+                        );
+                        ui.checkbox(
+                            &mut window.removes_original,
+                            text_src::label(labels::replicate::REMOVE_ORIGINAL),
+                        );
                     }
                     ReplicateMode::Linear => {
-                        direction_row(ui, "Direction", &mut window.direction);
+                        direction_row(
+                            ui,
+                            text_src::label(labels::replicate::DIRECTION),
+                            &mut window.direction,
+                        );
                         ui.horizontal(|ui| {
-                            ui.label("Copies");
+                            ui.label(text_src::label(labels::replicate::COPIES));
                             ui.add(egui::DragValue::new(&mut window.copies).range(1..=MAX_COPIES));
                         });
-                        ui.checkbox(&mut window.is_one_instance, "one instance apart")
-                            .on_hover_text(
-                                "Each copy starts where the one before ends and shares its \
-                                 points",
-                            );
+                        ui.checkbox(
+                            &mut window.is_one_instance,
+                            text_src::label(labels::replicate::ONE_INSTANCE_APART),
+                        )
+                        .help(help::replicate::ONE_INSTANCE);
                         if !window.is_one_instance {
                             ui.horizontal(|ui| {
-                                ui.label("Spacing");
+                                ui.label(text_src::label(labels::replicate::SPACING));
                                 let mut shown = window.spacing / factor;
                                 if ui
                                     .add(
@@ -390,22 +415,35 @@ impl ViewportApp {
                     ReplicateMode::Polar => {
                         if window.axis_edge.is_some() {
                             ui.label(
-                                egui::RichText::new("Axis from the picked edge.")
-                                    .small()
-                                    .weak(),
+                                egui::RichText::new(text_src::label(
+                                    labels::replicate::AXIS_FROM_PICKED_EDGE,
+                                ))
+                                .small()
+                                .weak(),
                             );
                         }
-                        direction_row(ui, "Axis", &mut window.direction);
-                        point_rows(ui, &mut window, "Axis through");
+                        direction_row(
+                            ui,
+                            text_src::label(labels::replicate::AXIS),
+                            &mut window.direction,
+                        );
+                        point_rows(
+                            ui,
+                            &mut window,
+                            text_src::label(labels::replicate::AXIS_THROUGH),
+                        );
                         ui.horizontal(|ui| {
-                            ui.label("Copies");
+                            ui.label(text_src::label(labels::replicate::COPIES));
                             ui.add(egui::DragValue::new(&mut window.copies).range(1..=MAX_COPIES));
                         });
-                        ui.checkbox(&mut window.is_full_circle, "full circle")
-                            .on_hover_text("The copies and the original share the circle evenly");
+                        ui.checkbox(
+                            &mut window.is_full_circle,
+                            text_src::label(labels::replicate::FULL_CIRCLE),
+                        )
+                        .help(help::replicate::FULL_CIRCLE);
                         if !window.is_full_circle {
                             ui.horizontal(|ui| {
-                                ui.label("Angle");
+                                ui.label(text_src::label(labels::common::ANGLE));
                                 ui.add(
                                     egui::DragValue::new(&mut window.angle_deg)
                                         .range(-360.0..=360.0)
@@ -417,8 +455,8 @@ impl ViewportApp {
                     }
                 }
                 ui.horizontal(|ui| {
-                    is_applied = ui.button("Apply").clicked();
-                    is_cancelled = ui.button("Cancel").clicked();
+                    is_applied = ui.button(text_src::label(labels::common::APPLY)).clicked();
+                    is_cancelled = ui.button(text_src::label(labels::common::CANCEL)).clicked();
                 });
             });
         if !is_open || is_cancelled {
@@ -447,7 +485,7 @@ impl ViewportApp {
             self.replicate_window = None;
             self.notices.post(
                 Severity::Note,
-                "What was to be replicated is gone (undone); nothing copied.".to_string(),
+                Message::new(report::replicate::REPLICATE_SOURCE_GONE),
             );
             return;
         }
@@ -455,8 +493,11 @@ impl ViewportApp {
             match commands_to_replicate(model, &window.source, &replication, tolerance) {
                 Ok(replica) => replica,
                 Err(problem) => {
-                    self.notices
-                        .post(Severity::Warning, format!("Not replicated: {problem}."));
+                    self.notices.post(
+                        Severity::Warning,
+                        Message::new(report::replicate::NOT_REPLICATED)
+                            .with_text("problem", problem),
+                    );
                     return;
                 }
             };
@@ -475,24 +516,24 @@ impl ViewportApp {
             let keys: Vec<Vec<VertexId>> = replica.blocks.iter().map(|b| element_key(b)).collect();
             selection.replace_all(ElementKind::Block, &keys);
         }
-        let label = format!("Replicate ({})", window.mode.label().to_lowercase());
+        let label =
+            Message::new(status::step::REPLICATE).with("mode", window.mode.label().to_lowercase());
         self.replicate_window = None;
-        if self.apply_edit_selecting(&label, replica.commands, selection) {
-            let shared = if replica.n_shared > 0 {
-                format!(
-                    "; {} shared with what was there",
-                    count_text(replica.n_shared, "point", "points")
+        if self.apply_edit_selecting(label, replica.commands, selection) {
+            let copies = Message::new(report::count::COPIES).with("n", replica.n_copies);
+            let message = if replica.n_shared > 0 {
+                Message::new(report::replicate::REPLICATED_SHARED).with_text(
+                    "points",
+                    Message::new(report::count::POINTS).with("n", replica.n_shared),
                 )
             } else {
-                String::new()
+                Message::new(report::replicate::REPLICATED)
             };
             self.notices.post(
                 Severity::Note,
-                format!(
-                    "{}: {}{shared}.",
-                    window.mode.label(),
-                    count_text(replica.n_copies, "copy", "copies")
-                ),
+                message
+                    .with("mode", window.mode.label())
+                    .with_text("copies", copies),
             );
         }
     }
@@ -760,7 +801,7 @@ impl ViewportApp {
         if points.len() < 2 {
             self.notices.post(
                 Severity::Note,
-                "Select two points or more to merge.".to_string(),
+                Message::new(report::replicate::SELECT_POINTS_TO_MERGE),
             );
             return;
         }
@@ -795,22 +836,31 @@ impl ViewportApp {
             )
         };
         let (mut is_open, mut is_applied, mut is_cancelled) = (true, false, false);
-        egui::Window::new("Merge points")
+        egui::Window::new(text_src::label(labels::replicate::MERGE_POINTS))
             .id(egui::Id::new("merge_window"))
             .open(&mut is_open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
             .show(ctx, |ui| {
+                crate::ui::help::window_area(ui, text_src::help::merge_points::WINDOW);
                 ui.label(
-                    egui::RichText::new(format!(
-                        "{} selected.",
-                        count_text(window.points.len(), "point", "points")
-                    ))
+                    egui::RichText::new(
+                        Message::new(status::window::merge::SELECTED)
+                            .with_text(
+                                "points",
+                                Message::new(report::count::POINTS).with("n", window.points.len()),
+                            )
+                            .resolve(),
+                    )
                     .small()
                     .weak(),
                 );
-                ui.radio_value(&mut window.how, 0, "into one of them, where it is");
+                ui.radio_value(
+                    &mut window.how,
+                    0,
+                    text_src::label(labels::replicate::INTO_ONE_OF_THEM_WHERE),
+                );
                 if window.how == 0 {
                     egui::ComboBox::from_id_salt("merge_kept")
                         .selected_text(label_of(window.points[window.kept]))
@@ -820,12 +870,24 @@ impl ViewportApp {
                             }
                         });
                 }
-                ui.radio_value(&mut window.how, 1, "into one, in their middle");
-                ui.radio_value(&mut window.how, 2, "into one, at a position");
+                ui.radio_value(
+                    &mut window.how,
+                    1,
+                    text_src::label(labels::replicate::INTO_ONE_IN_THEIR_MIDDLE),
+                );
+                ui.radio_value(
+                    &mut window.how,
+                    2,
+                    text_src::label(labels::replicate::INTO_ONE_AT_POSITION),
+                );
                 if window.how == 2 {
                     vector_fields(ui, &mut window.position, factor, &unit);
                 }
-                ui.radio_value(&mut window.how, 3, "only those closer than");
+                ui.radio_value(
+                    &mut window.how,
+                    3,
+                    text_src::label(labels::replicate::ONLY_THOSE_CLOSER_THAN),
+                );
                 if window.how == 3 {
                     let mut shown = window.tolerance / factor;
                     if ui
@@ -842,8 +904,8 @@ impl ViewportApp {
                     }
                 }
                 ui.horizontal(|ui| {
-                    is_applied = ui.button("Apply").clicked();
-                    is_cancelled = ui.button("Cancel").clicked();
+                    is_applied = ui.button(text_src::label(labels::common::APPLY)).clicked();
+                    is_cancelled = ui.button(text_src::label(labels::common::CANCEL)).clicked();
                 });
             });
         if !is_open || is_cancelled {
@@ -866,7 +928,7 @@ impl ViewportApp {
             self.merge_window = None;
             self.notices.post(
                 Severity::Note,
-                "Some of the points are gone (undone); select them again to merge.".to_string(),
+                Message::new(report::replicate::MERGE_POINTS_GONE),
             );
             return;
         }
@@ -887,8 +949,10 @@ impl ViewportApp {
         let merge = match result {
             Ok(merge) => merge,
             Err(problem) => {
-                self.notices
-                    .post(Severity::Warning, format!("Not merged: {problem}."));
+                self.notices.post(
+                    Severity::Warning,
+                    Message::new(report::replicate::NOT_MERGED).with_text("problem", problem),
+                );
                 return;
             }
         };
@@ -896,17 +960,24 @@ impl ViewportApp {
         if merge.n_merged == 0 {
             self.notices.post(
                 Severity::Note,
-                "No two of these points are that close; nothing merged.".to_string(),
+                Message::new(report::replicate::NOTHING_TO_MERGE),
             );
             return;
         }
         let mut selection = Selection::default();
         let kept: Vec<Vec<VertexId>> = merge.kept.iter().map(|p| vec![*p]).collect();
         selection.replace_all(ElementKind::Point, &kept);
-        if self.apply_edit_selecting("Merge points", merge.commands, selection) {
+        if self.apply_edit_selecting(
+            Message::new(status::step::MERGE_POINTS),
+            merge.commands,
+            selection,
+        ) {
             self.notices.post(
                 Severity::Note,
-                format!("{} merged.", count_text(merge.n_merged, "point", "points")),
+                Message::new(report::replicate::POINTS_MERGED).with_text(
+                    "points",
+                    Message::new(report::count::POINTS).with("n", merge.n_merged),
+                ),
             );
         }
     }

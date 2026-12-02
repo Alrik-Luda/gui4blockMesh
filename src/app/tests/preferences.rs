@@ -91,7 +91,7 @@ fn a_point_moved_onto_another_merges_into_it_when_asked() {
         let target = points_at(&app, &[corner])[0];
         let loose = app.document.as_mut().unwrap().model.allocate_vertex_id();
         assert!(app.apply_edit(
-            "Add",
+            crate::editing::test_step("Add"),
             vec![mesh_model::ModelCommand::add_vertex(
                 loose,
                 mesh_model::Vertex::at(DVec3::splat(0.02)),

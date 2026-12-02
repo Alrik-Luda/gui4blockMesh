@@ -34,6 +34,7 @@ pub mod transform;
 pub use self::history::{EditHistory, UndoOutcome};
 
 use mesh_model::{BlockMeshModel, ModelCommand};
+use text_src::{Message, ReportId};
 
 /// `wanted` if no name `is_taken` says is in use, else the first free of `wanted2`,
 /// `wanted3`, …: the one way new names are found (patches, couples).
@@ -59,14 +60,18 @@ pub(crate) fn free_patch_name(model: &BlockMeshModel, wanted: &str) -> String {
 ///
 /// # Errors
 /// The first command that fails, in words.
+/// A step with the name `name`, for tests that need steps told apart.
+#[cfg(test)]
+pub(crate) fn test_step(name: &str) -> Message<text_src::StatusId> {
+    Message::new(text_src::status::step::NAMED).with("name", name)
+}
+
 pub(crate) fn apply_to_scratch(
     scratch: &mut BlockMeshModel,
     commands: &[ModelCommand],
-) -> Result<(), String> {
+) -> Result<(), Message<ReportId>> {
     for command in commands {
-        command
-            .apply(scratch)
-            .map_err(|error| format!("{error:?}"))?;
+        command.apply(scratch).map_err(|error| error.message())?;
     }
     Ok(())
 }

@@ -2,6 +2,7 @@
 //! one wall or both, with a given first cell and a smooth step into a uniform core.
 
 use mesh_model::{GradingEntry, GradingSegment};
+use text_src::{Message, ReportId, report};
 
 /// The share of a direction's cells each refined wall gets: 30 % at each of two walls,
 /// half of them at a single wall.
@@ -46,7 +47,7 @@ pub fn wall_layout(
     n_cells: u32,
     first_cell: f64,
     walls: Walls,
-) -> Result<GradingEntry, String> {
+) -> Result<GradingEntry, Message<ReportId>> {
     let n_walls: u32 = if walls == Walls::Both { 2 } else { 1 };
     let share = if walls == Walls::Both {
         BOTH_WALLS_CELL_SHARE
@@ -55,21 +56,16 @@ pub fn wall_layout(
     };
     let wall_cells = ((share * f64::from(n_cells)).round() as u32).max(1);
     if n_cells < n_walls * wall_cells + 1 {
-        return Err(format!(
-            "Refining {} needs at least {} cells in the direction.",
-            if walls == Walls::Both {
-                "both walls"
-            } else {
-                "a wall"
-            },
-            n_walls + 1
-        ));
+        return Err(Message::new(if walls == Walls::Both {
+            report::blocks::REFINE_BOTH_WALLS_NEEDS_CELLS
+        } else {
+            report::blocks::REFINE_WALL_NEEDS_CELLS
+        })
+        .with("n_cells", n_walls + 1));
     }
     let core_cells = n_cells - n_walls * wall_cells;
     if first_cell.is_nan() || first_cell <= 0.0 || first_cell >= length / f64::from(n_cells) {
-        return Err(
-            "The first cell must be smaller than the cells of a uniform division.".to_string(),
-        );
+        return Err(Message::new(report::blocks::FIRST_CELL_TOO_LARGE));
     }
     let core_left = |core_cell: f64| {
         length

@@ -30,18 +30,19 @@ use super::subdivide::{
 };
 use super::{apply_to_scratch, free_patch_name};
 use crate::selection::element_key;
+use text_src::{Message, ReportId, report};
 
 /// Why a split cannot be made, with the blocks to show.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SplitProblem {
     /// In words.
-    pub message: String,
+    pub message: Message<ReportId>,
     /// The blocks the plane crosses in a way that would not leave two hexes.
     pub blocks: Vec<BlockId>,
 }
 
-impl From<String> for SplitProblem {
-    fn from(message: String) -> Self {
+impl From<Message<ReportId>> for SplitProblem {
+    fn from(message: Message<ReportId>) -> Self {
         Self {
             message,
             blocks: Vec::new(),
@@ -177,14 +178,13 @@ pub fn commands_to_split(
 ) -> Result<Split, SplitProblem> {
     let normal = normal
         .try_normalize()
-        .ok_or_else(|| SplitProblem::from("the plane needs a direction".to_string()))?;
+        .ok_or_else(|| SplitProblem::from(Message::new(report::split::PLANE_NEEDS_DIRECTION)))?;
     let (plan, refused) = plan_split(model, point, normal, tolerance);
     if !refused.is_empty() {
         return Err(SplitProblem {
-            message: format!(
-                "the plane crosses {} so that the parts would not be hexes; move or turn it, \
-                 or subdivide first",
-                diagnostics::count_text(refused.len(), "block", "blocks")
+            message: Message::new(report::split::PARTS_NOT_HEXES).with_text(
+                "blocks",
+                Message::new(report::count::BLOCKS).with("n", refused.len()),
             ),
             blocks: refused,
         });
@@ -230,9 +230,7 @@ pub fn commands_to_split(
         .filter(|v| near_points.contains(v) && on_plane(*v))
         .collect();
     if twinned.is_empty() {
-        return Err("no face lies between the two sides of the plane"
-            .to_string()
-            .into());
+        return Err(Message::new(report::split::NO_FACE_BETWEEN).into());
     }
     // The faces on the plane between the sides, before anything changes.
     let shared_faces: Vec<(FaceId, Vec<VertexId>)> = scratch
@@ -639,7 +637,7 @@ mod tests {
         let problems: Vec<String> = crate::project::check_reports(model)
             .into_iter()
             .filter(|r| r.severity == diagnostics::Severity::Error)
-            .map(|r| r.message)
+            .map(|r| r.message.to_string())
             .collect();
         assert!(problems.is_empty(), "{problems:#?}");
     }

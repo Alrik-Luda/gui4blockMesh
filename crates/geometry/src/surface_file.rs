@@ -7,6 +7,7 @@ use std::path::Path;
 use crate::obj::read_obj;
 use crate::stl::read_stl;
 use crate::tri_surface::TriSurface;
+use text_src::{Message, ReportId, report};
 
 /// The format a surface file was read as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,8 +24,8 @@ impl SurfaceFormat {
     /// Words for the user interface.
     pub fn label(self) -> &'static str {
         match self {
-            SurfaceFormat::StlAscii => "ASCII STL",
-            SurfaceFormat::StlBinary => "binary STL",
+            SurfaceFormat::StlAscii => text_src::label(text_src::labels::geometry::ASCII_STL),
+            SurfaceFormat::StlBinary => text_src::label(text_src::labels::geometry::BINARY_STL),
             SurfaceFormat::Obj => "OBJ",
         }
     }
@@ -41,7 +42,7 @@ pub struct SurfaceFile {
     pub region_names: Vec<String>,
     /// Things worth telling the user that did not stop the reading, for example something
     /// OpenFOAM 14 itself would not accept.
-    pub notes: Vec<String>,
+    pub notes: Vec<Message<ReportId>>,
 }
 
 /// Why a surface file could not be read.
@@ -56,32 +57,38 @@ pub enum SurfaceFileError {
         /// The line of a text file, from 1; `None` for binary content.
         line: Option<usize>,
         /// What is wrong.
-        message: String,
+        message: Message<ReportId>,
     },
 }
 
-impl fmt::Display for SurfaceFileError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl SurfaceFileError {
+    /// What went wrong, as a message.
+    pub fn message(&self) -> Message<ReportId> {
         match self {
-            Self::Io(message) => write!(f, "{message}"),
+            Self::Io(reason) => Message::new(report::common::AS_GIVEN).with("text", reason),
             Self::UnsupportedFormat(extension) if extension.is_empty() => {
-                write!(
-                    f,
-                    "a file without an extension is not read (STL and OBJ are)"
-                )
+                Message::new(report::geometry::NO_EXTENSION)
             }
             Self::UnsupportedFormat(extension) => {
-                write!(f, "`.{extension}` files are not read yet (STL and OBJ are)")
+                Message::new(report::geometry::FORMAT_NOT_READ).with("extension", extension)
             }
             Self::Malformed {
                 line: Some(line),
                 message,
-            } => write!(f, "line {line}: {message}"),
+            } => Message::new(report::geometry::AT_LINE)
+                .with("line", line)
+                .with_text("problem", message.clone()),
             Self::Malformed {
                 line: None,
                 message,
-            } => write!(f, "{message}"),
+            } => message.clone(),
         }
+    }
+}
+
+impl fmt::Display for SurfaceFileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message().resolve())
     }
 }
 
@@ -126,7 +133,7 @@ pub(crate) fn parse_coordinate(token: &str, line: usize) -> Result<f64, SurfaceF
         Ok(value) if value.is_finite() => Ok(value),
         _ => Err(SurfaceFileError::Malformed {
             line: Some(line),
-            message: format!("`{token}` is not a coordinate"),
+            message: Message::new(report::geometry::NOT_A_COORDINATE).with("token", token),
         }),
     }
 }

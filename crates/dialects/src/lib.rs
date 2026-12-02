@@ -9,6 +9,7 @@ pub mod openfoam14;
 
 use diagnostics::{Report, ReportSource};
 use mesh_model::{BlockMeshModel, ElementKey, Scaling};
+use text_src::{Message, ReportId, report};
 
 /// How serious a finding is; shared with the rest of the program through `diagnostics`.
 pub use diagnostics::Severity;
@@ -94,7 +95,7 @@ pub struct Issue {
     /// The element concerned, if one.
     pub subject: Option<ElementKey>,
     /// Message for the validation prompt.
-    pub message: String,
+    pub message: Message<ReportId>,
 }
 
 impl Issue {
@@ -120,13 +121,22 @@ pub enum ExportError {
     NoBlocks,
 }
 
+impl ExportError {
+    /// What went wrong, as a message.
+    pub fn message(&self) -> Message<ReportId> {
+        match self {
+            Self::UnsupportedUnit(u) => {
+                Message::new(report::export::UNSUPPORTED_UNIT).with("unit", u)
+            }
+            Self::InvalidScale(s) => Message::new(report::export::INVALID_SCALE).with("scale", s),
+            Self::NoBlocks => Message::new(report::export::NO_COMPLETE_BLOCK),
+        }
+    }
+}
+
 impl std::fmt::Display for ExportError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::UnsupportedUnit(u) => write!(f, "unsupported unit `{u}`"),
-            Self::InvalidScale(s) => write!(f, "invalid scale `{s}`"),
-            Self::NoBlocks => write!(f, "there is no complete block to write"),
-        }
+        f.write_str(&self.message().resolve())
     }
 }
 
@@ -180,7 +190,7 @@ pub struct ImportIssue {
     /// something was converted, lost or unreadable. `Note`: information.
     pub severity: Severity,
     /// Message for the import report.
-    pub message: String,
+    pub message: Message<ReportId>,
 }
 
 impl ImportIssue {
@@ -196,7 +206,7 @@ pub enum ImportError {
     /// The text is not a valid dictionary.
     Parse {
         /// What is wrong.
-        message: String,
+        message: Message<ReportId>,
         /// Line, starting at 1.
         line: usize,
         /// Column, starting at 1.
@@ -208,17 +218,29 @@ pub enum ImportError {
     InvalidScale(String),
 }
 
-impl std::fmt::Display for ImportError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl ImportError {
+    /// What went wrong, as a message.
+    pub fn message(&self) -> Message<ReportId> {
         match self {
             Self::Parse {
                 message,
                 line,
                 column,
-            } => write!(f, "line {line}, column {column}: {message}"),
-            Self::UnsupportedUnit(u) => write!(f, "unsupported unit `{u}`"),
-            Self::InvalidScale(s) => write!(f, "invalid scale `{s}`"),
+            } => Message::new(report::import::syntax::AT_POSITION)
+                .with("line", line)
+                .with("column", column)
+                .with_text("problem", message.clone()),
+            Self::UnsupportedUnit(u) => {
+                Message::new(report::export::UNSUPPORTED_UNIT).with("unit", u)
+            }
+            Self::InvalidScale(s) => Message::new(report::export::INVALID_SCALE).with("scale", s),
         }
+    }
+}
+
+impl std::fmt::Display for ImportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message().resolve())
     }
 }
 

@@ -11,7 +11,9 @@ use super::ViewportApp;
 use super::preferences::PreferencesWindow;
 use crate::input::keymap::{KeyChord, Keymap, KeymapPreset};
 use crate::input::shortcuts::{InputAction, MENU_ENTRIES};
+use crate::ui::help::HelpHover;
 use diagnostics::Severity;
+use text_src::{Message, help, labels, report, status};
 
 /// Height of the scrolled list of actions, in points.
 const KEY_LIST_HEIGHT: f32 = 330.0;
@@ -45,13 +47,24 @@ fn menu_path_text(action: InputAction) -> String {
         .find(|e| e.action == action)
         .expect("every action has a menu entry");
     let path = match entry.submenu {
-        Some(submenu) => format!("{} > {submenu} > {}", entry.menu_path.0, entry.menu_path.1),
-        None => format!("{} > {}", entry.menu_path.0, entry.menu_path.1),
+        Some(submenu) => format!(
+            "{} > {} > {}",
+            text_src::label(entry.menu_path.0),
+            text_src::label(submenu),
+            text_src::label(entry.menu_path.1)
+        ),
+        None => format!(
+            "{} > {}",
+            text_src::label(entry.menu_path.0),
+            text_src::label(entry.menu_path.1)
+        ),
     };
     if entry.is_listed {
         path
     } else {
-        format!("{path} (keys only)")
+        Message::new(status::window::key_bindings::KEYS_ONLY)
+            .with("path", path)
+            .resolve()
     }
 }
 
@@ -59,7 +72,7 @@ fn menu_path_text(action: InputAction) -> String {
 fn keys_text(keymap: &Keymap, action: InputAction) -> String {
     let keys: Vec<String> = keymap.keys_of(action).map(|c| c.to_text()).collect();
     if keys.is_empty() {
-        "none".to_string()
+        Message::new(status::window::key_bindings::NO_KEYS).resolve()
     } else {
         keys.join(", ")
     }
@@ -73,7 +86,7 @@ pub(super) fn show_keys_tab(
     window: &mut PreferencesWindow,
 ) {
     ui.horizontal(|ui| {
-        ui.label("Keymap");
+        ui.label(text_src::label(labels::key_bindings::KEYMAP));
         let mut preset = keymap.preset();
         egui::ComboBox::from_id_salt("keymap_preset")
             .selected_text(preset.label())
@@ -88,7 +101,7 @@ pub(super) fn show_keys_tab(
             window.capturing = None;
         }
         if keymap.preset() == KeymapPreset::Custom {
-            ui.label("based on");
+            ui.label(text_src::label(labels::key_bindings::BASED_ON));
             let mut base = keymap.custom_base();
             egui::ComboBox::from_id_salt("keymap_base")
                 .selected_text(base.label())
@@ -107,9 +120,9 @@ pub(super) fn show_keys_tab(
             if ui
                 .add_enabled(
                     !keymap.custom_keys().is_empty(),
-                    egui::Button::new("reset all"),
+                    egui::Button::new(text_src::label(labels::key_bindings::RESET_ALL)),
                 )
-                .on_hover_text("Give every action the keys of the base preset again")
+                .help(help::key_bindings::RESET_ALL)
                 .clicked()
             {
                 keymap.reset_all_custom_keys();
@@ -117,29 +130,29 @@ pub(super) fn show_keys_tab(
         }
     });
     ui.horizontal(|ui| {
-        ui.label("Find");
+        ui.label(text_src::label(labels::key_bindings::FIND));
         ui.add(
             egui::TextEdit::singleline(&mut window.key_filter)
-                .hint_text("an action or a key")
+                .hint_text(text_src::label(labels::key_bindings::ACTION_OR_KEY))
                 .desired_width(200.0),
         );
         let n_clashes = keymap.clashes().len();
         if n_clashes > 0 {
             let colour = crate::reports::severity_colour(ui.visuals(), Severity::Warning);
             ui.label(
-                egui::RichText::new(format!(
-                    "{n_clashes} {} bound twice",
-                    if n_clashes == 1 { "key" } else { "keys" }
-                ))
+                egui::RichText::new(
+                    Message::new(status::window::key_bindings::BOUND_TWICE)
+                        .with("n", n_clashes)
+                        .resolve(),
+                )
                 .color(colour),
             );
         }
     });
     ui.label(
-        egui::RichText::new(
-            "Click an action's keys and press the new key (Esc cancels). Changing a key of a \
-             shipped keymap starts your own (Custom) from it.",
-        )
+        egui::RichText::new(text_src::label(
+            labels::key_bindings::CLICK_ACTION_S_KEYS_AND,
+        ))
         .small()
         .weak(),
     );
@@ -169,21 +182,21 @@ pub(super) fn show_keys_tab(
                         ui.label(path);
                         let is_capturing = window.capturing == Some(action);
                         let shown = if is_capturing {
-                            "press a key…".to_string()
+                            text_src::label(labels::key_bindings::PRESS_KEY).to_string()
                         } else {
                             keys
                         };
                         if ui
                             .add(egui::Button::selectable(is_capturing, shown))
-                            .on_hover_text("Click, then press the new key")
+                            .help(help::key_bindings::CAPTURE_KEY)
                             .clicked()
                         {
                             window.capturing = if is_capturing { None } else { Some(action) };
                         }
                         ui.horizontal(|ui| {
                             if ui
-                                .small_button("none")
-                                .on_hover_text("Leave it without a key")
+                                .small_button(text_src::label(labels::common::NONE_2))
+                                .help(help::key_bindings::NO_KEY)
                                 .clicked()
                             {
                                 change = Some((action, Some(Vec::new())));
@@ -191,8 +204,8 @@ pub(super) fn show_keys_tab(
                             if keymap.preset() == KeymapPreset::Custom
                                 && keymap.is_custom_changed(action)
                                 && ui
-                                    .small_button("reset")
-                                    .on_hover_text("The base preset's keys again")
+                                    .small_button(text_src::label(labels::key_bindings::RESET))
+                                    .help(help::key_bindings::RESET_KEY)
                                     .clicked()
                             {
                                 change = Some((action, None));
@@ -210,9 +223,20 @@ pub(super) fn show_keys_tab(
                             let colour =
                                 crate::reports::severity_colour(ui.visuals(), Severity::Warning);
                             ui.label(
-                                egui::RichText::new(format!("also {}", others.join(", ")))
-                                    .small()
-                                    .color(colour),
+                                egui::RichText::new(
+                                    Message::new(labels::key_bindings::ALSO)
+                                        .with_text(
+                                            "keys",
+                                            text_src::joined_names(
+                                                &others,
+                                                report::common::LIST_COMMA,
+                                            )
+                                            .expect("not empty"),
+                                        )
+                                        .resolve(),
+                                )
+                                .small()
+                                .color(colour),
                             );
                         }
                         ui.end_row();
@@ -271,7 +295,9 @@ impl ViewportApp {
         self.change_keymap(|keymap| keymap.rebind(action, vec![chord]));
         self.notices.post(
             Severity::Note,
-            format!("{} is now on {}.", action.menu_item(), chord.to_text()),
+            Message::new(report::keys::KEY_ASSIGNED)
+                .with("action", action.menu_item())
+                .with("key", chord.to_text()),
         );
         true
     }

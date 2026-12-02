@@ -15,6 +15,7 @@ use gui4blockmesh::app::ViewportApp;
 use gui4blockmesh::reports::crash::{install_crash_report_hook, write_crash_report};
 use gui4blockmesh::reports::error_dialog::show_error_dialog;
 use project_storage::StoreRoot;
+use text_src::{Message, report};
 
 /// Window size at start, matching the 720p hardware floor.
 const INITIAL_WINDOW_SIZE: [f32; 2] = [1280.0, 720.0];
@@ -84,19 +85,26 @@ fn run_with(
 /// Windows) in a message box.
 fn report_failed_start(store_root: Option<&StoreRoot>, failures: &[String]) {
     let details = failures.join("\n");
-    let text = format!(
-        "gui4blockMesh could not open its window on this computer.\n\n{details}\n\nUpdating the graphics driver usually helps."
-    );
+    // Paragraphs are separated by an empty line; start problems are never translated.
+    let text = [
+        Message::new(report::crash::START_FAILED).english(),
+        details,
+        Message::new(report::crash::START_FAILED_ADVICE).english(),
+    ]
+    .join("\n\n");
     eprintln!("{text}");
     let report = store_root.and_then(|root| {
         let folder = root.folder().join(CRASH_REPORT_FOLDER);
         write_crash_report(&folder, &text).ok()
     });
     let where_written = report
-        .map(|path| format!("\n\nThis message was saved to\n{}", path.display()))
+        .map(|path| {
+            let saved = Message::new(report::crash::MESSAGE_SAVED).with("path", path.display());
+            format!("\n\n{}", saved.english())
+        })
         .unwrap_or_default();
     show_error_dialog(
-        "gui4blockMesh could not start",
+        &Message::new(report::crash::START_DIALOG_TITLE).english(),
         &format!("{text}{where_written}"),
     );
 }
@@ -144,7 +152,10 @@ fn main() -> eframe::Result {
         ) {
             Ok(()) => return Ok(()),
             Err(error) => {
-                eprintln!("gui4blockMesh: the {renderer} renderer did not start: {error}");
+                let line = Message::new(report::crash::RENDERER_FAILED)
+                    .with("renderer", renderer)
+                    .with("error", &error);
+                eprintln!("{}", line.english());
                 failures.push(format!("{renderer}: {error}"));
                 // Without a window system no renderer can help; only renderer errors retry.
                 let is_window_system_error = matches!(error, eframe::Error::WinitEventLoop(_));

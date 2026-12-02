@@ -14,7 +14,8 @@ use mesh_model::{
 };
 
 use crate::selection::element_key;
-use dialects::openfoam14::{WORD_RULES, is_valid_word};
+use dialects::openfoam14::is_valid_word;
+use text_src::{HelpId, Message, ReportId, help, labels, report};
 
 /// The name blockMesh gives the faces in no patch when the dictionary has no `defaultPatch`.
 pub const BLOCKMESH_DEFAULT_PATCH: &str = "defaultFaces";
@@ -82,15 +83,19 @@ pub fn patch_name_problem(
     model: &BlockMeshModel,
     name: &str,
     except: Option<&str>,
-) -> Option<String> {
+) -> Option<Message<ReportId>> {
     if name.is_empty() {
-        return Some("A patch needs a name.".to_string());
+        return Some(Message::new(report::patches::NAME_MISSING));
     }
     if !is_valid_word(name) {
-        return Some(format!("\"{name}\" is not a single word ({WORD_RULES})."));
+        return Some(
+            Message::new(report::edit::NOT_A_SINGLE_WORD)
+                .with("name", name)
+                .with_text("rules", Message::new(report::edit::WORD_RULES)),
+        );
     }
     if Some(name) != except && model.patch(name).is_some() {
-        return Some(format!("A patch named {name} exists already."));
+        return Some(Message::new(report::patches::NAME_TAKEN).with("name", name));
     }
     None
 }
@@ -102,11 +107,11 @@ pub fn commands_to_assign(
     model: &BlockMeshModel,
     faces: &[(FaceId, bool)],
     target: &PatchTarget,
-) -> Result<PatchChange, String> {
+) -> Result<PatchChange, Message<ReportId>> {
     let target_name = match target {
         PatchTarget::Existing(name) => {
             if model.patch(name).is_none() {
-                return Err(format!("There is no patch named {name}."));
+                return Err(Message::new(report::patches::NO_PATCH_NAMED).with("name", name));
             }
             name.clone()
         }
@@ -219,7 +224,7 @@ pub struct PatchEdit {
     /// The commands.
     pub commands: Vec<ModelCommand>,
     /// Notes for the user: partners coupled or uncoupled, entries dropped.
-    pub notes: Vec<String>,
+    pub notes: Vec<Message<ReportId>>,
 }
 
 /// The commands that give patch `old_name` the name, type and groups given (its faces stay).
@@ -241,9 +246,9 @@ pub fn commands_to_edit_patch(
     patch_type: PatchType,
     groups: Vec<String>,
     does_couple_partner: bool,
-) -> Result<PatchEdit, String> {
+) -> Result<PatchEdit, Message<ReportId>> {
     let Some(old) = model.patch(old_name) else {
-        return Err(format!("There is no patch named {old_name}."));
+        return Err(Message::new(report::patches::NO_PATCH_NAMED).with("name", old_name));
     };
     if let Some(problem) = patch_name_problem(model, new_name, Some(old_name)) {
         return Err(problem);
@@ -286,11 +291,12 @@ pub fn commands_to_edit_patch(
             } else {
                 patch_type.clone()
             };
-            notes.push(format!(
-                "{} is no longer coupled with {new_name}: it is now type {}.",
-                uncoupled.name,
-                uncoupled.patch_type.type_word()
-            ));
+            notes.push(
+                Message::new(report::patches::UNCOUPLED)
+                    .with("patch", &uncoupled.name)
+                    .with("partner", new_name)
+                    .with("patch_type", uncoupled.patch_type.type_word()),
+            );
             others.insert(uncoupled.name.clone(), uncoupled);
         }
         if let Some(partner) = &new_partner
@@ -301,7 +307,9 @@ pub fn commands_to_edit_patch(
                 .cloned()
                 .or_else(|| model.patch(partner).cloned())
             else {
-                return Err(format!("There is no patch named {partner} to couple with."));
+                return Err(
+                    Message::new(report::patches::NO_PARTNER_PATCH).with("partner", partner)
+                );
             };
             let wanted = patch_type
                 .partner_type(new_name)
@@ -309,21 +317,22 @@ pub fn commands_to_edit_patch(
             if current.patch_type != wanted {
                 let mut coupled = current;
                 coupled.patch_type = wanted;
-                notes.push(format!(
-                    "{partner} is coupled back: type {}, neighbour {new_name}{}.",
-                    coupled.patch_type.type_word(),
-                    if coupled.patch_type.transform().is_some_and(|t| {
-                        matches!(
-                            t,
-                            CoupleTransform::Rotational { .. }
-                                | CoupleTransform::Translational { .. }
-                        )
-                    }) {
-                        ", the inverse transform"
+                let has_transform = coupled.patch_type.transform().is_some_and(|t| {
+                    matches!(
+                        t,
+                        CoupleTransform::Rotational { .. } | CoupleTransform::Translational { .. }
+                    )
+                });
+                notes.push(
+                    Message::new(if has_transform {
+                        report::patches::COUPLED_BACK_INVERSE
                     } else {
-                        ""
-                    }
-                ));
+                        report::patches::COUPLED_BACK
+                    })
+                    .with("patch", partner)
+                    .with("patch_type", coupled.patch_type.type_word())
+                    .with("partner", new_name),
+                );
                 others.insert(partner.clone(), coupled);
             }
         }
@@ -342,20 +351,22 @@ pub fn commands_to_edit_patch(
         if before.type_word() != after.type_word()
             && let Some(entries) = settings.patch_passthrough.remove(name)
         {
-            notes.push(format!(
-                "{name} lost {} kept from the file for type {} ({}).",
-                if entries.len() == 1 {
-                    "the entry"
-                } else {
-                    "the entries"
-                },
-                before.type_word(),
-                entries
-                    .iter()
-                    .map(|e| e.split_whitespace().next().unwrap_or(""))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
+            notes.push(
+                Message::new(report::patches::KEPT_ENTRIES_LOST)
+                    .with("patch", name)
+                    .with("n", entries.len())
+                    .with("patch_type", before.type_word())
+                    .with_text(
+                        "keywords",
+                        text_src::joined_names(
+                            entries
+                                .iter()
+                                .map(|e| e.split_whitespace().next().unwrap_or("")),
+                            report::common::LIST_COMMA,
+                        )
+                        .expect("entries are not empty"),
+                    ),
+            );
             is_settings_changed = true;
         }
     };
@@ -447,30 +458,26 @@ impl PairKind {
     /// The name in the dropdown.
     pub fn label(self) -> &'static str {
         match self {
-            PairKind::Uncoupled => "Uncoupled (patch)",
-            PairKind::Cyclic => "Coupled (cyclic)",
-            PairKind::MappedWalls => "Baffle, coupled walls (mappedWall)",
-            PairKind::Walls => "Baffle, plain walls (wall)",
-            PairKind::NonConformal => "Non-conformal couple (after blockMesh)",
+            PairKind::Uncoupled => text_src::label(labels::split::UNCOUPLED_PATCH),
+            PairKind::Cyclic => text_src::label(labels::split::COUPLED_CYCLIC),
+            PairKind::MappedWalls => {
+                text_src::label(labels::split::BAFFLE_COUPLED_WALLS_MAPPEDWALL)
+            }
+            PairKind::Walls => text_src::label(labels::split::BAFFLE_PLAIN_WALLS_WALL),
+            PairKind::NonConformal => {
+                text_src::label(labels::split::NON_CONFORMAL_COUPLE_AFTER_BLOCKMESH)
+            }
         }
     }
 
-    /// What it is for, for the hover text.
-    pub fn hint(self) -> &'static str {
+    /// The id of the help text saying what it is for.
+    pub fn hint_id(self) -> HelpId {
         match self {
-            PairKind::Uncoupled => {
-                "Two plain patches: couple them later, for example non-conformally with createNonConformalCouples after blockMesh."
-            }
-            PairKind::Cyclic => {
-                "A cyclic pair without transform: the flow passes as if the sides were connected, and jump conditions (fan, porous baffle) can be set on it."
-            }
-            PairKind::MappedWalls => {
-                "Two walls that exchange values with each other, for a thermal baffle."
-            }
-            PairKind::Walls => "Two walls: a thin solid baffle.",
-            PairKind::NonConformal => {
-                "Two plain patches coupled by createNonConformalCouples after blockMesh (written to createNonConformalCouplesDict): the cells on the two sides need not match, as for a sliding or rotating interface."
-            }
+            PairKind::Uncoupled => help::split::PAIR_UNCOUPLED,
+            PairKind::Cyclic => help::split::PAIR_CYCLIC,
+            PairKind::MappedWalls => help::split::PAIR_MAPPED_WALLS,
+            PairKind::Walls => help::split::PAIR_WALLS,
+            PairKind::NonConformal => help::split::PAIR_NON_CONFORMAL,
         }
     }
 
@@ -564,25 +571,36 @@ pub fn parse_groups(text: &str) -> Vec<String> {
 
 /// The note after an assignment: how many faces went where, how many moved from which
 /// patch, and the internal faces left out.
-pub fn assignment_note(change: &PatchChange, target_name: &str) -> String {
-    let faces = |n: usize| diagnostics::count_text(n, "face", "faces");
-    let mut parts = vec![format!(
-        "{} assigned to {target_name}",
-        faces(change.n_changed)
-    )];
+pub fn assignment_note(change: &PatchChange, target_name: &str) -> Message<ReportId> {
+    let faces = |n: usize| Message::new(report::count::FACES).with("n", n);
+    let mut parts = vec![
+        Message::new(report::patches::CLAUSE_ASSIGNED)
+            .with_text("faces", faces(change.n_changed))
+            .with("patch", target_name),
+    ];
     for (from, n) in &change.moved_from {
-        parts.push(format!("{} moved from {from}", faces(*n)));
+        parts.push(
+            Message::new(report::patches::CLAUSE_MOVED_FROM)
+                .with_text("faces", faces(*n))
+                .with("patch", from),
+        );
     }
     if change.n_unchanged > 0 {
-        parts.push(format!("{} already there", faces(change.n_unchanged)));
+        parts.push(
+            Message::new(report::patches::CLAUSE_ALREADY_THERE)
+                .with_text("faces", faces(change.n_unchanged)),
+        );
     }
     if change.n_internal > 0 {
-        parts.push(format!(
-            "{} left out (internal faces cannot be in a patch)",
-            faces(change.n_internal)
-        ));
+        parts.push(
+            Message::new(report::patches::CLAUSE_INTERNAL_LEFT_OUT)
+                .with_text("faces", faces(change.n_internal)),
+        );
     }
-    parts.join("; ") + "."
+    Message::new(report::patches::ASSIGNMENT).with_text(
+        "clauses",
+        text_src::joined(parts, report::common::LIST_SEMICOLON).expect("not empty"),
+    )
 }
 
 /// A name for a new non-conformal couple from `wanted`, not yet used by another couple.
@@ -596,10 +614,13 @@ pub fn couple_problem(
     model: &BlockMeshModel,
     couple: &NonConformalCouple,
     index: Option<usize>,
-) -> Option<String> {
+) -> Option<Message<ReportId>> {
     let name = couple.name.trim();
     if !is_valid_word(name) {
-        return Some(format!("A couple needs a name of one word ({WORD_RULES})."));
+        return Some(
+            Message::new(report::couples::NAME_NOT_A_WORD)
+                .with_text("rules", Message::new(report::edit::WORD_RULES)),
+        );
     }
     let couples = &model.settings().non_conformal.couples;
     if couples
@@ -607,18 +628,18 @@ pub fn couple_problem(
         .enumerate()
         .any(|(i, c)| Some(i) != index && c.name == name)
     {
-        return Some(format!("A couple named {name} exists already."));
+        return Some(Message::new(report::patches::COUPLE_NAME_TAKEN).with("name", name));
     }
     for side in [&couple.owner_patch, &couple.neighbour_patch] {
         if side.is_empty() {
-            return Some("Pick both patches of the couple.".to_string());
+            return Some(Message::new(report::patches::COUPLE_NEEDS_PATCHES));
         }
         if model.patch(side).is_none() {
-            return Some(format!("There is no patch named {side}."));
+            return Some(Message::new(report::patches::NO_PATCH_NAMED).with("name", side));
         }
     }
     if couple.owner_patch == couple.neighbour_patch {
-        return Some("A patch cannot be coupled with itself.".to_string());
+        return Some(Message::new(report::patches::COUPLE_WITH_ITSELF));
     }
     None
 }
@@ -695,7 +716,7 @@ boundary (
         assert_eq!(change.moved_from["inlet"], 1);
         assert_eq!(change.n_internal, 1);
         assert_eq!(
-            assignment_note(&change, "outlet"),
+            assignment_note(&change, "outlet").to_string(),
             "2 faces assigned to outlet; 1 face moved from inlet; 1 face left out (internal faces cannot be in a patch)."
         );
         apply(&mut model, change.commands);
@@ -728,7 +749,7 @@ boundary (
                 groups: Vec::new(),
             },
         );
-        assert!(taken.unwrap_err().contains("exists already"));
+        assert!(taken.unwrap_err().to_string().contains("exists already"));
         assert!(patch_name_problem(&model, "two words", None).is_some());
     }
 
