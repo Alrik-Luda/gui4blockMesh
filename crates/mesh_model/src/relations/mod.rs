@@ -13,7 +13,8 @@
 //! | Kind | Elements | Holds when |
 //! |---|---|---|
 //! | Along X / Y / Z | 1 edge | the edge runs along the axis |
-//! | Parallel to a plane | 1 edge | the edge lies parallel to the XY, YZ or XZ plane |
+//! | Parallel to a plane | 1 edge | its ends lie level: parallel to the XY, YZ or XZ plane |
+//! | In a plane | 1 arc or spline | the whole curve lies flat, parallel to the XY, YZ or XZ plane |
 //! | Parallel | 2+ edges | they all point the same way (or exactly the other way) |
 //! | Perpendicular | 2 edges | they meet at 90° (they need not touch) |
 //! | Collinear | 2+ edges | they all lie on one infinite line |
@@ -106,8 +107,13 @@ pub enum RelationKind {
     /// One edge runs along a world axis.
     AlongAxis(Axis),
     /// One edge lies parallel to the world plane perpendicular to this axis (`Z`: the XY
-    /// plane).
+    /// plane): its two ends share their coordinate along the axis; a curve's handles stay
+    /// free.
     ParallelToPlane(Axis),
+    /// One curved edge (arc or spline) lies flat in a plane parallel to the world plane
+    /// perpendicular to this axis: its ends and every handle (arc point, spline points)
+    /// share their coordinate along the axis.
+    InPlane(Axis),
     /// Two or more edges point the same way.
     Parallel,
     /// Two edges are at right angles.
@@ -141,13 +147,16 @@ pub enum RelationKind {
 
 impl RelationKind {
     /// Every kind, in the order the menus list them.
-    pub const ALL: [RelationKind; 22] = [
+    pub const ALL: [RelationKind; 25] = [
         RelationKind::AlongAxis(Axis::X),
         RelationKind::AlongAxis(Axis::Y),
         RelationKind::AlongAxis(Axis::Z),
         RelationKind::ParallelToPlane(Axis::Z),
         RelationKind::ParallelToPlane(Axis::X),
         RelationKind::ParallelToPlane(Axis::Y),
+        RelationKind::InPlane(Axis::Z),
+        RelationKind::InPlane(Axis::X),
+        RelationKind::InPlane(Axis::Y),
         RelationKind::Parallel,
         RelationKind::Perpendicular,
         RelationKind::Collinear,
@@ -177,6 +186,9 @@ impl RelationKind {
                     .with("plane", axis.plane_label())
                     .resolve()
             }
+            RelationKind::InPlane(axis) => Message::new(text_src::labels::relations::IN_PLANE)
+                .with("plane", axis.plane_label())
+                .resolve(),
             RelationKind::Parallel => text_src::label(labels::relations::PARALLEL).to_string(),
             RelationKind::Perpendicular => {
                 text_src::label(labels::relations::PERPENDICULAR).to_string()
@@ -222,6 +234,7 @@ impl RelationKind {
         match self {
             RelationKind::AlongAxis(axis) => format!("along-{}", axis.label().to_lowercase()),
             RelationKind::ParallelToPlane(axis) => format!("parallel-to-{}", plane(axis)),
+            RelationKind::InPlane(axis) => format!("in-{}", plane(axis)),
             RelationKind::Parallel => "parallel".to_string(),
             RelationKind::Perpendicular => "perpendicular".to_string(),
             RelationKind::Collinear => "collinear".to_string(),
@@ -252,6 +265,7 @@ impl RelationKind {
             RelationKind::AlongAxis(_) | RelationKind::ParallelToPlane(_) => {
                 report::relations::TAKES_ONE_EDGE
             }
+            RelationKind::InPlane(_) => report::relations::TAKES_ONE_CURVE,
             RelationKind::Parallel | RelationKind::Collinear => report::relations::TAKES_EDGES,
             RelationKind::Perpendicular => report::relations::TAKES_TWO_EDGES,
             RelationKind::EqualLength => report::relations::TAKES_STRAIGHT_EDGES,
@@ -288,6 +302,7 @@ impl RelationKind {
         match self {
             RelationKind::AlongAxis(_)
             | RelationKind::ParallelToPlane(_)
+            | RelationKind::InPlane(_)
             | RelationKind::FixedLength
             | RelationKind::FixedRadius => 0,
             RelationKind::SymmetricAboutEdge => 2,
@@ -300,7 +315,8 @@ impl RelationKind {
     pub fn uses_shapes(self) -> bool {
         matches!(
             self,
-            RelationKind::EqualRadius
+            RelationKind::InPlane(_)
+                | RelationKind::EqualRadius
                 | RelationKind::FixedRadius
                 | RelationKind::Concentric
                 | RelationKind::Coradial
@@ -487,12 +503,24 @@ impl Relation {
     }
 
     /// The handles it reads, by line and handle index, whatever their role: the arc point
-    /// of each arc of a kind that reads shapes, and for a tangent the pin of each spline
-    /// (its interior point next to the shared end, [`crate::end_handle`]).
+    /// of each arc of a kind that reads shapes, for a tangent the pin of each spline (its
+    /// interior point next to the shared end, [`crate::end_handle`]), and for a curve in a
+    /// plane every handle of it.
     pub fn read_handles(&self, model: &BlockMeshModel) -> Vec<(LineId, usize)> {
-        use measure::{ShapeClass, shared_point};
+        use measure::{Positions, ShapeClass, shared_point};
         if !self.kind.uses_shapes() {
             return Vec::new();
+        }
+        if let RelationKind::InPlane(_) = self.kind {
+            return self
+                .edges
+                .iter()
+                .filter_map(|id| Some((*id, model.edge(*id)?)))
+                .flat_map(|(id, (start, end, shape))| {
+                    let count = crate::curve::handle_points(start, end, &shape).len();
+                    (0..count).map(move |index| (id, index))
+                })
+                .collect();
         }
         let shared = match self.edges[..] {
             [one, other] if self.kind == RelationKind::Tangent => shared_point(model, one, other),
@@ -578,8 +606,8 @@ impl LockAxes {
         self.translation.iter().all(|b| *b)
     }
 
-    /// The axes as a short text, such as `x y` or `x y z, turns z`, for the window and the
-    /// dictionary comment.
+    /// The axes as a short text for the window's list, such as `x y` or `x y z, no turns z`
+    /// (it keeps x, y and z and does not turn about z).
     pub fn text(&self) -> String {
         let named = |flags: &[bool; 3]| -> Vec<&'static str> {
             Axis::ALL
@@ -596,8 +624,8 @@ impl LockAxes {
         let turns = named(&self.rotation);
         match (moves.is_empty(), turns.is_empty()) {
             (_, true) => moves.join(" "),
-            (true, false) => format!("turns {}", turns.join(" ")),
-            (false, false) => format!("{}, turns {}", moves.join(" "), turns.join(" ")),
+            (true, false) => format!("no turns {}", turns.join(" ")),
+            (false, false) => format!("{}, no turns {}", moves.join(" "), turns.join(" ")),
         }
     }
 }
@@ -781,12 +809,12 @@ mod tests {
 
     #[test]
     fn lock_texts_say_what_is_kept() {
-        assert_eq!(LockAxes::IN_PLACE.text(), "x y z, turns x y z");
+        assert_eq!(LockAxes::IN_PLACE.text(), "x y z, no turns x y z");
         let turning = LockAxes {
             translation: [false; 3],
             rotation: [false, false, true],
         };
-        assert_eq!(turning.text(), "turns z");
+        assert_eq!(turning.text(), "no turns z");
         assert!(!turning.is_free() && !turning.is_in_place());
         assert!(LockAxes::default().is_free());
     }

@@ -90,6 +90,10 @@ pub enum InputAction {
     ToggleInternalFaces,
     /// Show or hide the cell divisions on the block faces.
     ToggleDivisions,
+    /// Show or hide the mark at the world origin.
+    ToggleOrigin,
+    /// Show or hide the faint world axes through the origin.
+    ToggleWorldAxes,
     /// Show or hide the reports panel.
     ToggleReportsPanel,
     /// Switch full screen on or off.
@@ -212,6 +216,8 @@ pub enum InputAction {
     SwapOverlaySides,
     /// Show or hide the view cube.
     ToggleViewCube,
+    /// Show or hide the side panel (the open dialog and Relations and locks).
+    ToggleSidePanel,
     /// Choose the orientation gizmo of the 3D view: the axes or the view ball.
     SetOrientationGizmo(OrientationGizmo),
     /// Animate camera moves, or jump.
@@ -295,6 +301,8 @@ impl InputAction {
             InputAction::SetDisplayMode(_)
             | InputAction::ToggleInternalFaces
             | InputAction::ToggleDivisions
+            | InputAction::ToggleOrigin
+            | InputAction::ToggleWorldAxes
             | InputAction::ToggleRegionColours
             | InputAction::ToggleRelationMarks => 6,
             InputAction::ToggleGeometry | InputAction::ShowGeometry => 30,
@@ -329,6 +337,7 @@ impl InputAction {
             InputAction::ShowHelp | InputAction::ShowHelpContents => 40,
             InputAction::SetSelectionFilter(_) => 11,
             InputAction::ToggleViewCube
+            | InputAction::ToggleSidePanel
             | InputAction::SetOrientationGizmo(_)
             | InputAction::SwapOverlaySides
             | InputAction::ToggleTransitions
@@ -636,6 +645,18 @@ pub const MENU_ENTRIES: &[MenuEntry] = &[
         labels::menu::display::DIVISIONS,
     ),
     entry(
+        InputAction::ToggleOrigin,
+        "display.origin",
+        labels::menu::VIEW,
+        labels::menu::display::ORIGIN,
+    ),
+    entry(
+        InputAction::ToggleWorldAxes,
+        "display.world_axes",
+        labels::menu::VIEW,
+        labels::menu::display::WORLD_AXES,
+    ),
+    entry(
         InputAction::ToggleRegionColours,
         "display.colour_by_region",
         labels::menu::VIEW,
@@ -663,36 +684,36 @@ pub const MENU_ENTRIES: &[MenuEntry] = &[
         InputAction::SetSelectionFilter(SelectionFilter::Auto),
         "selection.filter_auto",
         labels::menu::VIEW,
-        labels::menu::VIEW_FILTERS,
-        labels::menu::selection::FILTER_AUTO,
+        labels::tools::SELECTION_MODE,
+        labels::tools::AUTO,
     ),
     sub_entry(
         InputAction::SetSelectionFilter(SelectionFilter::Only(ElementKind::Point)),
         "selection.filter_points",
         labels::menu::VIEW,
-        labels::menu::VIEW_FILTERS,
-        labels::menu::selection::FILTER_POINTS,
+        labels::tools::SELECTION_MODE,
+        labels::tools::POINTS,
     ),
     sub_entry(
         InputAction::SetSelectionFilter(SelectionFilter::Only(ElementKind::Line)),
         "selection.filter_lines",
         labels::menu::VIEW,
-        labels::menu::VIEW_FILTERS,
-        labels::menu::selection::FILTER_LINES,
+        labels::tools::SELECTION_MODE,
+        labels::tools::LINES,
     ),
     sub_entry(
         InputAction::SetSelectionFilter(SelectionFilter::Only(ElementKind::Face)),
         "selection.filter_faces",
         labels::menu::VIEW,
-        labels::menu::VIEW_FILTERS,
-        labels::menu::selection::FILTER_FACES,
+        labels::tools::SELECTION_MODE,
+        labels::tools::FACES,
     ),
     sub_entry(
         InputAction::SetSelectionFilter(SelectionFilter::Only(ElementKind::Block)),
         "selection.filter_blocks",
         labels::menu::VIEW,
-        labels::menu::VIEW_FILTERS,
-        labels::menu::selection::FILTER_BLOCKS,
+        labels::tools::SELECTION_MODE,
+        labels::tools::BLOCKS,
     ),
     entry(
         InputAction::ToggleReportsPanel,
@@ -705,6 +726,12 @@ pub const MENU_ENTRIES: &[MenuEntry] = &[
         "window.fullscreen",
         labels::menu::VIEW,
         labels::menu::window::FULLSCREEN,
+    ),
+    entry(
+        InputAction::ToggleSidePanel,
+        "window.side_panel",
+        labels::menu::VIEW,
+        labels::menu::window::SIDE_PANEL,
     ),
     key_only_entry(
         InputAction::ToggleViewCube,
@@ -870,17 +897,19 @@ pub const MENU_ENTRIES: &[MenuEntry] = &[
         labels::menu::RELATIONS,
         labels::menu::mesh::UNLOCK,
     ),
-    entry(
+    sub_entry(
         InputAction::ToggleAssignPatch,
         "mesh.assign_patch",
         labels::menu::MESH,
-        labels::menu::mesh::ASSIGN_PATCH,
+        labels::tools::ASSIGN,
+        labels::tools::PATCH,
     ),
-    entry(
+    sub_entry(
         InputAction::ToggleAssignRegion,
         "mesh.assign_region",
         labels::menu::MESH,
-        labels::menu::mesh::ASSIGN_REGION,
+        labels::tools::ASSIGN,
+        labels::tools::REGION,
     ),
     entry(
         InputAction::EditNonConformalCouples,
@@ -910,34 +939,28 @@ pub const MENU_ENTRIES: &[MenuEntry] = &[
         InputAction::Replicate(ReplicateKind::Mirror),
         "mesh.mirror",
         labels::menu::MESH,
-        labels::menu::REPLICATE,
-        labels::menu::mesh::MIRROR,
+        labels::tools::PATTERN,
+        labels::tools::MIRROR,
     ),
     sub_entry(
         InputAction::Replicate(ReplicateKind::Linear),
         "mesh.linear_pattern",
         labels::menu::MESH,
-        labels::menu::REPLICATE,
-        labels::menu::mesh::LINEAR_PATTERN,
+        labels::tools::PATTERN,
+        labels::tools::LINEAR,
     ),
     sub_entry(
         InputAction::Replicate(ReplicateKind::Polar),
         "mesh.polar_pattern",
         labels::menu::MESH,
-        labels::menu::REPLICATE,
-        labels::menu::mesh::POLAR_PATTERN,
+        labels::tools::PATTERN,
+        labels::tools::POLAR,
     ),
     entry(
         InputAction::MergePoints,
         "mesh.merge_points",
         labels::menu::MESH,
         labels::menu::mesh::MERGE_POINTS,
-    ),
-    entry(
-        InputAction::ToggleSubdivideTool,
-        "mesh.subdivide",
-        labels::menu::MESH,
-        labels::menu::mesh::SUBDIVIDE,
     ),
     entry(
         InputAction::JoinBlocks,
@@ -979,21 +1002,21 @@ pub const MENU_ENTRIES: &[MenuEntry] = &[
         InputAction::ToggleBoxTool(BoxMode::Replace),
         "tool.box",
         labels::menu::TOOLS,
-        labels::menu::SELECTION,
-        labels::menu::tool::BOX,
+        labels::tools::SELECT,
+        labels::tools::BOX,
     ),
     sub_entry(
         InputAction::ToggleBoxTool(BoxMode::Toggle),
         "tool.box_toggle",
         labels::menu::TOOLS,
-        labels::menu::SELECTION,
-        labels::menu::tool::BOX_TOGGLE,
+        labels::tools::SELECT,
+        labels::tools::BOX_TOGGLE,
     ),
     sub_entry(
         InputAction::ToggleLassoTool,
         "tool.lasso",
         labels::menu::TOOLS,
-        labels::menu::SELECTION,
+        labels::tools::SELECT,
         labels::menu::tool::LASSO,
     ),
     key_only_entry(
@@ -1006,105 +1029,112 @@ pub const MENU_ENTRIES: &[MenuEntry] = &[
         InputAction::ToggleMoveTool,
         "transform.move",
         labels::menu::TOOLS,
-        labels::menu::TRANSFORM,
-        labels::menu::transform::MOVE,
+        labels::tools::TRANSFORM,
+        labels::tools::MOVE,
     ),
     sub_entry(
         InputAction::ToggleRotateTool,
         "transform.rotate",
         labels::menu::TOOLS,
-        labels::menu::TRANSFORM,
-        labels::menu::transform::ROTATE,
+        labels::tools::TRANSFORM,
+        labels::tools::ROTATE,
     ),
     sub_entry(
         InputAction::ToggleScaleTool,
         "transform.scale",
         labels::menu::TOOLS,
-        labels::menu::TRANSFORM,
-        labels::menu::transform::SCALE,
+        labels::tools::TRANSFORM,
+        labels::tools::SCALE,
+    ),
+    sub_entry(
+        InputAction::ToggleSubdivideTool,
+        "mesh.subdivide",
+        labels::menu::TOOLS,
+        labels::tools::TRANSFORM,
+        labels::tools::SUBDIVIDE,
     ),
     sub_entry(
         InputAction::LockAxis(Axis::X),
         "transform.lock_x",
         labels::menu::TOOLS,
-        labels::menu::TRANSFORM,
+        labels::tools::TRANSFORM,
         labels::menu::transform::LOCK_X,
     ),
     sub_entry(
         InputAction::LockAxis(Axis::Y),
         "transform.lock_y",
         labels::menu::TOOLS,
-        labels::menu::TRANSFORM,
+        labels::tools::TRANSFORM,
         labels::menu::transform::LOCK_Y,
     ),
     sub_entry(
         InputAction::LockAxis(Axis::Z),
         "transform.lock_z",
         labels::menu::TOOLS,
-        labels::menu::TRANSFORM,
+        labels::tools::TRANSFORM,
         labels::menu::transform::LOCK_Z,
     ),
     sub_entry(
         InputAction::LockPlane(Axis::X),
         "transform.lock_yz",
         labels::menu::TOOLS,
-        labels::menu::TRANSFORM,
+        labels::tools::TRANSFORM,
         labels::menu::transform::LOCK_YZ,
     ),
     sub_entry(
         InputAction::LockPlane(Axis::Y),
         "transform.lock_xz",
         labels::menu::TOOLS,
-        labels::menu::TRANSFORM,
+        labels::tools::TRANSFORM,
         labels::menu::transform::LOCK_XZ,
     ),
     sub_entry(
         InputAction::LockPlane(Axis::Z),
         "transform.lock_xy",
         labels::menu::TOOLS,
-        labels::menu::TRANSFORM,
+        labels::tools::TRANSFORM,
         labels::menu::transform::LOCK_XY,
     ),
     sub_entry(
         InputAction::TogglePivotEditing,
         "transform.edit_pivot",
         labels::menu::TOOLS,
-        labels::menu::TRANSFORM,
-        labels::menu::transform::EDIT_PIVOT,
+        labels::tools::TRANSFORM,
+        labels::tools::PIVOT,
     ),
     sub_entry(
         InputAction::FocusToolDialog,
         "transform.dialog",
         labels::menu::TOOLS,
-        labels::menu::TRANSFORM,
+        labels::tools::TRANSFORM,
         labels::menu::transform::DIALOG,
     ),
     sub_entry(
         InputAction::SelectAll,
         "selection.all",
         labels::menu::TOOLS,
-        labels::menu::SELECTION,
+        labels::tools::SELECT,
         labels::menu::selection::ALL,
     ),
     sub_entry(
         InputAction::SelectNone,
         "selection.none",
         labels::menu::TOOLS,
-        labels::menu::SELECTION,
+        labels::tools::SELECT,
         labels::menu::selection::NONE,
     ),
     sub_entry(
         InputAction::InvertSelection,
         "selection.invert",
         labels::menu::TOOLS,
-        labels::menu::SELECTION,
+        labels::tools::SELECT,
         labels::menu::selection::INVERT,
     ),
     sub_entry(
         InputAction::MakeImpliedExplicit,
         "selection.make_explicit",
         labels::menu::TOOLS,
-        labels::menu::SELECTION,
+        labels::tools::SELECT,
         labels::menu::selection::MAKE_EXPLICIT,
     ),
     key_only_entry(
@@ -1123,7 +1153,7 @@ pub const MENU_ENTRIES: &[MenuEntry] = &[
 
 impl InputAction {
     /// The action's menu entry.
-    fn menu_entry(self) -> &'static MenuEntry {
+    pub fn menu_entry(self) -> &'static MenuEntry {
         MENU_ENTRIES
             .iter()
             .find(|e| e.action == self)

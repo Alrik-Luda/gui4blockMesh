@@ -17,29 +17,17 @@ Split (interface)…
 ## join_blocks
 Join blocks
 
-## subdivide
-Subdivide (ring cut)
 
 ## merge_points
 Merge points…
 
-## polar_pattern
-Polar…
 
-## linear_pattern
-Linear…
 
-## mirror
-Mirror…
 
 ## non_conformal_couples
 Non-conformal couples…
 
-## assign_region
-Assign region…
 
-## assign_patch
-Assign patch…
 
 ## unlock
 Unlock

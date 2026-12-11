@@ -131,6 +131,10 @@ pub struct ViewOptions {
     /// Whether the surfaces of the dictionary's geometry are drawn (`Alt+G`); each of them
     /// can also be switched off on its own.
     pub show_geometry: bool,
+    /// Whether a small mark shows the world origin.
+    pub show_origin: bool,
+    /// Whether faint lines show the world X, Y and Z axes through the origin.
+    pub show_world_axes: bool,
 }
 
 impl Default for ViewOptions {
@@ -141,6 +145,8 @@ impl Default for ViewOptions {
             show_divisions: false,
             colours_by_region: false,
             show_geometry: true,
+            show_origin: true,
+            show_world_axes: true,
         }
     }
 }
@@ -969,9 +975,11 @@ impl ModelScene {
     }
 
     /// The elements of `kind` that lie wholly inside `rect` in the view drawn last in `slot`,
-    /// each as its points. Without `include_hidden` only elements whose points are all
-    /// visible count (points hidden behind faces in Surface do not); with it (X-ray) every
-    /// point counts.
+    /// each as its points. With `include_hidden` (X-ray) every point counts. Without it,
+    /// points, lines and faces count only if all their points are visible (points hidden
+    /// behind faces in Surface do not); a block counts if all its corners are inside, seen
+    /// or not, and at least one is seen, since its back corners are always behind its own
+    /// faces.
     pub fn elements_in_rect(
         &self,
         slot: usize,
@@ -982,7 +990,7 @@ impl ModelScene {
         let Some(Some(drawn)) = self.drawn.get(slot) else {
             return Vec::new();
         };
-        let on_screen: HashMap<VertexId, egui::Pos2> = if include_hidden {
+        let projected = || -> HashMap<VertexId, egui::Pos2> {
             let camera = &drawn.key.camera;
             let centre = drawn.key.rect.center();
             let centre = DVec2::new(centre.x as f64, centre.y as f64);
@@ -997,7 +1005,8 @@ impl ModelScene {
                     Some((p.id, egui::pos2(s.x as f32, s.y as f32)))
                 })
                 .collect()
-        } else {
+        };
+        let visible = || -> HashMap<VertexId, egui::Pos2> {
             drawn
                 .point_marks
                 .iter()
@@ -1005,16 +1014,25 @@ impl ModelScene {
                 .map(|mark| (self.points[mark.index].id, mark.screen))
                 .collect()
         };
-        let is_inside = |points: &[VertexId]| {
+        let all_inside = |points: &[VertexId], on_screen: &HashMap<VertexId, egui::Pos2>| {
             !points.is_empty()
                 && points
                     .iter()
                     .all(|id| on_screen.get(id).is_some_and(|s| rect.contains(*s)))
         };
-        self.elements_of(kind)
-            .into_iter()
-            .filter(|e| is_inside(e))
-            .collect()
+        let elements = self.elements_of(kind).into_iter();
+        if include_hidden {
+            let on_screen = projected();
+            elements.filter(|e| all_inside(e, &on_screen)).collect()
+        } else if kind == ElementKind::Block {
+            let (on_screen, seen) = (projected(), visible());
+            elements
+                .filter(|e| all_inside(e, &on_screen) && e.iter().any(|id| seen.contains_key(id)))
+                .collect()
+        } else {
+            let on_screen = visible();
+            elements.filter(|e| all_inside(e, &on_screen)).collect()
+        }
     }
 
     /// Every element of `kind`, each as its sorted distinct points (as the selection keys

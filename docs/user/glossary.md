@@ -1,6 +1,6 @@
 # Glossary
 
-_Generated for gui4blockMesh 0.2.0_
+_Generated for gui4blockMesh 0.3.0_
 
 <!-- Generated from the help texts by a test (src/user_docs.rs); do not edit by hand.
 Rewrite with `GUI4BLOCKMESH_UPDATE_DOCS=1 cargo test -p gui4blockmesh user_docs`. -->

@@ -144,7 +144,7 @@ Scale points
 Move pivot points
 
 ## replicate
-Replicate ({mode})
+{family} ({mode})
 
 ## insert_template
 Insert {template}

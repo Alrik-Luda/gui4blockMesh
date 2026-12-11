@@ -1,25 +1,26 @@
 # Mesh commands
 
 ## edit_element
-tip: Open the editor for what is selected: a block, else a face, else an edge
+tip: Show what is selected in the Element section: a block, else a face, else an edge
 
-Opens the editor that fits the selection: the
-[[help::edit_block::WINDOW|Edit block window]] when a block is selected, else the
-[[help::edit_face::WINDOW|Edit face window]] for a face, else the
-[[help::edit_edge::WINDOW|Edit edge window]] for an edge.
+Picks what is selected and brings the Element section of the
+[[help::side_panel::WINDOW|side panel]] into view, with the editor that fits it: the
+[[help::edit_block::WINDOW|block editor]] when a block is selected, else the
+[[help::edit_face::WINDOW|face editor]] for a face, else the
+[[help::edit_edge::WINDOW|edge editor]] for an edge.
 
 ## edit_face
-tip: Open the Edit face window on the selected face: patch, cell counts and grading
+tip: Show the selected face in the Element section: patch, cell counts and grading
 
-Opens the [[help::edit_face::WINDOW|Edit face window]] on the selected
-[[help::glossary::FACE|face]]: its [[help::glossary::PATCH|patch]], and the cell counts and
+Picks the selected [[help::glossary::FACE|face]] and brings the Element section into view,
+with the [[help::edit_face::WINDOW|face editor]]: its [[help::glossary::PATCH|patch]], and the cell counts and
 grading of the two block directions that lie in it.
 
 ## edit_edge
-tip: Open the Edit edge window on the selected edge: its grading
+tip: Show the selected edge in the Element section: its shape and grading
 
-Opens the [[help::edit_edge::WINDOW|Edit edge window]] on the selected
-[[help::glossary::EDGE|edge]]: its shape and its [[help::glossary::GRADING|grading]].
+Picks the selected [[help::glossary::EDGE|edge]] and brings the Element section into view,
+with the [[help::edit_edge::WINDOW|edge editor]]: its shape and its [[help::glossary::GRADING|grading]].
 
 ## edge_straight
 tip: Make the picked edges straight again
@@ -32,7 +33,7 @@ tip: Make the picked edges arcs
 
 Makes each picked [[help::glossary::EDGE|edge]] an `arc`: part of a circle through
 its two points. A new arc bulges away from the blocks. Set its radius, give it by angle and
-axis, or flip it to the other side in the [[help::edit_edge::WINDOW|Edit edge window]].
+axis, or flip it to the other side in the [[help::edit_edge::WINDOW|edge editor]].
 To reshape it in the view, move the diamond on it with [[help::command::transform::MOVE]]:
 with the tool on, drag the diamond, or pick it and type the shift. In the select tool, a drag
 slides the diamond along the arc and leaves the circle as it is.
@@ -44,7 +45,7 @@ Makes each picked edge a `spline`: a smooth curve that passes through every one
 of its points. To bend it, move the diamonds on the picked edge with
 [[help::command::transform::MOVE]]; in the select tool, a drag slides a diamond along the
 curve instead. Points can also be added, removed and spread in the
-[[help::edit_edge::WINDOW|Edit edge window]].
+[[help::edit_edge::WINDOW|edge editor]].
 
 blockMesh writes it as a Catmull-Rom spline.
 
@@ -124,19 +125,19 @@ need not match through createNonConformalCouples, after blockMesh has run.
 ## mirror
 tip: Mirror the picked blocks across a plane
 
-Opens the [[help::replicate::WINDOW|Replicate window]] to mirror the selection across a
+Opens the [[help::replicate::WINDOW|Pattern window]] to mirror the selection across a
 plane, as a copy or in place of the original.
 
 ## linear_pattern
 tip: Copy the picked blocks along a direction
 
-Opens the [[help::replicate::WINDOW|Replicate window]] to copy the selection along a
+Opens the [[help::replicate::WINDOW|Pattern window]] to copy the selection along a
 direction, a spacing apart or one instance apart.
 
 ## polar_pattern
 tip: Copy the picked blocks about an axis
 
-Opens the [[help::replicate::WINDOW|Replicate window]] to copy the selection about an
+Opens the [[help::replicate::WINDOW|Pattern window]] to copy the selection about an
 axis, an angle apart or around the full circle.
 
 ## merge_points

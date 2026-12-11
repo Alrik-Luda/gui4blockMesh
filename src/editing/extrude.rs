@@ -8,20 +8,30 @@
 //! viewer; an internal face cannot be extruded. The new blocks take the cell counts of the
 //! blocks they share edges with (along the face: those of the block below), 10 across. The
 //! picked face becomes internal and leaves its patch; the new outer face takes that patch.
+//! A curved edge of a picked face (arc, spline, polyline, B-spline) is copied onto the outer
+//! face, moved with its corners, where both corners move by the same offset; where they do
+//! not, as at a corner shared by faces at an angle, the copy stays straight.
 
 use std::collections::BTreeMap;
 
 use glam::DVec3;
-use mesh_model::{BlockMeshModel, FaceId, ModelCommand, Vertex, VertexId, loop_normal};
+use mesh_model::{
+    BlockMeshModel, FaceId, Line, LineShape, ModelCommand, Vertex, VertexId, loop_normal,
+};
 
 use super::apply_to_scratch;
 use super::blocks::{commands_to_add_block, right_handed};
 use super::patches::{PatchTarget, commands_to_assign};
+use super::transform::{PointMap, mapped_shape};
 use text_src::{Message, ReportId, report};
 
 /// How far a shared corner may move, in depths, so faces that almost fold onto each other
 /// do not send it far away.
 const MAX_CORNER_STRETCH: f64 = 3.0;
+
+/// How close the offsets of two corners must be, relative to their length, for an edge
+/// between them to move as a whole and keep its curve.
+const SAME_OFFSET: f64 = 1e-9;
 
 /// What an extrusion makes.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -81,11 +91,42 @@ pub fn commands_to_set_depth(
             Some(ModelCommand::set_vertex(c.copy, moved))
         })
         .collect();
-    if commands.len() == copies.len() {
-        commands
-    } else {
-        Vec::new()
+    if commands.len() != copies.len() {
+        return Vec::new();
     }
+    let mut commands = commands;
+    for curve in copied_curves(model, copies, depth) {
+        if let Some(id) = model.find_line_between(curve.start, curve.end) {
+            commands.push(ModelCommand::set_line(id, curve));
+        }
+    }
+    commands
+}
+
+/// The curved edges between corners of an extrusion whose two corners move by the same
+/// offset, as the lines their copies take at `depth`: between the copies, the shape moved
+/// by that offset. Straight and projected edges are left out: their copies need nothing.
+fn copied_curves(model: &BlockMeshModel, copies: &[ExtrudedCorner], depth: f64) -> Vec<Line> {
+    let copy_of = |corner: VertexId| copies.iter().find(|c| c.corner == corner);
+    model
+        .iter_lines()
+        .filter_map(|(_, line)| {
+            let is_curved = !matches!(
+                line.shape,
+                LineShape::Straight | LineShape::Project(_) | LineShape::ProjectCurve(_)
+            );
+            let (start, end) = (copy_of(line.start)?, copy_of(line.end)?);
+            let offset = start.per_depth * depth;
+            let moves_alike =
+                start.per_depth.distance(end.per_depth) <= SAME_OFFSET * start.per_depth.length();
+            (is_curved && moves_alike).then(|| Line {
+                start: start.copy,
+                end: end.copy,
+                shape: mapped_shape(&line.shape, &PointMap::Translate(offset))
+                    .unwrap_or_else(|| line.shape.clone()),
+            })
+        })
+        .collect()
 }
 
 /// The unit normal of `loop_ids` pointing away from the block that uses it, or toward the
@@ -215,6 +256,33 @@ pub fn commands_to_extrude(
     if extruded.blocks.is_empty() {
         return Err(Message::new(report::extrude::NO_PROPER_BLOCK));
     }
+    // Only the edges of the new outer faces: a curved edge between two picked faces (from
+    // one side of a block to the other) has corners that are copied but no copy of its own.
+    let outer_edges: Vec<[VertexId; 2]> = extruded
+        .outer_faces
+        .iter()
+        .flat_map(|outer| {
+            (0..outer.len()).map(move |i| {
+                let (a, b) = (outer[i], outer[(i + 1) % outer.len()]);
+                if a < b { [a, b] } else { [b, a] }
+            })
+        })
+        .collect();
+    let is_outer_edge = |line: &Line| {
+        let (a, b) = (line.start, line.end);
+        outer_edges.contains(&if a < b { [a, b] } else { [b, a] })
+    };
+    for curve in copied_curves(model, &extruded.copies, depth)
+        .into_iter()
+        .filter(is_outer_edge)
+    {
+        let command = match scratch.find_line_between(curve.start, curve.end) {
+            Some(id) => ModelCommand::set_line(id, curve),
+            None => ModelCommand::add_line(scratch.allocate_line_id(), curve),
+        };
+        apply_to(&mut scratch, std::slice::from_ref(&command))?;
+        extruded.commands.push(command);
+    }
     Ok(extruded)
 }
 
@@ -286,6 +354,92 @@ mod tests {
         let mut after = model.clone();
         apply_to(&mut after, commands).unwrap();
         after
+    }
+
+    /// `model` with the line between `a` and `b` curved as an arc through `through`.
+    fn with_arc(
+        model: &BlockMeshModel,
+        a: VertexId,
+        b: VertexId,
+        through: DVec3,
+    ) -> BlockMeshModel {
+        let mut model = model.clone();
+        let id = model.find_line_between(a, b).expect("the line");
+        let (_, line) = model.iter_lines().find(|(i, _)| *i == id).unwrap();
+        let curved = Line {
+            shape: LineShape::ArcThroughPoint(through),
+            ..line.clone()
+        };
+        ModelCommand::set_line(id, curved)
+            .apply(&mut model)
+            .unwrap();
+        model
+    }
+
+    /// The arcs of `model`, by the point each passes through.
+    fn arc_points(model: &BlockMeshModel) -> Vec<DVec3> {
+        model
+            .iter_lines()
+            .filter_map(|(_, line)| match line.shape {
+                LineShape::ArcThroughPoint(p) => Some(p),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_arc_of_the_extruded_face_is_copied_onto_the_new_face_and_follows_the_depth() {
+        let (model, ids) = cube();
+        let model = with_arc(&model, ids[4], ids[5], DVec3::new(0.5, -0.2, 1.0));
+        let top = face(&model, &ids, 5);
+        let extruded = commands_to_extrude(&model, &[top], 2.0, DVec3::Z, NEW_BLOCK_CELLS).unwrap();
+        let after = applied(&model, &extruded.commands);
+        let arcs = arc_points(&after);
+        assert_eq!(arcs.len(), 2, "the arc and its copy");
+        assert!(
+            arcs.iter()
+                .any(|p| p.distance(DVec3::new(0.5, -0.2, 3.0)) < 1e-12),
+            "the copy is moved out by the depth: {arcs:?}"
+        );
+        let deeper = applied(
+            &after,
+            &commands_to_set_depth(&after, &extruded.copies, 1.0),
+        );
+        let arcs = arc_points(&deeper);
+        assert_eq!(arcs.len(), 2);
+        assert!(
+            arcs.iter()
+                .any(|p| p.distance(DVec3::new(0.5, -0.2, 2.0)) < 1e-12),
+            "the copy follows a depth typed afterwards: {arcs:?}"
+        );
+    }
+
+    #[test]
+    fn an_arc_between_two_extruded_faces_gets_no_copy() {
+        let (model, ids) = cube();
+        // The edge from the bottom face to the top face, along z.
+        let model = with_arc(&model, ids[0], ids[4], DVec3::new(-0.2, 0.0, 0.5));
+        let loops = hex_face_loops(&ids);
+        let side = |z: f64| {
+            let index = (0..6)
+                .find(|&i| {
+                    loops[i]
+                        .iter()
+                        .all(|id| model.vertex(*id).unwrap().world_position.z == z)
+                })
+                .unwrap();
+            face(&model, &ids, index)
+        };
+        let extruded = commands_to_extrude(
+            &model,
+            &[side(0.0), side(1.0)],
+            1.0,
+            DVec3::Z,
+            NEW_BLOCK_CELLS,
+        )
+        .unwrap();
+        let after = applied(&model, &extruded.commands);
+        assert_eq!(arc_points(&after).len(), 1, "only the original arc");
     }
 
     #[test]

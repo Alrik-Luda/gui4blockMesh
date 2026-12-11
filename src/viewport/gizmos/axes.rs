@@ -56,7 +56,11 @@ pub fn compute_axis_arms(camera: &CameraState) -> [AxisScreenArm; 3] {
 
 /// Draws the axis compass at the bottom of the controls side of the viewport, magnified by
 /// the overlay's gizmo scale.
-pub fn draw_axes_gizmo(camera: &CameraState, painter: &egui::Painter, overlay: &mut OverlayLayout) {
+pub fn draw_axes_gizmo(
+    camera: &CameraState,
+    painter: &egui::Painter,
+    overlay: &mut OverlayLayout,
+) -> egui::Rect {
     let scale = overlay.gizmo_scale();
     let place = overlay.place(
         OverlaySide::Controls,
@@ -80,6 +84,7 @@ pub fn draw_axes_gizmo(camera: &CameraState, painter: &egui::Painter, overlay: &
             color,
         );
     }
+    place
 }
 
 /// Pushes the label slightly beyond the tip, away from the origin.

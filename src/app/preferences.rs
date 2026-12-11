@@ -10,16 +10,18 @@
 use crate::ui::help::HelpHover;
 use mesh_model::Scaling;
 use project_storage::{
-    DialectSetting, GIZMO_SCALE_RANGE, OrbitModeSetting, OrientationGizmoSetting, ProjectOverrides,
-    RelationConflictSetting, ThemeSetting, UnitSetting, UpAxisSetting, UserSettings,
+    DialectSetting, GIZMO_SCALE_RANGE, INTERFACE_SCALE_RANGE, OrbitModeSetting,
+    OrientationGizmoSetting, ProjectOverrides, RelationConflictSetting, ThemeSetting, UnitSetting,
+    UpAxisSetting, UserSettings,
 };
 
 use super::ViewportApp;
 use super::key_bindings::show_keys_tab;
-use super::records::{orbit_mode_of, up_axis_setting_of};
+use super::records::{orbit_mode_of, orbit_setting_of, up_axis_setting_of};
 use crate::input::keymap::KeymapPreset;
 use crate::input::navigation::NavigationPreset;
 use crate::input::shortcuts::InputAction;
+use crate::viewport::camera::UpAxis;
 use diagnostics::Severity;
 use dialects::openfoam14::{
     KNOWN_UNITS, SIGNIFICANT_DIGITS_RANGE, metres_per_unit, unit_display_name,
@@ -480,29 +482,27 @@ impl ViewportApp {
     /// Metres per display unit: the display unit's, or the dictionary's when it shows the
     /// dictionary's own.
     pub(super) fn metres_per_unit(&self) -> f64 {
-        if let UnitSetting::Unit(name) = self.display_unit()
-            && let Some(factor) = metres_per_unit(&name)
-        {
-            return factor;
-        }
-        self.document.as_ref().map_or(1.0, |document| {
-            dialects::openfoam14::metres_per_dictionary_unit(&document.model.settings().scaling)
-        })
+        metres_per_unit(&self.shown_unit()).unwrap_or(1.0)
     }
 
-    /// The display unit's name as shown (`µm` for `um`): the chosen one, else the
-    /// dictionary's (`mm`), `m` without scaling, or nothing for a bare factor.
-    pub(super) fn unit_label(&self) -> String {
+    /// The name of the unit lengths are shown in, always a real unit: the one chosen, else
+    /// the dictionary's own (`units [mm];` gives `mm`), else metres, the default (a bare
+    /// factor such as `scale 0.1` names no unit).
+    pub(super) fn shown_unit(&self) -> String {
         if let UnitSetting::Unit(name) = self.display_unit()
             && metres_per_unit(&name).is_some()
         {
-            return unit_display_name(&name).to_string();
+            return name;
         }
         match self.document.as_ref().map(|d| &d.model.settings().scaling) {
-            Some(Scaling::Units(unit)) => unit_display_name(unit).to_string(),
-            Some(Scaling::None) | None => "m".to_string(),
-            Some(_) => String::new(),
+            Some(Scaling::Units(unit)) if metres_per_unit(unit).is_some() => unit.clone(),
+            _ => "m".to_string(),
         }
+    }
+
+    /// The display unit's name as shown (`µm` for `um`): see [`Self::shown_unit`].
+    pub(super) fn unit_label(&self) -> String {
+        unit_display_name(&self.shown_unit()).to_string()
     }
 
     /// Edit > Close faces and blocks automatically: switches it, for the open project (like
@@ -527,6 +527,41 @@ impl ViewportApp {
         self.notices.post(Severity::Note, Message::new(message_id));
     }
 
+    /// Makes `axis` the up axis of every pane and the user's default, with a notice.
+    pub(super) fn set_up_axis(&mut self, axis: UpAxis) {
+        self.panes.set_up_axis(axis);
+        let orbit_mode = self.panes.main().orbit_mode;
+        let problem = self.session.update_viewport_preferences(|p| {
+            p.orbit_mode = orbit_setting_of(orbit_mode);
+            p.up_axis = up_axis_setting_of(axis);
+        });
+        self.reports.extend(problem);
+        self.notices.post(
+            Severity::Note,
+            Message::new(report::view::UP_AXIS).with(
+                "axis",
+                Message::new(status::bar::UP_AXIS)
+                    .with("axis", axis.label())
+                    .resolve(),
+            ),
+        );
+    }
+
+    /// Shows lengths in `unit`: the open project's own unit, as the Preferences' General
+    /// page sets it, or the user's default while no dictionary is open.
+    pub(super) fn set_display_unit(&mut self, unit: UnitSetting) {
+        if self.document.is_some() {
+            let mut overrides = self.project_overrides.clone();
+            overrides.display_unit = Some(unit);
+            self.set_project_overrides(overrides);
+        } else {
+            let problem = self
+                .session
+                .update_settings(|stored| stored.units.display = unit);
+            self.reports.extend(problem);
+        }
+    }
+
     /// Makes `overrides` the open project's and saves them in its sidecar.
     pub(super) fn set_project_overrides(&mut self, overrides: ProjectOverrides) {
         if overrides == self.project_overrides {
@@ -540,6 +575,23 @@ impl ViewportApp {
         {
             self.reports.push(problem);
         }
+    }
+
+    /// Sizes the whole interface from the preference when it changed; the stored value is
+    /// held to [`INTERFACE_SCALE_RANGE`]. Not while the pointer is down, so a drag of the
+    /// slider is not resized under the pointer.
+    pub(super) fn apply_interface_scale(&mut self, ctx: &egui::Context) {
+        let scale = self
+            .session
+            .settings()
+            .appearance
+            .interface_scale
+            .clamp(*INTERFACE_SCALE_RANGE.start(), *INTERFACE_SCALE_RANGE.end());
+        if self.applied_interface_scale == Some(scale) || ctx.input(|i| i.pointer.any_down()) {
+            return;
+        }
+        self.applied_interface_scale = Some(scale);
+        ctx.set_zoom_factor(scale);
     }
 
     /// Sets egui's theme from the preference when it changed.
@@ -605,7 +657,7 @@ impl ViewportApp {
             .id(egui::Id::new("preferences_window"))
             .open(&mut is_open)
             .collapsible(false)
-            .resizable(false)
+            .resizable(true)
             .default_width(520.0)
             .show(ctx, |ui| {
                 crate::ui::help::window_area(ui, text_src::help::preferences::WINDOW);
@@ -748,6 +800,17 @@ impl ViewportApp {
                                         );
                                     }
                                 });
+                            ui.end_row();
+                            ui.label(text_src::label(labels::preferences::INTERFACE_SIZE))
+                                .help(help::preferences::INTERFACE_SIZE);
+                            ui.add(
+                                egui::Slider::new(
+                                    &mut user.appearance.interface_scale,
+                                    INTERFACE_SCALE_RANGE,
+                                )
+                                .step_by(0.05)
+                                .suffix("×"),
+                            );
                             ui.end_row();
                             ui.label(text_src::label(labels::preferences::GIZMO_SIZE))
                                 .help(help::preferences::GIZMO_SIZE);

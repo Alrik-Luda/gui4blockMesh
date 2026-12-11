@@ -22,7 +22,7 @@ use crate::editing::blocks::block_changes;
 use crate::editing::edges::edge_changes;
 use crate::editing::extrude::{ExtrudedCorner, commands_to_set_depth, current_depth};
 use crate::editing::grading::{Walls, wall_layout};
-use crate::editing::regions::{region_name_problem, region_names};
+use crate::editing::regions::region_name_problem;
 use crate::reports::severity_colour;
 use crate::selection::{ElementKind, element_key};
 use crate::viewport::camera::CameraState;
@@ -110,6 +110,8 @@ pub(super) struct BlockWindow {
     pub(super) block: BlockId,
     /// The counts in x1, x2 and x3 as edited.
     pub(super) counts: [u32; 3],
+    /// The counts when the editor opened.
+    opening_counts: [u32; 3],
     /// The grading of x1, x2 and x3 as edited.
     pub(super) gradings: [DirectionGrading; 3],
     /// The gradings when the window opened: only changed ones are applied (and carried
@@ -157,6 +159,7 @@ impl BlockWindow {
         Self {
             block: id,
             counts: block.cells,
+            opening_counts: block.cells,
             opening_gradings: gradings.clone(),
             is_edge_grading: gradings.contains(&DirectionGrading::EdgeByEdge),
             gradings,
@@ -200,6 +203,25 @@ impl BlockWindow {
                 }
             }
         }
+    }
+
+    /// True while nothing is edited: counts, gradings and region as the editor opened with
+    /// them. The preset fields, the extrusion depth and the edge grading toggle do not count.
+    pub(super) fn is_untouched(&self) -> bool {
+        self.counts == self.opening_counts
+            && self.gradings == self.opening_gradings
+            && self.edge_gradings == self.opening_edge_gradings
+            && self.typed_region() == self.opening_region
+    }
+
+    /// Takes over from `old`, the editor on the same block before it was filled from the
+    /// model again, what is typed outside the edits: the preset fields, the extrusion and the
+    /// edge grading toggle.
+    pub(super) fn keep_typing_of(&mut self, old: &Self) {
+        self.wall_cells = old.wall_cells;
+        self.edge_wall_cells = old.edge_wall_cells;
+        self.extrusion = old.extrusion.clone();
+        self.set_edge_grading(old.is_edge_grading);
     }
 
     /// The gradings to apply: the changed directions' entries.
@@ -785,11 +807,13 @@ impl ViewportApp {
         })
     }
 
-    /// The Edit block window: the extrusion depth (right after an extrusion), the region,
-    /// the edge grading toggle, each direction (see `grading_ui`) or with the toggle on each
-    /// direction's count and its four edges, how many neighbouring blocks follow a change,
-    /// Apply and Cancel. Closes by itself when its block is gone (an undo).
-    pub(super) fn show_block_window(&mut self, ctx: &egui::Context) {
+    /// The block editor in the Element section: the extrusion depth (right after an
+    /// extrusion), the edge grading toggle, each direction (see `grading_ui`) or with the
+    /// toggle on each direction's count and its four edges, how many neighbouring blocks
+    /// follow a change, and Apply and Cancel while something is pending. Closes by itself
+    /// when its block is gone (an undo).
+    pub(super) fn show_block_editor(&mut self, ui: &mut egui::Ui) {
+        let is_pending = self.is_editor_pending;
         let unit = self.unit_label();
         let factor = self.metres_per_unit();
         let Some(block_id) = self.block_window.as_ref().map(|window| window.block) else {
@@ -806,13 +830,10 @@ impl ViewportApp {
         };
         let lengths = self.direction_lengths(&block);
         let edge_lengths = self.edge_lengths(&block);
-        let region_choices = self
-            .document
-            .as_ref()
-            .map_or_else(Vec::new, |d| region_names(&d.model));
         let Some(window) = &mut self.block_window else {
             return;
         };
+        let shows_preview = &mut self.shows_grading_preview;
         let model = &self.document.as_ref().expect("checked above").model;
         let preview = window_changes(model, window);
         let mut problems = Vec::new();
@@ -824,179 +845,139 @@ impl ViewportApp {
         if standing_depth.is_none() {
             window.extrusion = None;
         }
-        let mut is_open = true;
         let mut is_applied = false;
         let mut is_cancelled = false;
-        egui::Window::new(text_src::label(labels::edit_block::EDIT_BLOCK))
-            .id(egui::Id::new("edit_block_window"))
-            .open(&mut is_open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
-            .show(ctx, |ui| {
-                crate::ui::help::window_area(ui, text_src::help::edit_block::WINDOW);
-                if let Some(extrusion) = &mut window.extrusion {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(text_src::label(labels::edit_block::DEPTH))
-                                .strong(),
-                        )
-                        .help(help::edit_block::DEPTH);
-                        let depth = standing_depth.unwrap_or(0.0);
-                        let field = ui.add(
-                            egui::DragValue::new(&mut extrusion.typed)
-                                .range(1e-9..=1e9)
-                                .speed(depth / factor / 100.0)
-                                .max_decimals(6)
-                                .suffix(format!(" {unit}")),
-                        );
-                        let is_done = field.drag_stopped() || field.lost_focus();
-                        if is_done && (extrusion.typed * factor - depth).abs() > 1e-12 * depth {
-                            depth_commit = Some(extrusion.typed * factor);
-                        } else if !field.has_focus() && !field.dragged() {
-                            extrusion.typed = depth / factor;
-                        }
-                    });
-                    ui.add_space(4.0);
-                }
+        ui.push_id("edit_block_window", |ui| {
+            crate::ui::help::window_area(ui, text_src::help::edit_block::WINDOW);
+            if let Some(extrusion) = &mut window.extrusion {
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new(text_src::label(labels::edit_block::REGION)).strong(),
+                        egui::RichText::new(text_src::label(labels::edit_block::DEPTH)).strong(),
                     )
-                    .help(help::edit_block::REGION);
-                    ui.add(
-                        egui::TextEdit::singleline(&mut window.region)
-                            .desired_width(120.0)
-                            .hint_text(text_src::label(labels::common::NONE_2)),
+                    .help(help::edit_block::DEPTH);
+                    let depth = standing_depth.unwrap_or(0.0);
+                    let field = ui.add(
+                        egui::DragValue::new(&mut extrusion.typed)
+                            .range(1e-9..=1e9)
+                            .speed(depth / factor / 100.0)
+                            .max_decimals(6)
+                            .suffix(format!(" {unit}")),
                     );
-                    egui::ComboBox::from_id_salt("edit_block_region_pick")
-                        .selected_text("")
-                        .width(18.0)
-                        .show_ui(ui, |ui| {
-                            if ui
-                                .selectable_label(
-                                    window.region.is_empty(),
-                                    text_src::label(labels::common::NONE_2),
-                                )
-                                .clicked()
-                            {
-                                window.region.clear();
-                            }
-                            for name in &region_choices {
-                                if ui
-                                    .selectable_label(window.region.trim() == name, name)
-                                    .clicked()
-                                {
-                                    window.region = name.clone();
-                                }
-                            }
-                        })
-                        .response
-                        .help(help::edit_block::REGION_PICK);
-                    let mut is_edges = window.is_edge_grading;
-                    if ui
-                        .checkbox(
-                            &mut is_edges,
-                            text_src::label(labels::edit_block::EDGE_GRADING),
-                        )
-                        .help(help::edit_block::EDGE_GRADING)
-                        .changed()
-                    {
-                        window.set_edge_grading(is_edges);
+                    let is_done = field.drag_stopped() || field.lost_focus();
+                    if is_done && (extrusion.typed * factor - depth).abs() > 1e-12 * depth {
+                        depth_commit = Some(extrusion.typed * factor);
+                    } else if !field.has_focus() && !field.dragged() {
+                        extrusion.typed = depth / factor;
                     }
                 });
                 ui.add_space(4.0);
-                let max_height = ctx.content_rect().height() * 0.6;
-                egui::ScrollArea::vertical()
-                    .max_height(max_height)
-                    .auto_shrink([true, true])
-                    .show(ui, |ui| {
-                        for (direction, length) in lengths.into_iter().enumerate() {
-                            let title = format!("x{}", direction + 1);
-                            if window.is_edge_grading {
-                                ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(&title).strong());
-                                    ui.add(
-                                        egui::DragValue::new(&mut window.counts[direction])
-                                            .range(1..=MAX_CELLS)
-                                            .speed(0.25)
-                                            .suffix(format!(
-                                                " {}",
-                                                text_src::label(labels::edit_block::CELLS_SUFFIX)
-                                            )),
-                                    );
-                                });
-                                for edge in direction * 4..direction * 4 + 4 {
-                                    let [a, b] = HEX_EDGE_CORNERS[edge];
-                                    if block.vertices[a] == block.vertices[b] {
-                                        continue;
-                                    }
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(14.0);
-                                        ui.vertical(|ui| {
-                                            problems.extend(grading_ui(
-                                                ui,
-                                                ("edit_block_edge", edge),
-                                                &Message::new(labels::edit_block::EDGE_FROM_TO)
-                                                    .with("first", a)
-                                                    .with("last", b)
-                                                    .resolve(),
-                                                CountField::Hidden(window.counts[direction]),
-                                                &mut window.edge_gradings[edge],
-                                                &mut window.edge_wall_cells[edge],
-                                                edge_lengths[edge],
-                                                &unit,
-                                            ));
-                                        });
-                                    });
-                                }
-                            } else {
-                                problems.extend(grading_ui(
-                                    ui,
-                                    ("edit_block_direction", direction),
-                                    &title,
-                                    CountField::Editable(&mut window.counts[direction]),
-                                    &mut window.gradings[direction],
-                                    &mut window.wall_cells[direction],
-                                    length,
-                                    &unit,
-                                ));
-                            }
-                            ui.add_space(4.0);
-                        }
-                    });
-                match &preview {
-                    Ok(changes) => {
-                        let n_others = changes.iter().filter(|(id, _)| *id != block_id).count();
-                        if n_others > 0 {
-                            ui.label(
-                                egui::RichText::new(
-                                    Message::new(status::window::edit_block::OTHERS_FOLLOW)
-                                        .with("n", n_others)
-                                        .resolve(),
-                                )
-                                .small()
-                                .weak(),
+            }
+            ui.horizontal(|ui| {
+                let mut is_edges = window.is_edge_grading;
+                if ui
+                    .checkbox(
+                        &mut is_edges,
+                        text_src::label(labels::edit_block::EDGE_GRADING),
+                    )
+                    .help(help::edit_block::EDGE_GRADING)
+                    .changed()
+                {
+                    window.set_edge_grading(is_edges);
+                }
+            });
+            ui.add_space(4.0);
+            // The side panel scrolls, so the directions take the height they need.
+            ui.scope(|ui| {
+                for (direction, length) in lengths.into_iter().enumerate() {
+                    let title = format!("x{}", direction + 1);
+                    if window.is_edge_grading {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(&title).strong());
+                            ui.add(
+                                egui::DragValue::new(&mut window.counts[direction])
+                                    .range(1..=MAX_CELLS)
+                                    .speed(0.25)
+                                    .suffix(format!(
+                                        " {}",
+                                        text_src::label(labels::edit_block::CELLS_SUFFIX)
+                                    )),
                             );
+                        });
+                        for edge in direction * 4..direction * 4 + 4 {
+                            let [a, b] = HEX_EDGE_CORNERS[edge];
+                            if block.vertices[a] == block.vertices[b] {
+                                continue;
+                            }
+                            ui.horizontal(|ui| {
+                                ui.add_space(14.0);
+                                ui.vertical(|ui| {
+                                    problems.extend(grading_ui(
+                                        ui,
+                                        ("edit_block_edge", edge),
+                                        &Message::new(labels::edit_block::EDGE_FROM_TO)
+                                            .with("first", a)
+                                            .with("last", b)
+                                            .resolve(),
+                                        CountField::Hidden(window.counts[direction]),
+                                        &mut window.edge_gradings[edge],
+                                        &mut window.edge_wall_cells[edge],
+                                        edge_lengths[edge],
+                                        &unit,
+                                    ));
+                                });
+                            });
                         }
+                    } else {
+                        problems.extend(grading_ui(
+                            ui,
+                            ("edit_block_direction", direction),
+                            &title,
+                            CountField::Editable(&mut window.counts[direction]),
+                            &mut window.gradings[direction],
+                            &mut window.wall_cells[direction],
+                            length,
+                            &unit,
+                        ));
                     }
-                    Err(problem) => {
-                        let colour = severity_colour(ui.visuals(), Severity::Warning);
-                        ui.label(egui::RichText::new(problem.resolve()).small().color(colour));
+                    ui.add_space(4.0);
+                }
+            });
+            match &preview {
+                Ok(changes) => {
+                    let n_others = changes.iter().filter(|(id, _)| *id != block_id).count();
+                    if n_others > 0 {
+                        ui.label(
+                            egui::RichText::new(
+                                Message::new(status::window::edit_block::OTHERS_FOLLOW)
+                                    .with("n", n_others)
+                                    .resolve(),
+                            )
+                            .small()
+                            .weak(),
+                        );
                     }
                 }
-                ui.horizontal(|ui| {
-                    is_applied = ui.button(text_src::label(labels::common::APPLY)).clicked();
-                    is_cancelled = ui.button(text_src::label(labels::common::CANCEL)).clicked();
-                });
-            });
+                Err(problem) => {
+                    let colour = severity_colour(ui.visuals(), Severity::Warning);
+                    ui.label(egui::RichText::new(problem.resolve()).small().color(colour));
+                }
+            }
+            ui.checkbox(
+                shows_preview,
+                text_src::label(labels::edit_block::PREVIEW_IN_THE_VIEW),
+            )
+            .help(text_src::help::edit_block::PREVIEW);
+            if is_pending {
+                (is_applied, is_cancelled) = super::element_section::pending_bar(ui);
+            }
+        });
         for problem in problems {
             self.notices.post(Severity::Warning, problem);
         }
         if let Some(depth) = depth_commit {
             self.set_extrusion_depth(depth);
         }
-        if !is_open || is_cancelled {
+        if is_cancelled {
             self.block_window = None;
             return;
         }

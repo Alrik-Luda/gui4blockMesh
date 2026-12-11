@@ -17,6 +17,12 @@ Colour by region
 ## divisions
 Cell divisions
 
+## origin
+Origin
+
+## world_axes
+World axes
+
 ## internal_faces
 Internal faces in X-ray
 

@@ -4,7 +4,8 @@
 //! orbit pivot, and the camera and selection texts of the status bar.
 
 use crate::ui::help::HelpHover;
-use glam::DVec2;
+use crate::ui::status_bar::up_axis_menu;
+use glam::{DVec2, DVec3};
 use mesh_model::VertexId;
 
 use super::ViewportApp;
@@ -12,9 +13,7 @@ use super::records::orientation_gizmo_of;
 use crate::input::navigation::{HeldModifiers, NavigationGesture, NavigationPreset};
 use crate::selection::{BoxMode, ElementKind, MouseTool, PickKinds, SelectionFilter};
 use crate::ui::overlay::{OverlayEdge, OverlayLayout, OverlaySide};
-use crate::viewport::camera::{
-    CameraState, DEFAULT_FOCAL_LENGTH_PX, OrbitMode, Projection, UpAxis,
-};
+use crate::viewport::camera::{CameraState, DEFAULT_FOCAL_LENGTH_PX, OrbitMode, Projection};
 use crate::viewport::gizmos::axes::draw_axes_gizmo;
 use crate::viewport::gizmos::ball::show_view_ball;
 use crate::viewport::gizmos::cube::show_view_cube;
@@ -23,7 +22,7 @@ use crate::viewport::panes::{PaneId, PaneLayout};
 use crate::viewport::scene::legend::show_legend;
 use crate::viewport::scene::{DisplayMode, Highlight, Hovered, SELECTION_COLOUR, SceneView};
 use crate::viewport::{rect_centre, screen_position};
-use text_src::{Message, report, status};
+use text_src::{Message, labels, report, status};
 
 /// Radians of orbit per pixel of mouse movement.
 const ORBIT_RADIANS_PER_PX: f64 = 0.005;
@@ -337,15 +336,24 @@ impl ViewportApp {
     /// `Shift` held shows `Click (toggle)`.
     pub(super) fn selection_status_text(&self, is_shift_held: bool) -> String {
         let tool = match self.mouse_tool {
-            MouseTool::Select if is_shift_held => {
-                Message::new(status::bar::TOOL_CLICK_TOGGLE).resolve()
-            }
-            MouseTool::Select => Message::new(status::bar::TOOL_CLICK).resolve(),
-            MouseTool::Box(mode) => Message::new(status::bar::TOOL_BOX)
-                .with("mode", mode.label())
+            MouseTool::Select if is_shift_held => Message::new(status::bar::TOOL_TOGGLE)
+                .with(
+                    "tool",
+                    family_tool(labels::tools::SELECT, labels::tools::CLICK),
+                )
+                .resolve(),
+            MouseTool::Select => family_tool(labels::tools::SELECT, labels::tools::CLICK),
+            MouseTool::Box(mode) => Message::new(labels::tools::FAMILY_TOOL)
+                .with("family", text_src::label(labels::tools::SELECT))
+                .with("tool", mode.label())
                 .resolve(),
             MouseTool::Move | MouseTool::Rotate | MouseTool::Scale => self.transform_tool_text(),
-            MouseTool::Subdivide => Message::new(status::bar::TOOL_SUBDIVIDE).resolve(),
+            MouseTool::Subdivide => Message::new(status::bar::TOOL_SUBDIVIDE)
+                .with(
+                    "tool",
+                    family_tool(labels::tools::TRANSFORM, labels::tools::SUBDIVIDE),
+                )
+                .resolve(),
         };
         let kind = self.selection_filter.kind(self.active_kind);
         let filter = match self.selection_filter {
@@ -423,7 +431,7 @@ impl ViewportApp {
     }
 
     /// The camera settings worth showing in the status bar: those that differ from the
-    /// defaults (orthographic, a turntable, an up axis other than Y, a rotation lock).
+    /// defaults (orthographic, a turntable, a rotation lock).
     pub(super) fn view_status_text(&self) -> Option<String> {
         let mut parts = Vec::new();
         let camera = self.panes.camera(self.panes.active());
@@ -436,16 +444,9 @@ impl ViewportApp {
         } else if camera.projection == Projection::Orthographic {
             parts.push(Message::new(status::bar::ORTHOGRAPHIC).resolve());
         }
-        match camera.orbit_mode {
-            OrbitMode::Turntable(_) => parts.push(camera.orbit_mode.label().to_string()),
-            OrbitMode::Trackball if camera.up_axis != UpAxis::Y => {
-                parts.push(
-                    Message::new(status::bar::UP_AXIS)
-                        .with("axis", camera.up_axis.label())
-                        .resolve(),
-                );
-            }
-            OrbitMode::Trackball => {}
+        // The up axis has a segment of its own.
+        if let OrbitMode::Turntable(_) = camera.orbit_mode {
+            parts.push(Message::new(status::bar::TURNTABLE).resolve());
         }
         if self.is_rotation_locked {
             parts.push(Message::new(status::bar::ROTATION_LOCKED).resolve());
@@ -560,6 +561,12 @@ impl ViewportApp {
         let is_input_blocked = self.is_busy();
         let visuals = ui.visuals().clone();
         let mut hovered = None;
+        let mut chosen_up_axis = None;
+        // A grading preview draws the cell divisions, whatever Display says.
+        let mut view_options = self.view_options;
+        if self.grading_preview.is_some() {
+            view_options.show_divisions = true;
+        }
         self.pointer_in_pane = None;
         for (pane, pane_rect) in shown {
             // One id for the single layout, whichever pane it shows, so a drag goes on when
@@ -598,13 +605,14 @@ impl ViewportApp {
             } else {
                 None
             };
+            draw_world_guides(&painter, &camera, pane_rect, &view_options, &visuals);
             let pane_hovered = self.scene.draw(
                 pane.index(),
                 &painter,
                 &SceneView {
                     camera: &camera,
                     rect: pane_rect,
-                    options: &self.view_options,
+                    options: &view_options,
                     highlight: region_highlight.as_ref().unwrap_or(&self.highlight),
                     selection: &self.selection,
                     filter: self.selection_filter,
@@ -624,6 +632,7 @@ impl ViewportApp {
             if !is_input_blocked && !is_over_disc {
                 self.handle_face_menu(&response, pane_hovered.as_ref());
                 self.handle_block_menu(&response, pane_hovered.as_ref());
+                self.handle_element_menu(&response, pane_hovered.as_ref());
                 self.handle_edge_menus(&response, pane_hovered.as_ref());
             }
             self.update_stack_disc(ui, pane, &response, is_input_blocked);
@@ -693,7 +702,21 @@ impl ViewportApp {
                         self.apply_gizmo_event(pane, event);
                     }
                 }
-                _ => draw_axes_gizmo(&camera, &painter, &mut controls),
+                _ => {
+                    let place = draw_axes_gizmo(&camera, &painter, &mut controls);
+                    let response = ui
+                        .interact(
+                            place,
+                            ui.id().with(("axes_gizmo", pane.index())),
+                            egui::Sense::click(),
+                        )
+                        .help(text_src::help::status_bar::UP_AXIS);
+                    response.context_menu(|ui| {
+                        if let Some(axis) = up_axis_menu(ui, camera.up_axis) {
+                            chosen_up_axis = Some(axis);
+                        }
+                    });
+                }
             }
             if is_quad {
                 let colour = if pane == self.panes.active() {
@@ -709,26 +732,34 @@ impl ViewportApp {
                 );
             }
         }
+        if let Some(axis) = chosen_up_axis {
+            self.set_up_axis(axis);
+        }
         self.hovered = hovered;
         let mut overlay = OverlayLayout::new(rect, preferences.has_controls_on_right);
-        if let Some(event) = show_legend(
-            ui.ctx(),
-            &mut overlay,
-            &self.scene.region_rows(&self.view_options),
-            &self.scene.legend_rows(&self.view_options),
-            &self.scene.group_names(),
-            self.view_options.colours_by_region,
-        ) && !is_input_blocked
-        {
-            let is_shift_held = ui.input(|i| i.modifiers.shift);
-            self.handle_legend_event(event, is_shift_held);
+        if !self.docks_dialogs() {
+            if let Some(event) = show_legend(
+                ui.ctx(),
+                None,
+                Some(&mut overlay),
+                &self.scene.region_rows(&self.view_options),
+                &self.scene.legend_rows(&self.view_options),
+                &self.scene.group_names(),
+                self.view_options.colours_by_region,
+            ) && !is_input_blocked
+            {
+                let is_shift_held = ui.input(|i| i.modifiers.shift);
+                self.handle_legend_event(event, is_shift_held);
+            }
+            if self.legend_hover != hovered_region {
+                ui.ctx().request_repaint();
+            }
         }
-        if self.legend_hover != hovered_region {
-            ui.ctx().request_repaint();
+        if !self.docks_dialogs() {
+            self.show_tool_dialog(ui.ctx(), None, Some(&mut overlay));
+            self.show_patch_dialog(ui.ctx(), None, Some(&mut overlay));
+            self.show_region_dialog(ui.ctx(), None, Some(&mut overlay));
         }
-        self.show_tool_dialog(ui.ctx(), &mut overlay);
-        self.show_patch_dialog(ui.ctx(), &mut overlay);
-        self.show_region_dialog(ui.ctx(), &mut overlay);
         self.overlay = Some(overlay);
         rect
     }
@@ -762,4 +793,65 @@ fn capitalised(word: &str) -> String {
     letters.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(letters).collect()
     })
+}
+
+/// "Family: Tool", such as "Select: Click", from the tool names' one source.
+fn family_tool(family: text_src::LabelId, tool: text_src::LabelId) -> String {
+    Message::new(labels::tools::FAMILY_TOOL)
+        .with("family", text_src::label(family))
+        .with("tool", text_src::label(tool))
+        .resolve()
+}
+
+/// How far the world axes reach each way, in camera distances: past every edge of the view.
+const WORLD_AXIS_REACH: f64 = 1.0e3;
+/// How strongly the world axes show: faint, behind the model.
+const WORLD_AXIS_OPACITY: f32 = 0.35;
+/// The radius of the origin's ring, in points.
+const ORIGIN_RADIUS_PX: f32 = 5.0;
+
+/// Draws the orientation guides under the model: the faint world axes through the origin
+/// (X red, Y green, Z blue), each cut where it passes the camera, and a small ring at the
+/// origin, as the view options ask.
+fn draw_world_guides(
+    painter: &egui::Painter,
+    camera: &crate::viewport::camera::CameraState,
+    rect: egui::Rect,
+    options: &crate::viewport::scene::ViewOptions,
+    visuals: &egui::Visuals,
+) {
+    use crate::viewport::camera::DEFAULT_FOCAL_LENGTH_PX;
+    use crate::viewport::{clip_segment_at_near_plane, rect_centre};
+    let centre = rect_centre(rect);
+    let to_screen = |view: DVec3| {
+        camera
+            .project_view_to_screen(view, centre, DEFAULT_FOCAL_LENGTH_PX)
+            .map(|s| egui::pos2(s.x as f32, s.y as f32))
+    };
+    if options.show_world_axes {
+        let reach = WORLD_AXIS_REACH * camera.distance.max(1.0e-9);
+        for axis in mesh_model::Axis::ALL {
+            let along = axis.vector() * reach;
+            let (a, b) = (camera.world_to_view(-along), camera.world_to_view(along));
+            let Some((a, b)) = clip_segment_at_near_plane(a, b, camera.near_plane()) else {
+                continue;
+            };
+            if let (Some(a), Some(b)) = (to_screen(a), to_screen(b)) {
+                let colour = crate::viewport::gizmos::axes::axis_colour(axis)
+                    .gamma_multiply(WORLD_AXIS_OPACITY);
+                painter.line_segment([a, b], egui::Stroke::new(1.0, colour));
+            }
+        }
+    }
+    if options.show_origin
+        && let Some(at) = to_screen(camera.world_to_view(DVec3::ZERO))
+    {
+        let ink = visuals.strong_text_color();
+        painter.circle_stroke(
+            at,
+            ORIGIN_RADIUS_PX,
+            egui::Stroke::new(1.2, ink.gamma_multiply(0.7)),
+        );
+        painter.circle_filled(at, 1.5, ink.gamma_multiply(0.7));
+    }
 }

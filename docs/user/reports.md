@@ -1,6 +1,6 @@
 # Reports
 
-_Generated for gui4blockMesh 0.2.0_
+_Generated for gui4blockMesh 0.3.0_
 
 <!-- Generated from the help texts by a test (src/user_docs.rs); do not edit by hand.
 Rewrite with `GUI4BLOCKMESH_UPDATE_DOCS=1 cargo test -p gui4blockmesh user_docs`. -->
@@ -62,17 +62,17 @@ Two quads sharing an edge make a wedge; sharing two corners that are not an edge
 <a id="report-blocks-refine_both_walls_needs_cells"></a>
 ### Refining both walls needs more cells
 
-Each wall and the core get cells of their own, so the direction needs at least the number given. Raise its cell count in the [Edit block window](reference.md#edit_block-window).
+Each wall and the core get cells of their own, so the direction needs at least the number given. Raise its cell count in the [block editor](reference.md#edit_block-window).
 
 <a id="report-blocks-refine_wall_needs_cells"></a>
 ### Refining a wall needs more cells
 
-The wall and the core get cells of their own, so the direction needs at least the number given. Raise its cell count in the [Edit block window](reference.md#edit_block-window).
+The wall and the core get cells of their own, so the direction needs at least the number given. Raise its cell count in the [block editor](reference.md#edit_block-window).
 
 <a id="report-blocks-select_one_block"></a>
 ### Edit block works on exactly one block
 
-Pick one block, or select all its corners; the block filter ([Filter: blocks](reference.md#command-selection-filter_blocks) (`4`)) helps.
+Pick one block, or select all its corners; the block filter ([Blocks](reference.md#command-selection-filter_blocks) (`4`)) helps.
 
 <a id="report-blocks-shell_rule"></a>
 ### A shell makes a block only as a box or a wedge
@@ -91,12 +91,12 @@ Both faces must be quads, apart from each other or sharing an edge for a wedge, 
 
 OpenFOAM 14 builds an arc given by angle and axis only for an angle above 0°. Which way it turns comes from the axis: to turn the other way, keep the angle positive and reverse the axis.
 
-Open the edge in the [Edit edge window](reference.md#edit_edge-window) and give it a positive angle with the opposite axis, or switch it to "a point on it".
+Open the edge in the [edge editor](reference.md#edit_edge-window) and give it a positive angle with the opposite axis, or switch it to "a point on it".
 
 <a id="report-check-arc_axis_along_edge"></a>
 ### An arc's axis runs along the edge, so blockMesh draws it straight
 
-An arc given by angle and axis turns about the axis. When the axis runs along the line between the arc's ends, there is nothing to turn round, and blockMesh makes the edge straight. Give the axis at right angles to the edge in the [Edit edge window](reference.md#edit_edge-window), or make the edge straight on purpose with [Straight](reference.md#command-mesh-edge_straight).
+An arc given by angle and axis turns about the axis. When the axis runs along the line between the arc's ends, there is nothing to turn round, and blockMesh makes the edge straight. Give the axis at right angles to the edge in the [edge editor](reference.md#edit_edge-window), or make the edge straight on purpose with [Straight](reference.md#command-mesh-edge_straight).
 
 <a id="report-check-arc_full_turn"></a>
 ### An arc turns a full circle or more
@@ -108,12 +108,12 @@ An edge runs from one point to another, so an arc that turns 360° or more passe
 
 Three points on one line have no circle through them, so blockMesh stops with "lies on the line of edge". This happens when an arc's point was moved onto the line, or the ends were moved so that the line runs through it.
 
-Move the arc's diamond off the line with [Move](reference.md#command-transform-move) (`M`), set a radius in the [Edit edge window](reference.md#edit_edge-window), or make the edge straight with [Straight](reference.md#command-mesh-edge_straight).
+Move the arc's diamond off the line with [Move](reference.md#command-transform-move) (`M`), set a radius in the [edge editor](reference.md#edit_edge-window), or make the edge straight with [Straight](reference.md#command-mesh-edge_straight).
 
 <a id="report-check-arc_zero_axis"></a>
 ### An arc given by angle and axis has an axis of length zero
 
-An axis of length zero gives no direction to turn about, so the arc can't be built. Type an axis with a length in the [Edit edge window](reference.md#edit_edge-window), or give the arc by a point on it instead.
+An axis of length zero gives no direction to turn about, so the arc can't be built. Type an axis with a length in the [edge editor](reference.md#edit_edge-window), or give the arc by a point on it instead.
 
 <a id="report-check-block_name_invalid"></a>
 ### A block's name is not a single word, or another block has it
@@ -128,7 +128,7 @@ The block refers to a point that no longer exists, so it can't be written and is
 <a id="report-check-block_zone_invalid"></a>
 ### A block's region name is not a single word
 
-The [region](glossary.md#glossary-cell_zone) of a block becomes the name of a cell zone, so it must be one word. The unusable name is left out of the file. Give the block a proper region in the [Edit block window](reference.md#edit_block-window) or with [Assign region…](reference.md#command-mesh-assign_region) (`Shift+P`).
+The [region](glossary.md#glossary-cell_zone) of a block becomes the name of a cell zone, so it must be one word. The unusable name is left out of the file. Give the block a proper region in the [block editor](reference.md#edit_block-window) or with [Region](reference.md#command-mesh-assign_region) (`Shift+P`).
 
 <a id="report-check-broken_block"></a>
 ### A block lost an edge, face or point and is written from its corners
@@ -145,7 +145,7 @@ Something the face used was removed. Rebuild the missing edge, or delete the fac
 
 Each block's cells can be even, but where two blocks meet, the cells on one side may be much larger than on the other. Most solvers lose accuracy at such a jump.
 
-Grade the larger block's cells toward the shared face, so that they start at the size of their neighbours, or give the larger block more cells. Both are set in the [Edit block window](reference.md#edit_block-window).
+Grade the larger block's cells toward the shared face, so that they start at the size of their neighbours, or give the larger block more cells. Both are set in the [block editor](reference.md#edit_block-window).
 
 <a id="report-check-couple_name_invalid"></a>
 ### A non-conformal couple has an empty, repeated or unusable name
@@ -180,17 +180,17 @@ blockMesh builds the two sides of each couple as plain patches. To couple them, 
 <a id="report-check-curve_points_coincide"></a>
 ### Two neighbouring points of a curved edge lie on each other
 
-A curve through the same place twice in a row has no direction there, which can give it a kink or a loop. Move one of the points, or remove it in the [Edit edge window](reference.md#edit_edge-window).
+A curve through the same place twice in a row has no direction there, which can give it a kink or a loop. Move one of the points, or remove it in the [edge editor](reference.md#edit_edge-window).
 
 <a id="report-check-curve_turns_back"></a>
 ### A curved edge doubles back on itself at one of its points
 
-The curve's points are probably in the wrong order, so it runs past a point and comes back. Cells along such an edge fold over. Check the order of the points in the [Edit edge window](reference.md#edit_edge-window), or spread them evenly along the curve.
+The curve's points are probably in the wrong order, so it runs past a point and comes back. Cells along such an edge fold over. Check the order of the points in the [edge editor](reference.md#edit_edge-window), or spread them evenly along the curve.
 
 <a id="report-check-cyclic_face_count_mismatch"></a>
 ### Two cyclic patches have different numbers of mesh faces
 
-A `cyclic` patch couples each of its faces to one face of its neighbour, so both sides need the same number of mesh faces: the block faces on each side must be divided into the same number of cells. Compare the [cell counts](glossary.md#glossary-cell_count) of the blocks on the two sides in the [Edit block window](reference.md#edit_block-window), and make them match. If the faces can't match, couple the sides non-conformally instead.
+A `cyclic` patch couples each of its faces to one face of its neighbour, so both sides need the same number of mesh faces: the block faces on each side must be divided into the same number of cells. Compare the [cell counts](glossary.md#glossary-cell_count) of the blocks on the two sides in the [block editor](reference.md#edit_block-window), and make them match. If the faces can't match, couple the sides non-conformally instead.
 
 <a id="report-check-cyclic_geometry_mismatch"></a>
 ### The transform of a cyclic pair doesn't carry one side onto the other
@@ -224,7 +224,7 @@ The dictionary's [scale](glossary.md#glossary-scale) applies to its points, not 
 <a id="report-check-face_in_two_patches"></a>
 ### A boundary face is listed in two patches
 
-Every boundary face belongs to one [patch](glossary.md#glossary-patch), and blockMesh fails on a face that already belongs to another. Select the face and put it into the one patch it should have with [Assign patch…](reference.md#command-mesh-assign_patch) (`P`).
+Every boundary face belongs to one [patch](glossary.md#glossary-patch), and blockMesh fails on a face that already belongs to another. Select the face and put it into the one patch it should have with [Patch](reference.md#command-mesh-assign_patch) (`P`).
 
 <a id="report-check-face_not_used_by_block"></a>
 ### A projected or swept face belongs to no block
@@ -234,17 +234,17 @@ A face is only written when a block uses it. This one carries a projection or sw
 <a id="report-check-grading_ratio_invalid"></a>
 ### A grading has an expansion ratio of zero, less, or no number
 
-An [expansion ratio](glossary.md#glossary-expansion_ratio) is the last cell over the first, so it must be a positive number; OpenFOAM 14 does not take a negative one. Give the direction a positive ratio in the [Edit block window](reference.md#edit_block-window); typing a negative number there gives its inverse.
+An [expansion ratio](glossary.md#glossary-expansion_ratio) is the last cell over the first, so it must be a positive number; OpenFOAM 14 does not take a negative one. Give the direction a positive ratio in the [block editor](reference.md#edit_block-window); typing a negative number there gives its inverse.
 
 <a id="report-check-grading_segment_empty"></a>
 ### A grading segment gets no cells
 
-Each [segment](glossary.md#glossary-grading_segment) gets its share of the cells, rounded. With few cells, or a small cell share, that can round to none, and blockMesh can't place the segment. Give the direction more cells, raise the segment's cell share, or remove the segment in the [Edit block window](reference.md#edit_block-window).
+Each [segment](glossary.md#glossary-grading_segment) gets its share of the cells, rounded. With few cells, or a small cell share, that can round to none, and blockMesh can't place the segment. Give the direction more cells, raise the segment's cell share, or remove the segment in the [block editor](reference.md#edit_block-window).
 
 <a id="report-check-grading_segment_invalid"></a>
 ### A grading segment has a share or ratio that is not a positive number
 
-A segment is three positive numbers: its share of the length, its share of the cells and its expansion ratio. Fix the segment in the [Edit block window](reference.md#edit_block-window).
+A segment is three positive numbers: its share of the length, its share of the cells and its expansion ratio. Fix the segment in the [block editor](reference.md#edit_block-window).
 
 <a id="report-check-incompatible_transforms"></a>
 ### Two coupled patches have transforms that don't match
@@ -328,17 +328,17 @@ Points can carry names in the dictionary. An unusable name is left out, and the 
 
 The cells of neighbouring blocks must meet point to point, so every block that uses an edge must divide it into the same number of cells. Otherwise blockMesh fails with inconsistent point locations.
 
-Set the count once in the [Edit block window](reference.md#edit_block-window): a count set there carries over to every block connected along that direction.
+Set the count once in the [block editor](reference.md#edit_block-window): a count set there carries over to every block connected along that direction.
 
 <a id="report-check-shared_edge_grading"></a>
 ### Two blocks grade an edge they share differently
 
-Like the cell count, the [grading](glossary.md#glossary-grading) of an edge must be the same in every block that uses it, or the points along it don't meet and blockMesh fails. Set the grading in the [Edit block window](reference.md#edit_block-window) or the [Edit edge window](reference.md#edit_edge-window); both carry it over to the blocks sharing the edge.
+Like the cell count, the [grading](glossary.md#glossary-grading) of an edge must be the same in every block that uses it, or the points along it don't meet and blockMesh fails. Set the grading in the [block editor](reference.md#edit_block-window) or the [edge editor](reference.md#edit_edge-window); both carry it over to the blocks sharing the edge.
 
 <a id="report-check-steep_grading"></a>
 ### Cells inside a block grow quickly from one to the next
 
-The grading makes neighbouring cells differ in size by more than the checks allow. Most solvers lose accuracy where cells change size quickly. Give the direction more cells, a smaller [expansion ratio](glossary.md#glossary-expansion_ratio), or [segments](glossary.md#glossary-grading_segment) that refine only near the wall, in the [Edit block window](reference.md#edit_block-window).
+The grading makes neighbouring cells differ in size by more than the checks allow. Most solvers lose accuracy where cells change size quickly. Give the direction more cells, a smaller [expansion ratio](glossary.md#glossary-expansion_ratio), or [segments](glossary.md#glossary-grading_segment) that refine only near the wall, in the [block editor](reference.md#edit_block-window).
 
 <a id="report-check-sweep_face_collapsed"></a>
 ### A sweep face has fewer than four points
@@ -363,17 +363,17 @@ Some corners of the block are left-handed, as for a twisted block, and blockMesh
 <a id="report-check-two_dimensional_cells"></a>
 ### A block between two empty or wedge faces has more than one cell across
 
-A 2D mesh is one cell thick between its `empty` or `wedge` faces. Set the [cell count](glossary.md#glossary-cell_count) across them to 1 in the [Edit block window](reference.md#edit_block-window), or give the faces another [type](glossary.md#glossary-patch_type) if the mesh is meant to be 3D.
+A 2D mesh is one cell thick between its `empty` or `wedge` faces. Set the [cell count](glossary.md#glossary-cell_count) across them to 1 in the [block editor](reference.md#edit_block-window), or give the faces another [type](glossary.md#glossary-patch_type) if the mesh is meant to be 3D.
 
 <a id="report-check-unassigned_faces_to_default_faces"></a>
 ### Boundary faces without a patch go to blockMesh's defaultFaces patch
 
-blockMesh collects boundary faces that no patch names in the [default patch](glossary.md#glossary-default_patch), here `defaultFaces` of type `empty`. That is right for the front and back of a 2D mesh, but faces of a 3D mesh need a real patch with boundary conditions. Put them into patches with [Assign patch…](reference.md#command-mesh-assign_patch) (`P`).
+blockMesh collects boundary faces that no patch names in the [default patch](glossary.md#glossary-default_patch), here `defaultFaces` of type `empty`. That is right for the front and back of a 2D mesh, but faces of a 3D mesh need a real patch with boundary conditions. Put them into patches with [Patch](reference.md#command-mesh-assign_patch) (`P`).
 
 <a id="report-check-unassigned_faces_to_default_patch"></a>
 ### Boundary faces without a patch go to the default patch
 
-These faces end up in the dictionary's [default patch](glossary.md#glossary-default_patch). If that is what you want, nothing needs doing; otherwise put them into patches with [Assign patch…](reference.md#command-mesh-assign_patch) (`P`).
+These faces end up in the dictionary's [default patch](glossary.md#glossary-default_patch). If that is what you want, nothing needs doing; otherwise put them into patches with [Patch](reference.md#command-mesh-assign_patch) (`P`).
 
 <a id="report-check-unknown_geometry"></a>
 ### A projection names geometry the dictionary doesn't define
@@ -437,7 +437,7 @@ A face between two blocks has no outside to grow into. The other faces were extr
 <a id="report-edges-arc_not_converted"></a>
 ### The arc can't be built as it is, so it was not converted
 
-Its point lies on the line between its ends, or its axis is zero. Fix the arc in the [Edit edge window](reference.md#edit_edge-window) first.
+Its point lies on the line between its ends, or its axis is zero. Fix the arc in the [edge editor](reference.md#edit_edge-window) first.
 
 <a id="report-edges-no_geometry"></a>
 ### There is no geometry to project onto
@@ -457,7 +457,7 @@ No circle with that radius passes through both ends. The smallest possible radiu
 <a id="report-edges-shape_needs_point"></a>
 ### A curve needs at least one point between its ends
 
-Splines, poly-lines and B-splines are given by points along them. Add one in the [Edit edge window](reference.md#edit_edge-window), or make the edge straight.
+Splines, poly-lines and B-splines are given by points along them. Add one in the [edge editor](reference.md#edit_edge-window), or make the edge straight.
 
 ## Names
 
@@ -483,7 +483,7 @@ The new block would be flat, twisted or inside out, as happens with strongly ben
 <a id="report-extrude-nothing_to_extrude"></a>
 ### There is nothing to extrude
 
-Extrude grows blocks out of boundary faces or loose faces. A face two blocks share lies inside the mesh and has no outside to grow into. Pick outer faces, with the face filter ([Filter: faces](reference.md#command-selection-filter_faces) (`3`)).
+Extrude grows blocks out of boundary faces or loose faces. A face two blocks share lies inside the mesh and has no outside to grow into. Pick outer faces, with the face filter ([Faces](reference.md#command-selection-filter_faces) (`3`)).
 
 ## Geometry
 
@@ -818,17 +818,17 @@ The face was skipped and goes to the default patch. Check the patch's `faces` li
 <a id="report-import-patch_face_missing"></a>
 ### A face of a patch names a point or block that doesn't exist
 
-The face was skipped, so it goes to the [default patch](glossary.md#glossary-default_patch). Assign it again with [Assign patch…](reference.md#command-mesh-assign_patch) (`P`).
+The face was skipped, so it goes to the [default patch](glossary.md#glossary-default_patch). Assign it again with [Patch](reference.md#command-mesh-assign_patch) (`P`).
 
 <a id="report-import-patch_face_unmatched"></a>
 ### A face of a patch matches no face of a block
 
-A patch can only list faces of blocks. These four points are no block face, so the face was skipped. Assign the block face you meant with [Assign patch…](reference.md#command-mesh-assign_patch) (`P`).
+A patch can only list faces of blocks. These four points are no block face, so the face was skipped. Assign the block face you meant with [Patch](reference.md#command-mesh-assign_patch) (`P`).
 
 <a id="report-import-patch_faces_unreadable"></a>
 ### A patch has no readable faces list
 
-The patch was read without faces, so its faces go to the [default patch](glossary.md#glossary-default_patch). Assign them again with [Assign patch…](reference.md#command-mesh-assign_patch) (`P`).
+The patch was read without faces, so its faces go to the [default patch](glossary.md#glossary-default_patch). Assign them again with [Patch](reference.md#command-mesh-assign_patch) (`P`).
 
 <a id="report-import-patches_converted"></a>
 ### The older `patches` list was read as `boundary`
@@ -912,7 +912,7 @@ The transform is worked out from the faces of the two patches. Assign faces of b
 <a id="report-patches-faces_without_patch"></a>
 ### The faces are in no patch yet
 
-Groups hold patches, so faces must be in a [patch](glossary.md#glossary-patch) before their patches can join a group. Assign them with [Assign patch…](reference.md#command-mesh-assign_patch) (`P`) first.
+Groups hold patches, so faces must be in a [patch](glossary.md#glossary-patch) before their patches can join a group. Assign them with [Patch](reference.md#command-mesh-assign_patch) (`P`) first.
 
 <a id="report-patches-kept_entries_lost"></a>
 ### A patch lost entries kept from the file
@@ -1098,7 +1098,7 @@ The named relations would have to break for the edit to happen, so it was not ma
 
 When a relation is added, the element picked first normally stays and the others follow. Here a follower was locked or anchored, or the relation could not be met that way round, so the roles were swapped when it was added: the element that can't move stays, and the first pick follows. Swap in the [Relations and locks window](reference.md#relations-window) turns them round again where that works.
 
-## Replicate and merge
+## Pattern and merge points
 
 <a id="report-replicate-not_merged"></a>
 ### The points were not merged
@@ -1118,7 +1118,7 @@ Nothing changed. Raise the tolerance in the [Merge points window](reference.md#m
 <a id="report-replicate-replicate_source_gone"></a>
 ### What was to be copied no longer exists
 
-It was undone, or deleted, while the Replicate window was open. Select it again.
+It was undone, or deleted, while the Pattern window was open. Select it again.
 
 ## Split
 
@@ -1137,7 +1137,7 @@ Split leaves points of the two sides on top of each other, and "merge coincident
 
 The reason says why:
 
-- The plane crosses blocks so that the parts would not be hexahedra: it must cross the four edges of one direction of each block it meets. Move or turn the plane, or cut the blocks first with [Subdivide (ring cut)](reference.md#command-mesh-subdivide) (`Ctrl+R`).
+- The plane crosses blocks so that the parts would not be hexahedra: it must cross the four edges of one direction of each block it meets. Move or turn the plane, or cut the blocks first with [Subdivide](reference.md#command-mesh-subdivide) (`Ctrl+R`).
 
 - No face lies between the two sides: the plane misses the mesh, or only touches its outside.
 
@@ -1166,7 +1166,7 @@ Nothing changed.
 <a id="report-subdivide-pick_two_blocks"></a>
 ### Joining needs exactly two picked blocks
 
-Pick the two blocks, with the block filter ([Filter: blocks](reference.md#command-selection-filter_blocks) (`4`)), then join them.
+Pick the two blocks, with the block filter ([Blocks](reference.md#command-selection-filter_blocks) (`4`)), then join them.
 
 ## Templates
 
@@ -1190,14 +1190,14 @@ The reason is given, usually sizes that make no proper block, such as an inner r
 <a id="report-tools-scale_factor_minimum"></a>
 ### Scale factors don't go below a minimum
 
-A factor of 0 would collapse the selection, and a negative one would mirror it inside out. To mirror, use [Mirror…](reference.md#command-mesh-mirror).
+A factor of 0 would collapse the selection, and a negative one would mirror it inside out. To mirror, use [Mirror](reference.md#command-mesh-mirror).
 
 ## Moving
 
 <a id="report-transform-lasso_not_built"></a>
 ### Lasso selection is not built yet
 
-The key is reserved for it. Use the box tool, [Box select](reference.md#command-tool-box) (`B`), meanwhile.
+The key is reserved for it. Use the box tool, [Box](reference.md#command-tool-box) (`B`), meanwhile.
 
 <a id="report-transform-points_merged_on_landing"></a>
 ### Moved points landed on other points and were merged

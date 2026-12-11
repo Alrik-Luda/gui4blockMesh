@@ -146,8 +146,8 @@ impl BoxMode {
     /// The name in the status bar's tool path.
     pub fn label(self) -> &'static str {
         match self {
-            BoxMode::Replace => text_src::label(labels::selection::BOX),
-            BoxMode::Toggle => text_src::label(labels::selection::BOX_TOGGLE),
+            BoxMode::Replace => text_src::label(labels::tools::BOX),
+            BoxMode::Toggle => text_src::label(labels::tools::BOX_TOGGLE),
         }
     }
 }

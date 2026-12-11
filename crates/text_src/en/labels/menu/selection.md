@@ -14,17 +14,7 @@ Select none
 ## all
 Select all
 
-## filter_blocks
-Filter: blocks
 
-## filter_faces
-Filter: faces
 
-## filter_lines
-Filter: lines
 
-## filter_points
-Filter: points
 
-## filter_auto
-Filter: auto

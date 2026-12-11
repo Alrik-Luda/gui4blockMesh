@@ -241,7 +241,7 @@ impl ViewportApp {
             .id(egui::Id::new("template_window"))
             .open(&mut is_open)
             .collapsible(false)
-            .resizable(false)
+            .resizable(true)
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
             .show(ctx, |ui| {
                 crate::ui::help::window_area(ui, text_src::help::templates::WINDOW);
@@ -564,7 +564,7 @@ impl ViewportApp {
             .id(egui::Id::new("reorder_window"))
             .open(&mut is_open)
             .collapsible(false)
-            .resizable(false)
+            .resizable(true)
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
             .show(ctx, |ui| {
                 crate::ui::help::window_area(ui, text_src::help::templates::REORDER_WINDOW);

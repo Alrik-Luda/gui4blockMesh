@@ -1,6 +1,6 @@
 # Capabilities
 
-_Last changed: 2026-12-02_
+_Last changed: 2026-12-11_
 
 What gui4blockMesh does today, what is coming and what is not planned. Dictionaries follow
 OpenFOAM 14 (Foundation).
@@ -42,6 +42,7 @@ OpenFOAM 14 (Foundation).
 | Skeleton, Surface and X-ray display modes | ✅ |
 | Cell divisions with grading, colour by patch or region | ✅ |
 | Geometry surfaces and projection preview | ✅ |
+| Origin and world axes | ✅ |
 | Cells inside blocks | 🔜 |
 | Colour-blind palettes, own patch colours, line and point sizes | 🔜 |
 
@@ -54,10 +55,11 @@ OpenFOAM 14 (Foundation).
 | Lasso selection | 🔜 |
 | Move, rotate, scale with locks, snapping and typed values | ✅ |
 | Create vertices, edges, faces, blocks; extrude | ✅ |
-| Cell counts and grading, multi-grading, wall refinement | ✅ |
+| Cell counts and grading, multi-grading, wall refinement, with a preview before Apply | ✅ |
+| Typed positions, block lengths and cell counts of the picked element | ✅ |
 | Edge shapes: arc, spline, poly-line, B-spline, projection | ✅ |
 | Relations, locks and anchored points | ✅ |
-| Replicate, merge, subdivide, join, split, templates, reorder | ✅ |
+| Pattern (mirror, linear, polar), merge, subdivide, join, split, templates, reorder | ✅ |
 | 2D editing in a plane | 🔜 |
 | Closing loose edges into faces after the fact | 🔜 |
 
@@ -89,7 +91,9 @@ OpenFOAM 14 (Foundation).
 | Keymaps: gui4blockMesh, Blender, ParaView, own keys | ✅ |
 | Languages other than English | 🔜 |
 | Built-in help: a tip on every control, a longer hint, the Help window (`F1`), a glossary and an explanation of every report | ✅ |
-| Toolbar, outliner | 🔜 |
+| Side panel: legend, tools, the picked element with its values and hierarchy, dialogs, relations | ✅ |
+| Right-click menus for blocks, the up axis and units; interface scale | ✅ |
+| Outliner (every element as a tree) and creation history | 🔜 |
 
 ## Not planned
 

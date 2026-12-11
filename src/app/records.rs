@@ -76,6 +76,8 @@ pub(super) fn view_state_of(camera: &CameraState, options: &ViewOptions) -> View
             show_divisions: options.show_divisions,
             colours_by_region: options.colours_by_region,
             show_geometry: options.show_geometry,
+            show_origin: options.show_origin,
+            show_world_axes: options.show_world_axes,
         }),
     }
 }
@@ -119,5 +121,7 @@ pub(super) fn options_of(view: &ViewState, current: ViewOptions) -> ViewOptions 
         show_divisions: display.show_divisions,
         colours_by_region: display.colours_by_region,
         show_geometry: display.show_geometry,
+        show_origin: display.show_origin,
+        show_world_axes: display.show_world_axes,
     }
 }

@@ -116,6 +116,8 @@ const SECTIONS: &[Section] = &[
             "display.xray",
             "display.internal_faces",
             "display.divisions",
+            "display.origin",
+            "display.world_axes",
             "display.colour_by_region",
             "window.fullscreen",
             "window.view_cube",
@@ -210,7 +212,12 @@ const SECTIONS: &[Section] = &[
             "mesh.edit_face",
             "mesh.edit_edge",
         ],
-        pictures: &["edit-block", "edit-face", "edit-edge-arc"],
+        pictures: &[
+            "edit-block",
+            "edit-block-pending",
+            "edit-face",
+            "edit-edge-arc",
+        ],
     },
     Section {
         intro: None,
@@ -320,6 +327,13 @@ const SECTIONS: &[Section] = &[
         windows: &[help::reports::WINDOW],
         commands: &["window.reports"],
         pictures: &["reports-panel", "reports-focused"],
+    },
+    Section {
+        intro: None,
+        heading: labels::user_docs::SECTION_SIDE_PANEL,
+        windows: &[help::side_panel::WINDOW],
+        commands: &["window.side_panel"],
+        pictures: &["element-point"],
     },
     Section {
         intro: None,
@@ -442,6 +456,10 @@ const OPTIONS: &[(HelpId, &[(HelpId, Shown)])] = &[
             (
                 help::edit_block::SEGMENT_ADD,
                 Shown::Label(labels::edit_block::SEGMENT),
+            ),
+            (
+                help::edit_block::PREVIEW,
+                Shown::Label(labels::edit_block::PREVIEW_IN_THE_VIEW),
             ),
             (help::edit_block::SEGMENT_REMOVE, Shown::Title),
             (
@@ -640,6 +658,8 @@ const OPTIONS: &[(HelpId, &[(HelpId, Shown)])] = &[
             (help::reports::SHOW_SUBJECT, Shown::Title),
             (help::reports::CLOSE_NOTICE, Shown::Title),
             (help::status_bar::SHOW_REPORTS, Shown::Title),
+            (help::status_bar::UNITS, Shown::Title),
+            (help::status_bar::UP_AXIS, Shown::Title),
         ],
     ),
     (
@@ -667,6 +687,10 @@ const OPTIONS: &[(HelpId, &[(HelpId, Shown)])] = &[
             (
                 help::preferences::SIGNIFICANT_DIGITS,
                 Shown::Label(labels::preferences::SIGNIFICANT_DIGITS),
+            ),
+            (
+                help::preferences::INTERFACE_SIZE,
+                Shown::Label(labels::preferences::INTERFACE_SIZE),
             ),
             (
                 help::preferences::GIZMO_SIZE,
@@ -721,7 +745,9 @@ const NOT_OPTIONS: &[HelpId] = &[
     help::edit_block::SEGMENT_NO_CELLS,
     help::patch_editor::WORK_OUT_DISABLED,
     help::subdivide::CUT_NEEDS_EDGE,
-    help::relations::KIND_TAKES,
+    help::relations::NAMED_KIND_TAKES,
+    help::relations::FACE_TANGENT,
+    help::relations::FACE_COLLINEAR,
     help::relations::MARK_ANCHORED,
     help::relations::MARK_RELATION,
     help::relations::MARK_RELATION_STAYS,

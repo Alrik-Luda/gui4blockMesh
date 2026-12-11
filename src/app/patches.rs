@@ -432,13 +432,19 @@ impl ViewportApp {
 
     /// The Assign patch window below the legend: the target, the new patch's fields,
     /// Assign and Unassign, and what the picked faces are.
-    pub(super) fn show_patch_dialog(&mut self, ctx: &egui::Context, overlay: &mut OverlayLayout) {
+    pub(super) fn show_patch_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        dock: Option<&mut egui::Ui>,
+        overlay: Option<&mut OverlayLayout>,
+    ) {
         if !self.is_assign_patch_open() {
             return;
         }
         self.patching.dialog.had_focus = self.patching.dialog.has_focus_now;
         let id = egui::Id::new("patch_dialog");
-        let place = overlay.place_area(ctx, id, OverlaySide::Information, OverlayEdge::Top);
+        let place =
+            overlay.map(|o| o.place_area(ctx, id, OverlaySide::Information, OverlayEdge::Top));
         let names = self.scene.patch_names();
         let groups = self.scene.group_names();
         let unit = self.unit_label();
@@ -459,95 +465,93 @@ impl ViewportApp {
         let mut is_assign_clicked = false;
         let mut is_unassign_clicked = false;
         let mut is_close_clicked = false;
-        egui::Area::new(id).fixed_pos(place.min).show(ctx, |ui| {
-            crate::ui::help::window_area(ui, text_src::help::patch_editor::ASSIGN_PATCH_WINDOW);
-            egui::Frame::popup(ui.style())
-                .multiply_with_opacity(0.95)
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.label(
-                        egui::RichText::new(text_src::label(labels::patches::ASSIGN_PATCH))
-                            .strong(),
-                    );
-                    let dialog = &mut self.patching.dialog;
-                    let shown = match &dialog.target {
-                        TargetChoice::Existing(name) => name.clone(),
-                        TargetChoice::New => {
-                            text_src::label(labels::patches::NEW_PATCH).to_string()
-                        }
-                    };
-                    egui::ComboBox::from_id_salt("patch_target")
-                        .selected_text(shown)
-                        .width(FIELD_WIDTH)
-                        .show_ui(ui, |ui| {
-                            for name in &names {
-                                ui.selectable_value(
-                                    &mut dialog.target,
-                                    TargetChoice::Existing(name.clone()),
-                                    name,
-                                );
-                            }
+        super::side_panel::tool_frame(
+            ctx,
+            dock,
+            id,
+            place,
+            &Message::new(labels::tools::FAMILY_TOOL)
+                .with("family", text_src::label(labels::tools::ASSIGN))
+                .with("tool", text_src::label(labels::tools::PATCH))
+                .resolve(),
+            text_src::help::patch_editor::ASSIGN_PATCH_WINDOW,
+            |ui| {
+                let dialog = &mut self.patching.dialog;
+                let shown = match &dialog.target {
+                    TargetChoice::Existing(name) => name.clone(),
+                    TargetChoice::New => text_src::label(labels::patches::NEW_PATCH).to_string(),
+                };
+                egui::ComboBox::from_id_salt("patch_target")
+                    .selected_text(shown)
+                    .width(FIELD_WIDTH)
+                    .show_ui(ui, |ui| {
+                        for name in &names {
                             ui.selectable_value(
                                 &mut dialog.target,
-                                TargetChoice::New,
-                                text_src::label(labels::patches::NEW_PATCH),
+                                TargetChoice::Existing(name.clone()),
+                                name,
                             );
-                        });
-                    if dialog.target == TargetChoice::New {
-                        ui.horizontal(|ui| {
-                            ui.label(text_src::label(labels::common::NAME));
-                            let field = ui.add(
-                                egui::TextEdit::singleline(&mut dialog.new_name)
-                                    .id(name_field_id())
-                                    .desired_width(FIELD_WIDTH)
-                                    .hint_text(text_src::label(labels::patches::INLET)),
-                            );
-                            if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                                is_assign_clicked = true;
-                            }
-                        });
-                        let neighbours: Vec<String> = names
-                            .iter()
-                            .filter(|n| **n != dialog.new_name.trim())
-                            .cloned()
-                            .collect();
-                        dialog
-                            .new_type
-                            .show(ui, "new_patch", false, &neighbours, &unit);
-                        dialog.new_groups.show(ui, "new_patch", &groups);
-                    }
-                    ui.horizontal(|ui| {
-                        is_assign_clicked |= ui
-                            .button(text_src::label(labels::common::ASSIGN_ENTER))
-                            .clicked();
-                        is_unassign_clicked |= ui
-                            .button(text_src::label(labels::common::UNASSIGN_U))
-                            .clicked();
-                        is_close_clicked =
-                            ui.button(text_src::label(labels::common::CLOSE)).clicked();
-                    });
-                    let faces = Message::new(report::count::FACES).with("n", picked.len());
-                    let status = match (picked.is_empty(), n_internal > 0) {
-                        (true, _) => Message::new(status::window::assign::NONE_PICKED),
-                        (false, false) => {
-                            Message::new(status::window::assign::PICKED).with_text("faces", faces)
                         }
-                        (false, true) => Message::new(status::window::assign::PICKED_INTERNAL)
-                            .with_text("faces", faces)
-                            .with("n_internal", n_internal),
-                    };
-                    ui.label(egui::RichText::new(status.resolve()).small().weak());
-                    ui.label(
-                        egui::RichText::new(
-                            Message::new(status::window::assign::UNASSIGNED_GO_TO)
-                                .with("default", &default)
-                                .resolve(),
-                        )
-                        .small()
-                        .weak(),
-                    );
+                        ui.selectable_value(
+                            &mut dialog.target,
+                            TargetChoice::New,
+                            text_src::label(labels::patches::NEW_PATCH),
+                        );
+                    });
+                if dialog.target == TargetChoice::New {
+                    ui.horizontal(|ui| {
+                        ui.label(text_src::label(labels::common::NAME));
+                        let field = ui.add(
+                            egui::TextEdit::singleline(&mut dialog.new_name)
+                                .id(name_field_id())
+                                .desired_width(FIELD_WIDTH)
+                                .hint_text(text_src::label(labels::patches::INLET)),
+                        );
+                        if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            is_assign_clicked = true;
+                        }
+                    });
+                    let neighbours: Vec<String> = names
+                        .iter()
+                        .filter(|n| **n != dialog.new_name.trim())
+                        .cloned()
+                        .collect();
+                    dialog
+                        .new_type
+                        .show(ui, "new_patch", false, &neighbours, &unit);
+                    dialog.new_groups.show(ui, "new_patch", &groups);
+                }
+                ui.horizontal(|ui| {
+                    is_assign_clicked |= ui
+                        .button(text_src::label(labels::common::ASSIGN_ENTER))
+                        .clicked();
+                    is_unassign_clicked |= ui
+                        .button(text_src::label(labels::common::UNASSIGN_U))
+                        .clicked();
+                    is_close_clicked = ui.button(text_src::label(labels::common::CLOSE)).clicked();
                 });
-        });
+                let faces = Message::new(report::count::FACES).with("n", picked.len());
+                let status = match (picked.is_empty(), n_internal > 0) {
+                    (true, _) => Message::new(status::window::assign::NONE_PICKED),
+                    (false, false) => {
+                        Message::new(status::window::assign::PICKED).with_text("faces", faces)
+                    }
+                    (false, true) => Message::new(status::window::assign::PICKED_INTERNAL)
+                        .with_text("faces", faces)
+                        .with("n_internal", n_internal),
+                };
+                ui.label(egui::RichText::new(status.resolve()).small().weak());
+                ui.label(
+                    egui::RichText::new(
+                        Message::new(status::window::assign::UNASSIGNED_GO_TO)
+                            .with("default", &default)
+                            .resolve(),
+                    )
+                    .small()
+                    .weak(),
+                );
+            },
+        );
         self.patching.dialog.has_focus_now = ctx.memory(|m| m.has_focus(name_field_id()));
         if is_assign_clicked {
             self.assign_faces(&picked);
@@ -599,16 +603,24 @@ impl ViewportApp {
                 .with("n", faces.len())
                 .resolve();
             ui.label(egui::RichText::new(what).small().weak());
-            ui.menu_button(text_src::label(labels::patches::ASSIGN_PATCH), |ui| {
-                for name in &names {
-                    if ui.button(name).clicked() {
-                        choice = Some(FaceMenuChoice::Assign(name.clone()));
+            ui.menu_button(
+                Message::new(labels::tools::FAMILY_TOOL)
+                    .with("family", text_src::label(labels::tools::ASSIGN))
+                    .with("tool", text_src::label(labels::tools::PATCH))
+                    .resolve(),
+                |ui| {
+                    for name in &names {
+                        if ui.button(name).clicked() {
+                            choice = Some(FaceMenuChoice::Assign(name.clone()));
+                        }
                     }
-                }
-                if names.is_empty() {
-                    ui.label(egui::RichText::new(text_src::label(labels::common::EMPTY)).weak());
-                }
-            });
+                    if names.is_empty() {
+                        ui.label(
+                            egui::RichText::new(text_src::label(labels::common::EMPTY)).weak(),
+                        );
+                    }
+                },
+            );
             ui.menu_button(text_src::label(labels::common::ASSIGN_GROUP), |ui| {
                 if let Some(group) = group_menu_items(ui, &groups) {
                     choice = Some(FaceMenuChoice::AssignGroup(group));
@@ -700,7 +712,7 @@ impl ViewportApp {
             .id(egui::Id::new("new_group_window"))
             .open(&mut is_open)
             .collapsible(false)
-            .resizable(false)
+            .resizable(true)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
                 crate::ui::help::window_area(ui, text_src::help::patch_editor::NEW_GROUP_WINDOW);
@@ -894,7 +906,7 @@ impl ViewportApp {
     /// coupled type) and groups of a patch, or name and type of the default
     /// patch. Apply makes it one undo step; with "Couple both sides" the partner is set to
     /// match in the same step.
-    pub(super) fn show_patch_editor(&mut self, ctx: &egui::Context) {
+    pub(super) fn show_patch_editor(&mut self, ctx: &egui::Context, dock: Option<&mut egui::Ui>) {
         let unit = self.unit_label();
         let Some(editor) = &mut self.patching.editor else {
             return;
@@ -910,13 +922,14 @@ impl ViewportApp {
         let mut is_applied = false;
         let mut is_cancelled = false;
         let mut is_work_out_clicked = false;
-        egui::Window::new(title)
-            .id(egui::Id::new("patch_editor"))
-            .open(&mut is_open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(ctx, |ui| {
+        super::side_panel::dialog_frame(
+            ctx,
+            dock,
+            title,
+            egui::Id::new("patch_editor"),
+            &mut is_open,
+            egui::Align2::CENTER_CENTER,
+            |ui| {
                 crate::ui::help::window_area(ui, text_src::help::patch_editor::WINDOW);
                 ui.horizontal(|ui| {
                     ui.label(text_src::label(labels::common::NAME));
@@ -955,7 +968,8 @@ impl ViewportApp {
                     is_applied = ui.button(text_src::label(labels::common::APPLY)).clicked();
                     is_cancelled = ui.button(text_src::label(labels::common::CANCEL)).clicked();
                 });
-            });
+            },
+        );
         if !is_open || is_cancelled {
             self.patching.editor = None;
             return;

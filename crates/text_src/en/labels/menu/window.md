@@ -17,6 +17,9 @@ Controls on the right
 ## axes
 3D view: axes
 
+## side_panel
+Side panel
+
 ## view_cube
 View cube
 

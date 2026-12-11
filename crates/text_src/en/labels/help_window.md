@@ -69,7 +69,7 @@ Blocks
 Edges
 
 ## reports_replicate
-Replicate and merge
+Pattern and merge points
 
 ## reports_create
 Creating

@@ -34,6 +34,7 @@ use project_storage::RelationConflictSetting;
 
 use super::ViewportApp;
 use super::tool_dialog::{field_text, parse_field};
+use crate::editing::face_relations::{FaceRelationKind, face_relation_for};
 use crate::editing::patches::faces_of_keys;
 use crate::editing::relations::{
     ConflictPolicy, Refusal, SettledEdit, applicable_kinds, command_to_change_relations,
@@ -58,104 +59,387 @@ const MARK_OFFSET_PX: f32 = 12.0;
 /// The rim of a badge whose relation is not met.
 const UNMET_COLOUR: egui::Color32 = egui::Color32::from_rgb(235, 80, 60);
 
+/// A relation button: an edge or point relation, or a face relation (two edge relations
+/// added at once).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RelationButton {
+    /// A relation of this kind between the picked points and edges.
+    Kind(RelationKind),
+    /// A face relation between the two picked faces.
+    Faces(FaceRelationKind),
+}
+
+impl RelationButton {
+    /// The full name, as the hover text and the notices say it.
+    fn name(self) -> String {
+        match self {
+            RelationButton::Kind(kind) => kind.label(),
+            RelationButton::Faces(FaceRelationKind::Tangent) => {
+                text_src::label(labels::relations::FACE_TANGENT).to_string()
+            }
+            RelationButton::Faces(FaceRelationKind::Collinear) => {
+                text_src::label(labels::relations::FACE_COLLINEAR).to_string()
+            }
+        }
+    }
+
+    /// What resting the pointer on it says: its name and what it takes.
+    fn hover(self) -> HelpMessage {
+        match self {
+            RelationButton::Kind(kind) => HelpMessage::new(help::relations::NAMED_KIND_TAKES)
+                .with("name", kind.label())
+                .with("picks", kind.takes()),
+            RelationButton::Faces(FaceRelationKind::Tangent) => {
+                HelpMessage::new(help::relations::FACE_TANGENT)
+            }
+            RelationButton::Faces(FaceRelationKind::Collinear) => {
+                HelpMessage::new(help::relations::FACE_COLLINEAR)
+            }
+        }
+    }
+}
+
+/// One row of relation buttons.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ButtonRow {
+    /// Buttons with their full names, side by side.
+    Plain(&'static [RelationKind]),
+    /// "Type: [where] [where]": the type of relation, then one short button for each thing
+    /// it can be about.
+    Labelled(LabelId, &'static [(RelationButton, LabelId)]),
+    /// A line between rows whose relations work differently underneath.
+    Separator,
+}
+
+/// The planes as short buttons for a kind made from the axis normal to the plane.
+macro_rules! plane_buttons {
+    ($kind:path) => {
+        &[
+            (
+                RelationButton::Kind($kind(Axis::Z)),
+                labels::relations::SHORT_XY,
+            ),
+            (
+                RelationButton::Kind($kind(Axis::Y)),
+                labels::relations::SHORT_XZ,
+            ),
+            (
+                RelationButton::Kind($kind(Axis::X)),
+                labels::relations::SHORT_YZ,
+            ),
+        ]
+    };
+}
+
+/// The symmetry row: about the three planes and about an edge.
+const SYMMETRY_ROW: ButtonRow = ButtonRow::Labelled(
+    labels::relations::ROW_SYMMETRY,
+    &[
+        (
+            RelationButton::Kind(RelationKind::SymmetricAboutPlane(Axis::Z)),
+            labels::relations::SHORT_XY,
+        ),
+        (
+            RelationButton::Kind(RelationKind::SymmetricAboutPlane(Axis::Y)),
+            labels::relations::SHORT_XZ,
+        ),
+        (
+            RelationButton::Kind(RelationKind::SymmetricAboutPlane(Axis::X)),
+            labels::relations::SHORT_YZ,
+        ),
+        (
+            RelationButton::Kind(RelationKind::SymmetricAboutEdge),
+            labels::relations::SHORT_EDGE,
+        ),
+    ],
+);
+
 /// The Add sections of the Relations window and the edge menu, by what the relation acts
-/// on; a kind that acts on more than one sits in each. Faces and blocks have no relations
-/// yet (they can be locked).
-pub(super) const RELATION_CATEGORIES: [(LabelId, &[RelationKind]); 5] = [
+/// on; a kind that acts on more than one sits in each. Rows of one type of relation read
+/// "Type: [where]", and the kinds of no such type share the section's last row; Parallel to
+/// plane sits apart below the edge relations, since it holds an edge level rather than
+/// tying it to another element.
+pub(super) const RELATION_CATEGORIES: [(LabelId, &[ButtonRow]); 4] = [
     (
         labels::relations::POINTS,
         &[
-            RelationKind::Midpoint,
-            RelationKind::Coincident,
-            RelationKind::Concentric,
-            RelationKind::SymmetricAboutPlane(Axis::X),
-            RelationKind::SymmetricAboutPlane(Axis::Y),
-            RelationKind::SymmetricAboutPlane(Axis::Z),
-            RelationKind::SymmetricAboutEdge,
+            SYMMETRY_ROW,
+            ButtonRow::Plain(&[
+                RelationKind::Midpoint,
+                RelationKind::Coincident,
+                RelationKind::Concentric,
+            ]),
         ],
     ),
     (
         labels::relations::EDGES,
         &[
-            RelationKind::AlongAxis(Axis::X),
-            RelationKind::AlongAxis(Axis::Y),
-            RelationKind::AlongAxis(Axis::Z),
-            RelationKind::ParallelToPlane(Axis::Z),
-            RelationKind::ParallelToPlane(Axis::X),
-            RelationKind::ParallelToPlane(Axis::Y),
-            RelationKind::Parallel,
-            RelationKind::Perpendicular,
-            RelationKind::Collinear,
-            RelationKind::EqualLength,
-            RelationKind::FixedLength,
-            RelationKind::Tangent,
-            RelationKind::SymmetricAboutPlane(Axis::X),
-            RelationKind::SymmetricAboutPlane(Axis::Y),
-            RelationKind::SymmetricAboutPlane(Axis::Z),
-            RelationKind::SymmetricAboutEdge,
+            ButtonRow::Labelled(
+                labels::relations::ROW_ALONG,
+                &[
+                    (
+                        RelationButton::Kind(RelationKind::AlongAxis(Axis::X)),
+                        labels::relations::SHORT_X,
+                    ),
+                    (
+                        RelationButton::Kind(RelationKind::AlongAxis(Axis::Y)),
+                        labels::relations::SHORT_Y,
+                    ),
+                    (
+                        RelationButton::Kind(RelationKind::AlongAxis(Axis::Z)),
+                        labels::relations::SHORT_Z,
+                    ),
+                ],
+            ),
+            ButtonRow::Labelled(
+                labels::relations::PARALLEL,
+                &[(
+                    RelationButton::Kind(RelationKind::Parallel),
+                    labels::relations::SHORT_EDGE,
+                )],
+            ),
+            ButtonRow::Labelled(
+                labels::relations::PERPENDICULAR,
+                &[(
+                    RelationButton::Kind(RelationKind::Perpendicular),
+                    labels::relations::SHORT_EDGE,
+                )],
+            ),
+            ButtonRow::Labelled(
+                labels::relations::ROW_LENGTH,
+                &[
+                    (
+                        RelationButton::Kind(RelationKind::EqualLength),
+                        labels::relations::SHORT_EQUAL,
+                    ),
+                    (
+                        RelationButton::Kind(RelationKind::FixedLength),
+                        labels::relations::SHORT_FIXED,
+                    ),
+                ],
+            ),
+            SYMMETRY_ROW,
+            ButtonRow::Plain(&[RelationKind::Collinear, RelationKind::Tangent]),
+            ButtonRow::Separator,
+            ButtonRow::Labelled(
+                labels::relations::ROW_PARALLEL_TO_PLANE,
+                plane_buttons!(RelationKind::ParallelToPlane),
+            ),
         ],
     ),
     (
         labels::relations::ARCS,
         &[
-            RelationKind::EqualRadius,
-            RelationKind::FixedRadius,
-            RelationKind::Concentric,
-            RelationKind::Coradial,
-            RelationKind::Tangent,
+            ButtonRow::Labelled(
+                labels::relations::ROW_RADIUS,
+                &[
+                    (
+                        RelationButton::Kind(RelationKind::EqualRadius),
+                        labels::relations::SHORT_EQUAL,
+                    ),
+                    (
+                        RelationButton::Kind(RelationKind::FixedRadius),
+                        labels::relations::SHORT_FIXED,
+                    ),
+                ],
+            ),
+            ButtonRow::Labelled(
+                labels::relations::ROW_IN_PLANE,
+                plane_buttons!(RelationKind::InPlane),
+            ),
+            ButtonRow::Plain(&[
+                RelationKind::Concentric,
+                RelationKind::Coradial,
+                RelationKind::Tangent,
+            ]),
         ],
     ),
-    (labels::relations::FACES, &[]),
-    (labels::relations::BLOCKS, &[]),
+    (
+        labels::relations::FACES,
+        &[
+            ButtonRow::Labelled(
+                labels::relations::TANGENT,
+                &[(
+                    RelationButton::Faces(FaceRelationKind::Tangent),
+                    labels::relations::SHORT_FACE,
+                )],
+            ),
+            ButtonRow::Labelled(
+                labels::relations::COLLINEAR,
+                &[(
+                    RelationButton::Faces(FaceRelationKind::Collinear),
+                    labels::relations::SHORT_FACE,
+                )],
+            ),
+        ],
+    ),
 ];
 
-/// The relation buttons of the Add sections, one collapsible level per category: every kind
-/// is shown, greyed out until the picks fit it (`applicable`); the kind clicked, if any.
+/// Every button of a row, each with the text it shows.
+pub(super) fn row_buttons(row: &ButtonRow) -> Vec<(RelationButton, String)> {
+    match row {
+        ButtonRow::Plain(kinds) => kinds
+            .iter()
+            .map(|kind| (RelationButton::Kind(*kind), kind.label()))
+            .collect(),
+        ButtonRow::Labelled(_, buttons) => buttons
+            .iter()
+            .map(|(button, short)| (*button, text_src::label(*short).to_string()))
+            .collect(),
+        ButtonRow::Separator => Vec::new(),
+    }
+}
+
+/// The width of the column of row labels ("Symmetry:", "Parallel to plane:"), in points.
+const ROW_LABEL_WIDTH: f32 = 120.0;
+
+/// The relation buttons of the Add sections, one collapsible level per category: every
+/// button is shown, greyed out until the picks fit it (`applicable`); the button clicked,
+/// if any.
 pub(super) fn relation_kind_buttons(
     ui: &mut egui::Ui,
     id_salt: &str,
-    applicable: &[RelationKind],
-) -> Option<RelationKind> {
+    applicable: &[RelationButton],
+) -> Option<RelationButton> {
     let mut clicked = None;
-    for (category, kinds) in RELATION_CATEGORIES {
-        let fitting = kinds.iter().filter(|k| applicable.contains(k)).count();
-        let title = if kinds.is_empty() {
-            text_src::label(category).to_string()
-        } else {
-            Message::new(status::relations::CATEGORY_FITTING)
-                .with("category", text_src::label(category))
-                .with("n_fitting", fitting)
-                .with("n_kinds", kinds.len())
-                .resolve()
-        };
+    for (category, rows) in RELATION_CATEGORIES {
+        let buttons: Vec<RelationButton> = rows
+            .iter()
+            .flat_map(|row| row_buttons(row).into_iter().map(|(button, _)| button))
+            .collect();
+        let fitting = buttons.iter().filter(|b| applicable.contains(b)).count();
+        let title = Message::new(status::relations::CATEGORY_FITTING)
+            .with("category", text_src::label(category))
+            .with("n_fitting", fitting)
+            .with("n_kinds", buttons.len())
+            .resolve();
         egui::CollapsingHeader::new(title)
             .id_salt((id_salt, category))
-            .default_open(!kinds.is_empty())
+            .default_open(true)
             .show(ui, |ui| {
-                if kinds.is_empty() {
-                    ui.label(
-                        egui::RichText::new(text_src::label(
-                            labels::relations::NO_RELATIONS_YET_THEY_CAN,
-                        ))
-                        .weak(),
-                    );
-                }
-                ui.horizontal_wrapped(|ui| {
-                    for kind in kinds {
-                        let takes = HelpMessage::new(help::relations::KIND_TAKES)
-                            .with("picks", kind.takes());
-                        let button = ui
-                            .add_enabled(applicable.contains(kind), egui::Button::new(kind.label()))
-                            .help_message(&takes)
-                            .disabled_help_message(&takes);
-                        if button.clicked() {
-                            clicked = Some(*kind);
-                        }
+                for (row_index, row) in rows.iter().enumerate() {
+                    if let ButtonRow::Separator = row {
+                        ui.separator();
+                        continue;
                     }
-                });
+                    let entries = row_buttons(row);
+                    // One icon before a row whose buttons all show the same badge; otherwise
+                    // each button carries its own.
+                    let row_icon = match row {
+                        ButtonRow::Labelled(..) => shared_icon(&entries),
+                        _ => None,
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        if let ButtonRow::Labelled(name, _) = row {
+                            let height = ui.spacing().interact_size.y;
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(ROW_LABEL_WIDTH, height),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.set_min_width(ROW_LABEL_WIDTH);
+                                    let size = icon_size(ui, row_icon);
+                                    let (place, _) =
+                                        ui.allocate_exact_size(size, egui::Sense::hover());
+                                    if let Some(glyph) = row_icon {
+                                        let is_fitting = entries
+                                            .iter()
+                                            .any(|(button, _)| applicable.contains(button));
+                                        paint_icon(ui.painter(), place, glyph, is_fitting);
+                                    }
+                                    ui.label(format!("{}:", text_src::label(*name)));
+                                },
+                            );
+                        }
+                        for (index, (button, text)) in entries.into_iter().enumerate() {
+                            let is_enabled = applicable.contains(&button);
+                            let hover = button.hover();
+                            let response = if row_icon.is_some() {
+                                ui.add_enabled(is_enabled, egui::Button::new(text))
+                            } else {
+                                // The icon inside the button, beside its name.
+                                let glyph = button.glyph();
+                                let id = ui.id().with((id_salt, category, row_index, index));
+                                let shown = ui
+                                    .add_enabled_ui(is_enabled, |ui| {
+                                        egui::Button::new((
+                                            egui::Atom::custom(id, icon_size(ui, Some(glyph))),
+                                            text,
+                                        ))
+                                        .atom_ui(ui)
+                                    })
+                                    .inner;
+                                if let Some(place) = shown.rect(id) {
+                                    paint_icon(ui.painter(), place, glyph, is_enabled);
+                                }
+                                shown.response
+                            }
+                            .help_message(&hover)
+                            .disabled_help_message(&hover);
+                            if response.clicked() {
+                                clicked = Some(button);
+                            }
+                        }
+                    });
+                }
             });
     }
     clicked
+}
+
+/// The icon a labelled row shows before its name: the badge its buttons share, if they all
+/// draw the same one (Symmetry, Parallel); `None` when each button has its own (Along X, Y
+/// and Z read their axis on the badge).
+fn shared_icon(entries: &[(RelationButton, String)]) -> Option<Glyph> {
+    let first = entries.first()?.0.glyph();
+    entries
+        .iter()
+        .all(|(button, _)| draws_alike(button.glyph(), first))
+        .then_some(first)
+}
+
+/// True if two glyphs are drawn the same: kinds that share a picture (the four symmetries,
+/// equal length and equal radius) count as alike.
+fn draws_alike(a: Glyph, b: Glyph) -> bool {
+    let picture = |glyph: Glyph| match glyph {
+        Glyph::Relation(
+            RelationKind::SymmetricAboutPlane(_) | RelationKind::SymmetricAboutEdge,
+        ) => Glyph::Relation(RelationKind::SymmetricAboutEdge),
+        Glyph::Relation(RelationKind::EqualLength | RelationKind::EqualRadius) => {
+            Glyph::Relation(RelationKind::EqualLength)
+        }
+        other => other,
+    };
+    picture(a) == picture(b)
+}
+
+/// The size of an icon in a button row: a little under a button's height, as wide as its
+/// badge is for that height (or square when there is none).
+fn icon_size(ui: &egui::Ui, glyph: Option<Glyph>) -> egui::Vec2 {
+    let height = (ui.spacing().interact_size.y - 4.0).max(12.0);
+    let width = glyph.map_or(height, |glyph| glyph_width(glyph, height));
+    egui::vec2(width, height)
+}
+
+/// Paints an icon: the badge of the view, a dark chip with the glyph, without its rim and
+/// role marks; faded while its relation does not fit the picks.
+fn paint_icon(painter: &egui::Painter, place: egui::Rect, glyph: Glyph, is_fitting: bool) {
+    let mut painter = painter.clone();
+    if !is_fitting {
+        painter.multiply_opacity(0.45);
+    }
+    painter.rect_filled(place, 3.0, egui::Color32::from_black_alpha(200));
+    paint_glyph(&painter, place, glyph);
+}
+
+impl RelationButton {
+    /// The glyph of its badge: a face relation shows the edge relation it adds.
+    fn glyph(self) -> Glyph {
+        Glyph::Relation(match self {
+            RelationButton::Kind(kind) => kind,
+            RelationButton::Faces(FaceRelationKind::Tangent) => RelationKind::Tangent,
+            RelationButton::Faces(FaceRelationKind::Collinear) => RelationKind::Collinear,
+        })
+    }
 }
 
 /// The relations' share of the app's state.
@@ -205,7 +489,7 @@ pub(super) struct RelationsWindow {
 /// What was clicked in the Relations window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum WindowChoice {
-    Add(RelationKind),
+    Add(RelationButton),
     Light(usize),
     Select(usize),
     Remove(usize),
@@ -407,6 +691,103 @@ impl ViewportApp {
         };
         let (points, edges, _) = self.picked_relation_elements();
         applicable_kinds(&document.model, &points, &edges)
+    }
+
+    /// The two picked faces as point loops, in the order they were picked (face 0 first);
+    /// `None` unless exactly two faces are picked.
+    fn picked_face_pair(&self) -> Option<[Vec<VertexId>; 2]> {
+        let model = &self.document.as_ref()?.model;
+        let loops: Vec<Vec<VertexId>> = self
+            .selection
+            .in_pick_order(&[ElementKind::Face])
+            .into_iter()
+            .filter_map(|(_, key)| {
+                let (id, _) = *faces_of_keys(model, &[key]).first()?;
+                Some(model.face(id)?.vertices.clone())
+            })
+            .collect();
+        let [face_0, face_1] = <[Vec<VertexId>; 2]>::try_from(loops).ok()?;
+        Some([face_0, face_1])
+    }
+
+    /// The buttons the picks fit: the kinds of relation the picked points and edges can
+    /// have, and the face relation of two picked faces.
+    pub(super) fn applicable_relation_buttons(&self) -> Vec<RelationButton> {
+        let mut buttons: Vec<RelationButton> = self
+            .applicable_relation_kinds()
+            .into_iter()
+            .map(RelationButton::Kind)
+            .collect();
+        if let (Some(document), Some([face_0, face_1])) = (&self.document, self.picked_face_pair())
+            && let Some((kind, _)) = face_relation_for(&document.model, &face_0, &face_1)
+        {
+            buttons.push(RelationButton::Faces(kind));
+        }
+        buttons
+    }
+
+    /// Adds what a relation button makes: a relation between the picked points and edges,
+    /// or a face relation's two edge relations.
+    pub(super) fn add_relation_button(&mut self, button: RelationButton) {
+        match button {
+            RelationButton::Kind(kind) => self.add_relation(kind),
+            RelationButton::Faces(kind) => self.add_face_relation(kind),
+        }
+    }
+
+    /// Adds the face relation `kind` between the two picked faces (the first stays): its
+    /// two edge relations, solved as one undo step "Add relation". Refused, with the reason,
+    /// if the faces cannot have it or it contradicts the relations there are.
+    fn add_face_relation(&mut self, kind: FaceRelationKind) {
+        let name = RelationButton::Faces(kind).name();
+        let Some(document) = &self.document else {
+            return;
+        };
+        let model = &document.model;
+        let found = self
+            .picked_face_pair()
+            .and_then(|[face_0, face_1]| face_relation_for(model, &face_0, &face_1))
+            .filter(|(found, _)| *found == kind);
+        let Some((_, relations)) = found else {
+            self.notices.post(
+                Severity::Note,
+                Message::new(report::relations::KIND_TAKES_PICK_FIRST)
+                    .with("relation", name)
+                    .with_text("picks", Message::new(report::relations::NO_FACE_RELATION)),
+            );
+            return;
+        };
+        let new: Vec<Relation> = relations
+            .into_iter()
+            .filter(|relation| !model.settings().relations.contains(relation))
+            .collect();
+        if new.is_empty() {
+            self.notices.post(
+                Severity::Note,
+                Message::new(report::relations::RELATION_EXISTS),
+            );
+            return;
+        }
+        let text = format!(
+            "{name} ({})",
+            new.iter()
+                .map(|relation| describe(relation, model))
+                .collect::<Vec<_>>()
+                .join("; ")
+        );
+        let command = command_to_change_relations(model, |relations, _| relations.extend(new));
+        if self.apply_edit_with_policy(
+            Message::new(status::step::ADD_RELATION),
+            vec![command],
+            ConflictPolicy::Refuse,
+        ) {
+            let added = Message::new(report::relations::ADDED).with("relation", text);
+            let message = diagnostics::joined_sentences(
+                [added].into_iter().chain(self.relations.last_notes.take()),
+            );
+            self.notices
+                .post(Severity::Note, message.expect("one sentence at least"));
+        }
     }
 
     /// Adds a relation of `kind` between the picks, solving the model to it as one undo
@@ -687,10 +1068,14 @@ impl ViewportApp {
     }
 
     /// The Relations window: adding for the picks, locking, and the list of what there is.
-    pub(super) fn show_relations_window(&mut self, ctx: &egui::Context) {
+    pub(super) fn show_relations_window(
+        &mut self,
+        ctx: &egui::Context,
+        dock: Option<&mut egui::Ui>,
+    ) {
         let factor = self.metres_per_unit();
         let unit = self.unit_label();
-        let kinds = self.applicable_relation_kinds();
+        let kinds = self.applicable_relation_buttons();
         let lockables = self.picked_lockables();
         let has_points = !self.picked_relation_elements().0.is_empty();
         let (Some(window), Some(document)) = (&mut self.relations.window, &self.document) else {
@@ -702,14 +1087,16 @@ impl ViewportApp {
         let freedom = &self.relations.freedom;
         let mut choice = None;
         let mut is_open = true;
-        egui::Window::new(text_src::label(labels::relations::RELATIONS_AND_LOCKS))
-            .id(egui::Id::new("relations_window"))
-            .open(&mut is_open)
-            .collapsible(true)
-            .resizable(true)
-            .default_width(420.0)
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
-            .show(ctx, |ui| {
+        let mut is_close_clicked = false;
+        let is_docked = dock.is_some();
+        super::side_panel::dialog_frame(
+            ctx,
+            dock,
+            text_src::label(labels::relations::RELATIONS_AND_LOCKS),
+            egui::Id::new("relations_window"),
+            &mut is_open,
+            egui::Align2::RIGHT_BOTTOM,
+            |ui| {
                 crate::ui::help::window_area(ui, text_src::help::relations::WINDOW);
                 ui.heading(text_src::label(labels::relations::ADD_FOR_PICKS));
                 ui.label(
@@ -736,7 +1123,8 @@ impl ViewportApp {
                     .small()
                     .weak(),
                 );
-                ui.horizontal(|ui| {
+                let has_picks = !lockables.is_empty();
+                ui.horizontal_wrapped(|ui| {
                     ui.label(text_src::label(labels::relations::KEEPS));
                     for axis in Axis::ALL {
                         ui.checkbox(
@@ -745,16 +1133,15 @@ impl ViewportApp {
                         );
                     }
                     ui.separator();
-                    ui.label(text_src::label(labels::relations::TURNS_NOT_ABOUT));
+                    // The boxes say where it may turn; the lock keeps the other way round
+                    // (the axes it does not turn about), so empty boxes lock every turn.
+                    ui.label(text_src::label(labels::relations::TURNS_ABOUT));
                     for axis in Axis::ALL {
-                        ui.checkbox(
-                            &mut window.lock_draft.rotation[axis.index()],
-                            axis.label().to_lowercase(),
-                        );
+                        let mut is_turning = !window.lock_draft.rotation[axis.index()];
+                        ui.checkbox(&mut is_turning, axis.label().to_lowercase());
+                        window.lock_draft.rotation[axis.index()] = !is_turning;
                     }
-                });
-                ui.horizontal(|ui| {
-                    let has_picks = !lockables.is_empty();
+                    ui.separator();
                     if ui
                         .add_enabled(
                             has_picks,
@@ -764,6 +1151,8 @@ impl ViewportApp {
                     {
                         choice = Some(WindowChoice::LockDraft);
                     }
+                });
+                ui.horizontal_wrapped(|ui| {
                     if ui
                         .add_enabled(
                             has_picks,
@@ -783,7 +1172,7 @@ impl ViewportApp {
                         choice = Some(WindowChoice::Unlock);
                     }
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui
                         .add_enabled(
                             has_points,
@@ -844,7 +1233,14 @@ impl ViewportApp {
                     .show(ui, |ui| {
                         for (index, relation) in settings.relations.iter().enumerate() {
                             let holds = met.get(index).copied().unwrap_or(true);
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                // The badge it shows in the view, so the two can be matched.
+                                let glyph = Glyph::Relation(relation.kind);
+                                let (place, _) = ui.allocate_exact_size(
+                                    icon_size(ui, Some(glyph)),
+                                    egui::Sense::hover(),
+                                );
+                                paint_icon(ui.painter(), place, glyph, true);
                                 let text = describe(relation, model);
                                 if ui
                                     .selectable_label(window.lit == Some(index), text)
@@ -912,7 +1308,7 @@ impl ViewportApp {
                                 }
                             });
                             if relation.kind.has_value() {
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     ui.add_space(16.0);
                                     ui.label(value_name(relation.kind));
                                     let mut text = match &window.value_edit {
@@ -954,7 +1350,7 @@ impl ViewportApp {
                         .resolve(),
                 );
                 for (element, axes) in &settings.locks {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let row = if axes.is_in_place() {
                             Message::new(status::window::relations::LOCK_ROW_IN_PLACE)
                         } else {
@@ -973,15 +1369,21 @@ impl ViewportApp {
                         }
                     });
                 }
-            });
-        if !is_open {
+                // Docked dialogs have no close button in their title.
+                if is_docked {
+                    ui.add_space(4.0);
+                    is_close_clicked = ui.button(text_src::label(labels::common::CLOSE)).clicked();
+                }
+            },
+        );
+        if !is_open || is_close_clicked {
             self.relations.window = None;
         }
         let Some(choice) = choice else {
             return;
         };
         match choice {
-            WindowChoice::Add(kind) => self.add_relation(kind),
+            WindowChoice::Add(button) => self.add_relation_button(button),
             WindowChoice::Light(index) => {
                 if let Some(window) = &mut self.relations.window {
                     window.lit = (window.lit != Some(index)).then_some(index);
@@ -1276,7 +1678,7 @@ fn value_name(kind: RelationKind) -> String {
 /// The width of a badge for `glyph` at height `size`: wider for two letters.
 fn glyph_width(glyph: Glyph, size: f32) -> f32 {
     match glyph {
-        Glyph::Relation(RelationKind::ParallelToPlane(_)) => size * 1.5,
+        Glyph::Relation(RelationKind::ParallelToPlane(_) | RelationKind::InPlane(_)) => size * 1.5,
         _ => size,
     }
 }
@@ -1351,13 +1753,17 @@ fn paint_glyph(painter: &egui::Painter, badge: egui::Rect, glyph: Glyph) {
     let v = egui::vec2;
     match glyph {
         Glyph::Relation(RelationKind::AlongAxis(axis)) => text(axis.label(), axis_colour(axis)),
-        Glyph::Relation(RelationKind::ParallelToPlane(normal)) => {
+        Glyph::Relation(RelationKind::ParallelToPlane(normal) | RelationKind::InPlane(normal)) => {
             let plane = match normal {
                 Axis::X => "YZ",
                 Axis::Y => "XZ",
                 Axis::Z => "XY",
             };
             text(plane, egui::Color32::WHITE);
+            // The curve laid flat into the plane: a bar beneath the plane's name.
+            if matches!(glyph, Glyph::Relation(RelationKind::InPlane(_))) {
+                line(v(-1.1, 1.15), v(1.1, 1.15));
+            }
         }
         Glyph::Relation(RelationKind::Parallel) => {
             line(v(-0.7, 1.0), v(-0.1, -1.0));

@@ -8,9 +8,6 @@ This edge belongs to no block: grading comes with the blocks it bounds.
 ## edit_block
 Edit block…
 
-## edit_edge
-Edit edge
-
 ## drawn_along_surface_when_its
 Drawn along the surface when its geometry is shown; straight and dashed otherwise.
 

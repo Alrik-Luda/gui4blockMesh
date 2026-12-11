@@ -80,7 +80,7 @@ impl ViewportApp {
     }
 
     /// The Non-conformal couples window.
-    pub(super) fn show_couples_window(&mut self, ctx: &egui::Context) {
+    pub(super) fn show_couples_window(&mut self, ctx: &egui::Context, dock: Option<&mut egui::Ui>) {
         let unit = self.unit_label();
         let names = self.scene.patch_names();
         let (Some(window), Some(document)) = (&mut self.couples_window, &self.document) else {
@@ -89,13 +89,16 @@ impl ViewportApp {
         let setup = &document.model.settings().non_conformal;
         let mut choice = None;
         let mut is_open = true;
-        egui::Window::new(text_src::label(labels::couples::NON_CONFORMAL_COUPLES))
-            .id(egui::Id::new("couples_window"))
-            .open(&mut is_open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
-            .show(ctx, |ui| {
+        let mut is_close_clicked = false;
+        let is_docked = dock.is_some();
+        super::side_panel::dialog_frame(
+            ctx,
+            dock,
+            text_src::label(labels::couples::NON_CONFORMAL_COUPLES),
+            egui::Id::new("couples_window"),
+            &mut is_open,
+            egui::Align2::RIGHT_BOTTOM,
+            |ui| {
                 crate::ui::help::window_area(ui, text_src::help::couples::WINDOW);
                 ui.label(
                     egui::RichText::new(text_src::label(
@@ -217,8 +220,13 @@ impl ViewportApp {
                         choice = Some(CouplesChoice::New);
                     }
                 });
-            });
-        if !is_open {
+                // Docked dialogs have no close button in their title.
+                if is_docked {
+                    is_close_clicked = ui.button(text_src::label(labels::common::CLOSE)).clicked();
+                }
+            },
+        );
+        if !is_open || is_close_clicked {
             self.couples_window = None;
             return;
         }

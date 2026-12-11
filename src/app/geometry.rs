@@ -151,6 +151,7 @@ impl ViewportApp {
         self.projection_cache = Arc::default();
         if let Some(document) = &self.document {
             self.scene = self.scene_of(&document.model);
+            self.grading_preview = None;
         }
         self.geometry_layer
             .set_surfaces(prepared, &self.geometry, self.scene.bounds());
@@ -187,7 +188,7 @@ impl ViewportApp {
             .id(egui::Id::new("geometry_window"))
             .open(&mut is_open)
             .collapsible(false)
-            .resizable(false)
+            .resizable(true)
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
             .show(ctx, |ui| {
                 crate::ui::help::window_area(ui, text_src::help::geometry::WINDOW);

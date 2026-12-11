@@ -22,3 +22,6 @@ Click a row to select its faces or blocks; hold Shift to add them, or take them 
 Right-click a patch row to edit the patch in the [[help::patch_editor::WINDOW|patch editor]],
 put it into a group, start a new group, or delete it. The
 [[help::glossary::DEFAULT_PATCH|default patch]] can be edited the same way.
+
+The legend is the first section of the [[help::side_panel::WINDOW|side panel]]; while the
+panel is hidden it sits over the view, on the information side.

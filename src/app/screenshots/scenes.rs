@@ -13,6 +13,9 @@ use crate::viewport::scene::DisplayMode;
 use crate::viewport::scene::FaceRole;
 use crate::viewport::scene::legend::LegendEvent;
 
+mod turbine;
+use turbine::turbine;
+
 /// The main scene: a sector of a mixer, with arcs and cyclic sides.
 const MIXER: &str = "tutorials/mixerSRF.blockMeshDict";
 /// A graded 2D channel with a backward-facing step.
@@ -358,6 +361,43 @@ pub fn all() -> Vec<Shot> {
             [
                 open_flat(PITZ),
                 vec![pick_block(0), act(InputAction::EditBlock)],
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+        ),
+    );
+    shot(
+        "edit-block-pending",
+        steps(
+            [
+                open_flat(PITZ),
+                vec![
+                    pick_block(0),
+                    act(InputAction::EditBlock),
+                    with(|stage| {
+                        // A count typed but not applied: the preview and Apply, Cancel.
+                        if let Some(window) = &mut stage.app.block_window {
+                            window.counts[0] = 35;
+                        }
+                    }),
+                ],
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+        ),
+    );
+    shot(
+        "element-point",
+        steps(
+            [
+                open_flat(PITZ),
+                vec![with(|stage| {
+                    // The first block's point 1 is shared with the block after it.
+                    let corner = block_corners(stage, 0)[1];
+                    stage.app.selection.add(ElementKind::Point, &[corner]);
+                })],
             ]
             .into_iter()
             .flatten()
@@ -733,6 +773,9 @@ pub fn all() -> Vec<Shot> {
             ),
         ),
     );
+
+    // The turbine tutorial: inlet, blade ring and outlet, from one point to the export.
+    shot("turbine", turbine());
 
     // Create a basic mesh: one duct that grows from step to step, a picture at each.
     shot("basic-mesh", basic_mesh());

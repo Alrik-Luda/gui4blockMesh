@@ -12,7 +12,12 @@ and drag to move the view or, with a transform tool on, the selection.
 **Picking.** A click picks what is under the pointer, and a click on empty space lets go of
 everything. Hold Shift while clicking to add an element or take it out again. Right-click an
 edge for its menu: its shape, giving the shape to the matching edges, the
-[[help::edit_edge::WINDOW|Edit edge window]], and relations and locks.
+[[help::edit_edge::WINDOW|edge editor]], and relations and locks. Right-click a face for
+the face's commands (Edit face, Extrude faces, Assign patch) and, below them, the commands
+of the block it belongs to: Edit block, Assign region, the mirror, linear and polar copies,
+locks, relations, and Delete. A block command picks the block first. With the block filter
+(`4`) a right-click on a block opens the block commands alone. Right-click the axes in the
+corner of the view to choose which axis points up.
 
 **Moving the view.** With the shipped mouse layout, a right drag orbits around the point under
 the pointer, a middle drag pans, and the wheel zooms toward the pointer; hold Shift to make

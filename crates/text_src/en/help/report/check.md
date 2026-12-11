@@ -12,7 +12,7 @@ OpenFOAM 14 builds an arc given by angle and axis only for an angle above 0°. W
 turns comes from the axis: to turn the other way, keep the angle positive and reverse the
 axis.
 
-Open the edge in the [[help::edit_edge::WINDOW|Edit edge window]] and give it a positive
+Open the edge in the [[help::edit_edge::WINDOW|edge editor]] and give it a positive
 angle with the opposite axis, or switch it to "a point on it".
 
 ## arc_point_on_line
@@ -23,14 +23,14 @@ line of edge". This happens when an arc's point was moved onto the line, or the 
 moved so that the line runs through it.
 
 Move the arc's diamond off the line with [[help::command::transform::MOVE]], set a radius in
-the [[help::edit_edge::WINDOW|Edit edge window]], or make the edge straight with
+the [[help::edit_edge::WINDOW|edge editor]], or make the edge straight with
 [[help::command::mesh::EDGE_STRAIGHT]].
 
 ## arc_zero_axis
 tip: An arc given by angle and axis has an axis of length zero
 
 An axis of length zero gives no direction to turn about, so the arc can't be built. Type an
-axis with a length in the [[help::edit_edge::WINDOW|Edit edge window]], or give the arc by a
+axis with a length in the [[help::edit_edge::WINDOW|edge editor]], or give the arc by a
 point on it instead.
 
 ## block_not_writable
@@ -82,7 +82,7 @@ A `cyclic` patch couples each of its faces to one face of its neighbour, so both
 the same number of mesh faces: the block faces on each side must be divided into the same
 number of cells.
 Compare the [[help::glossary::CELL_COUNT|cell counts]] of the blocks on the two sides in the
-[[help::edit_block::WINDOW|Edit block window]], and make them match. If the faces can't
+[[help::edit_block::WINDOW|block editor]], and make them match. If the faces can't
 match, couple the sides non-conformally instead.
 
 ## cyclic_geometry_mismatch
@@ -117,7 +117,7 @@ tip: A grading has an expansion ratio of zero, less, or no number
 An [[help::glossary::EXPANSION_RATIO|expansion ratio]] is the last cell over the first, so
 it must be a positive number; OpenFOAM 14 does not take a negative one. Give the direction a
 positive ratio in the
-[[help::edit_block::WINDOW|Edit block window]]; typing a negative number there gives its
+[[help::edit_block::WINDOW|block editor]]; typing a negative number there gives its
 inverse.
 
 ## grading_segment_empty
@@ -126,13 +126,13 @@ tip: A grading segment gets no cells
 Each [[help::glossary::GRADING_SEGMENT|segment]] gets its share of the cells, rounded. With
 few cells, or a small cell share, that can round to none, and blockMesh can't place the
 segment. Give the direction more cells, raise the segment's cell share, or remove the
-segment in the [[help::edit_block::WINDOW|Edit block window]].
+segment in the [[help::edit_block::WINDOW|block editor]].
 
 ## grading_segment_invalid
 tip: A grading segment has a share or ratio that is not a positive number
 
 A segment is three positive numbers: its share of the length, its share of the cells and
-its expansion ratio. Fix the segment in the [[help::edit_block::WINDOW|Edit block window]].
+its expansion ratio. Fix the segment in the [[help::edit_block::WINDOW|block editor]].
 
 ## incompatible_transforms
 tip: Two coupled patches have transforms that don't match
@@ -213,7 +213,7 @@ The cells of neighbouring blocks must meet point to point, so every block that u
 must divide it into the same number of cells. Otherwise blockMesh fails with inconsistent
 point locations.
 
-Set the count once in the [[help::edit_block::WINDOW|Edit block window]]: a count set there
+Set the count once in the [[help::edit_block::WINDOW|block editor]]: a count set there
 carries over to every block connected along that direction.
 
 ## shared_edge_grading
@@ -221,8 +221,8 @@ tip: Two blocks grade an edge they share differently
 
 Like the cell count, the [[help::glossary::GRADING|grading]] of an edge must be the same in
 every block that uses it, or the points along it don't meet and blockMesh fails. Set the
-grading in the [[help::edit_block::WINDOW|Edit block window]] or the
-[[help::edit_edge::WINDOW|Edit edge window]]; both carry it over to the blocks sharing the
+grading in the [[help::edit_block::WINDOW|block editor]] or the
+[[help::edit_edge::WINDOW|edge editor]]; both carry it over to the blocks sharing the
 edge.
 
 ## sweep_face_collapsed
@@ -242,7 +242,7 @@ tip: A block between two empty or wedge faces has more than one cell across
 
 A 2D mesh is one cell thick between its `empty` or `wedge` faces. Set the
 [[help::glossary::CELL_COUNT|cell count]] across them to 1 in the
-[[help::edit_block::WINDOW|Edit block window]], or give the faces another
+[[help::edit_block::WINDOW|block editor]], or give the faces another
 [[help::glossary::PATCH_TYPE|type]] if the mesh is meant to be 3D.
 
 ## unknown_geometry
@@ -265,7 +265,7 @@ tip: An arc's axis runs along the edge, so blockMesh draws it straight
 An arc given by angle and axis turns about the axis. When the axis runs along the line
 between the arc's ends, there is nothing to turn round, and blockMesh makes the edge
 straight. Give the axis at right angles to the edge in the
-[[help::edit_edge::WINDOW|Edit edge window]], or make the edge straight on purpose with
+[[help::edit_edge::WINDOW|edge editor]], or make the edge straight on purpose with
 [[help::command::mesh::EDGE_STRAIGHT]].
 
 ## arc_full_turn
@@ -286,7 +286,7 @@ tip: A block's region name is not a single word
 
 The [[help::glossary::CELL_ZONE|region]] of a block becomes the name of a cell zone, so it
 must be one word. The unusable name is left out of the file. Give the block a proper region
-in the [[help::edit_block::WINDOW|Edit block window]] or with
+in the [[help::edit_block::WINDOW|block editor]] or with
 [[help::command::mesh::ASSIGN_REGION]].
 
 ## broken_block
@@ -310,7 +310,7 @@ larger than on the other. Most solvers lose accuracy at such a jump.
 
 Grade the larger block's cells toward the shared face, so that they start at the size of
 their neighbours, or give the larger block more cells. Both are set in the
-[[help::edit_block::WINDOW|Edit block window]].
+[[help::edit_block::WINDOW|block editor]].
 
 ## couples_written
 tip: The export wrote the non-conformal couples for createNonConformalCouples
@@ -326,14 +326,14 @@ tip: Two neighbouring points of a curved edge lie on each other
 
 A curve through the same place twice in a row has no direction there, which can give it a
 kink or a loop. Move one of the points, or remove it in the
-[[help::edit_edge::WINDOW|Edit edge window]].
+[[help::edit_edge::WINDOW|edge editor]].
 
 ## curve_turns_back
 tip: A curved edge doubles back on itself at one of its points
 
 The curve's points are probably in the wrong order, so it runs past a point and comes back.
 Cells along such an edge fold over. Check the order of the points in the
-[[help::edit_edge::WINDOW|Edit edge window]], or spread them evenly along the curve.
+[[help::edit_edge::WINDOW|edge editor]], or spread them evenly along the curve.
 
 ## duplicate_point
 tip: Two points lie in the same place, so the blocks on them are not connected
@@ -406,7 +406,7 @@ The grading makes neighbouring cells differ in size by more than the checks allo
 solvers lose accuracy where cells change size quickly. Give the direction more cells, a
 smaller [[help::glossary::EXPANSION_RATIO|expansion ratio]], or
 [[help::glossary::GRADING_SEGMENT|segments]] that refine only near the wall, in the
-[[help::edit_block::WINDOW|Edit block window]].
+[[help::edit_block::WINDOW|block editor]].
 
 ## twisted_block
 tip: Some corners of a block are left-handed: the block is twisted

@@ -22,12 +22,16 @@ tip: Your default applies. Change the value to set this project's own.
 
 ## display_unit
 tip: What you see and type in everywhere; the model stays in metres underneath
+hint: "As the dictionary has it" shows the dictionary's own unit when it names one (`units [mm];`), and metres otherwise: a bare factor such as `scale 0.1` names no unit. The status bar always says which unit is shown.
 
 ## write_back_unit
 tip: The scale the dictionary gets on export
 
 ## significant_digits
 tip: Digits kept of every written coordinate; relative, so small geometry keeps its detail in any unit
+
+## interface_size
+tip: The size of the whole interface: text, menus, windows, panels and the regions and patches legend
 
 ## gizmo_size
 tip: A magnifier for the transform gizmo, the view axes, view cube and view ball, and the direction marks

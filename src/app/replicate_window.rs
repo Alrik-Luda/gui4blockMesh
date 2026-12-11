@@ -54,9 +54,9 @@ impl ReplicateMode {
     /// Its name.
     fn label(self) -> &'static str {
         match self {
-            ReplicateMode::Mirror => text_src::label(labels::replicate::MIRROR),
-            ReplicateMode::Linear => text_src::label(labels::replicate::LINEAR),
-            ReplicateMode::Polar => text_src::label(labels::replicate::POLAR),
+            ReplicateMode::Mirror => text_src::label(labels::tools::MIRROR),
+            ReplicateMode::Linear => text_src::label(labels::tools::LINEAR),
+            ReplicateMode::Polar => text_src::label(labels::tools::POLAR),
         }
     }
 }
@@ -302,7 +302,11 @@ impl ViewportApp {
     }
 
     /// The Replicate window: the mode, its settings, Apply and Cancel.
-    pub(super) fn show_replicate_window(&mut self, ctx: &egui::Context) {
+    pub(super) fn show_replicate_window(
+        &mut self,
+        ctx: &egui::Context,
+        dock: Option<&mut egui::Ui>,
+    ) {
         let Some(mut window) = self.replicate_window.clone() else {
             return;
         };
@@ -311,13 +315,14 @@ impl ViewportApp {
         let pivot = self.resting_pivot();
         let n_source = (window.source.blocks.len(), window.source.points.len());
         let (mut is_open, mut is_applied, mut is_cancelled) = (true, false, false);
-        egui::Window::new(text_src::label(labels::replicate::REPLICATE))
-            .id(egui::Id::new("replicate_window"))
-            .open(&mut is_open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
-            .show(ctx, |ui| {
+        super::side_panel::dialog_frame(
+            ctx,
+            dock,
+            text_src::label(labels::tools::PATTERN),
+            egui::Id::new("replicate_window"),
+            &mut is_open,
+            egui::Align2::RIGHT_BOTTOM,
+            |ui| {
                 crate::ui::help::window_area(ui, text_src::help::replicate::WINDOW);
                 ui.horizontal(|ui| {
                     for mode in [
@@ -458,7 +463,8 @@ impl ViewportApp {
                     is_applied = ui.button(text_src::label(labels::common::APPLY)).clicked();
                     is_cancelled = ui.button(text_src::label(labels::common::CANCEL)).clicked();
                 });
-            });
+            },
+        );
         if !is_open || is_cancelled {
             self.replicate_window = None;
             return;
@@ -516,8 +522,9 @@ impl ViewportApp {
             let keys: Vec<Vec<VertexId>> = replica.blocks.iter().map(|b| element_key(b)).collect();
             selection.replace_all(ElementKind::Block, &keys);
         }
-        let label =
-            Message::new(status::step::REPLICATE).with("mode", window.mode.label().to_lowercase());
+        let label = Message::new(status::step::REPLICATE)
+            .with("family", text_src::label(labels::tools::PATTERN))
+            .with("mode", window.mode.label().to_lowercase());
         self.replicate_window = None;
         if self.apply_edit_selecting(label, replica.commands, selection) {
             let copies = Message::new(report::count::COPIES).with("n", replica.n_copies);
@@ -823,7 +830,7 @@ impl ViewportApp {
     }
 
     /// The Merge points window.
-    pub(super) fn show_merge_window(&mut self, ctx: &egui::Context) {
+    pub(super) fn show_merge_window(&mut self, ctx: &egui::Context, dock: Option<&mut egui::Ui>) {
         let (Some(mut window), Some(document)) = (self.merge_window.clone(), &self.document) else {
             return;
         };
@@ -836,13 +843,14 @@ impl ViewportApp {
             )
         };
         let (mut is_open, mut is_applied, mut is_cancelled) = (true, false, false);
-        egui::Window::new(text_src::label(labels::replicate::MERGE_POINTS))
-            .id(egui::Id::new("merge_window"))
-            .open(&mut is_open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
-            .show(ctx, |ui| {
+        super::side_panel::dialog_frame(
+            ctx,
+            dock,
+            text_src::label(labels::replicate::MERGE_POINTS),
+            egui::Id::new("merge_window"),
+            &mut is_open,
+            egui::Align2::RIGHT_BOTTOM,
+            |ui| {
                 crate::ui::help::window_area(ui, text_src::help::merge_points::WINDOW);
                 ui.label(
                     egui::RichText::new(
@@ -907,7 +915,8 @@ impl ViewportApp {
                     is_applied = ui.button(text_src::label(labels::common::APPLY)).clicked();
                     is_cancelled = ui.button(text_src::label(labels::common::CANCEL)).clicked();
                 });
-            });
+            },
+        );
         if !is_open || is_cancelled {
             self.merge_window = None;
             return;

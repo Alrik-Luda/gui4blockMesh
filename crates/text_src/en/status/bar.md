@@ -26,17 +26,11 @@ convertToMeters {factor}
 ## shown_in
 {scaling}, shown in {unit}
 
-## tool_click_toggle
-Select: Click (toggle)
-
-## tool_click
-Select: Click
-
-## tool_box
-Select: {mode}
+## tool_toggle
+{tool} (toggle)
 
 ## tool_subdivide
-Subdivide: point at an edge
+{tool}: point at an edge
 
 ## filter_auto
 Auto ({kinds})
@@ -70,3 +64,6 @@ rotation locked
 
 ## tool_with_lock
 {tool} ({lock})
+
+## turntable
+turntable

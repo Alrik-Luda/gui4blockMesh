@@ -246,7 +246,11 @@ impl ViewportApp {
 
     /// The Subdivide tool's window: the number of cuts, a typed fraction for a picked edge,
     /// and how to use the tool.
-    pub(super) fn show_subdivide_window(&mut self, ctx: &egui::Context) {
+    pub(super) fn show_subdivide_window(
+        &mut self,
+        ctx: &egui::Context,
+        dock: Option<&mut egui::Ui>,
+    ) {
         if self.mouse_tool != MouseTool::Subdivide {
             return;
         }
@@ -260,16 +264,16 @@ impl ViewportApp {
             [edge] if edge.len() == 2 => Some((edge[0], edge[1])),
             _ => None,
         };
-        let mut is_open = true;
         let mut cut_picked = false;
         let tool = &mut self.subdivide;
-        egui::Window::new(text_src::label(labels::subdivide::SUBDIVIDE))
-            .id(egui::Id::new("subdivide_window"))
-            .open(&mut is_open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
-            .show(ctx, |ui| {
+        // A tool's options close with the tool (Esc, Ctrl+R), not with a button of their own.
+        super::side_panel::tool_window_frame(
+            ctx,
+            dock,
+            text_src::label(labels::tools::SUBDIVIDE),
+            egui::Id::new("subdivide_window"),
+            egui::Align2::RIGHT_BOTTOM,
+            |ui| {
                 crate::ui::help::window_area(ui, text_src::help::subdivide::WINDOW);
                 ui.label(
                     egui::RichText::new(text_src::label(labels::subdivide::POINT_AT_EDGE_OF_BLOCK))
@@ -305,10 +309,8 @@ impl ViewportApp {
                         .disabled_help(help::subdivide::CUT_NEEDS_EDGE)
                         .clicked();
                 });
-            });
-        if !is_open {
-            self.mouse_tool = MouseTool::Select;
-        }
+            },
+        );
         if cut_picked && let Some((a, b)) = picked_edge {
             let fraction = self.subdivide.typed_fraction;
             self.cut_edge(a, b, fraction);

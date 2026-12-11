@@ -67,6 +67,11 @@ count: n
 one: {n} block
 other: {n} blocks
 
+## its_blocks
+count: n
+one: Its block
+other: Its {n} blocks
+
 ## blocks_are
 count: n
 one: {n} block is

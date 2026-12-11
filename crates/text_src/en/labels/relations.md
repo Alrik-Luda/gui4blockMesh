@@ -32,8 +32,8 @@ Anchor points
 ## lock_as_ticked
 Lock as ticked
 
-## turns_not_about
-turns not about
+## turns_about
+turns about
 
 ## keeps
 Keeps
@@ -50,8 +50,6 @@ Add for the picks
 ## relations_and_locks
 Relations and locks
 
-## no_relations_yet_they_can
-No relations yet; they can be locked.
 
 ## parallel
 Parallel
@@ -104,8 +102,6 @@ Arcs
 ## faces
 Faces
 
-## blocks
-Blocks
 
 ## along
 Along {axis}
@@ -113,5 +109,62 @@ Along {axis}
 ## parallel_to
 Parallel to the {plane}
 
+## in_plane
+In the {plane}
+
 ## symmetric_about
 Symmetric about the {plane}
+
+## row_along
+Along
+
+## row_symmetry
+Symmetry
+
+## row_parallel_to_plane
+Parallel to plane
+
+## row_in_plane
+In plane
+
+## short_edge
+Edge
+
+## short_face
+Face
+
+## short_xy
+XY
+
+## short_xz
+XZ
+
+## short_yz
+YZ
+
+## face_tangent
+Face tangent
+
+## face_collinear
+Face collinear
+
+## short_x
+X
+
+## short_y
+Y
+
+## short_z
+Z
+
+## row_length
+Length
+
+## row_radius
+Radius
+
+## short_equal
+Equal
+
+## short_fixed
+Fixed

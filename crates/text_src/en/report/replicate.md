@@ -1,6 +1,6 @@
-# Replicate
+# Pattern
 
-Notices and failure texts of Replicate and Merge points.
+Notices and failure texts of Pattern (mirror, linear, polar) and Merge points.
 
 ## copy_on_block
 a copy lands exactly on a block already there (check the spacing or the angle)
@@ -24,13 +24,13 @@ a block to copy is gone
 A picked point is gone.
 
 ## select_to_replicate
-Select what to replicate first (points, edges, faces or blocks).
+Select what to copy first (points, edges, faces or blocks).
 
 ## replicate_source_gone
-What was to be replicated is gone (undone); nothing copied.
+What was to be copied is gone (undone); nothing copied.
 
 ## not_replicated
-Not replicated: {problem}.
+Not copied: {problem}.
 
 ## select_points_to_merge
 Select two points or more to merge.

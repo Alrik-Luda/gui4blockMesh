@@ -11,6 +11,9 @@ an element is named twice
 ## for_arcs
 it is for arcs, and an edge is no arc
 
+## for_curves
+it is for arcs and splines, and an edge is straight or projected
+
 ## for_straight_and_arcs
 it is for straight edges and arcs, not other curves
 
@@ -76,6 +79,12 @@ one edge
 
 ## takes_one_arc
 one arc
+
+## takes_one_curve
+one arc or spline
+
+## no_face_relation
+the two faces must share one edge, the second face's side edges must be alike (both straight or both curved), and both pairs of side edges must call for the same relation
 
 ## stops_edit
 count: n

@@ -24,6 +24,19 @@ tip: Show or hide the faces between blocks in X-ray
 
 Shows or hides the faces between blocks in X-ray. They are hidden in the other modes.
 
+## origin
+tip: Show or hide the mark at the world origin
+
+Shows or hides a small ring at the world origin, (0 0 0), for orientation in the view. It is
+drawn under the model, so the model covers it.
+
+## world_axes
+tip: Show or hide the faint world axes through the origin
+
+Shows or hides three faint lines through the world origin along X (red), Y (green) and Z
+(blue), for orientation in the view. They are drawn under the model and reach to the edges
+of the view.
+
 ## divisions
 tip: Show or hide the cell divisions on the block faces
 

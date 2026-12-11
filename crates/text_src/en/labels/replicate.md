@@ -1,6 +1,6 @@
-# Replicate
+# Pattern
 
-Buttons, headings and other fixed text of the replicate.
+Buttons, headings and other fixed text of the Pattern window (mirror, linear, polar).
 
 ## only_those_closer_than
 only those closer than
@@ -35,17 +35,9 @@ one instance apart
 ## remove_original
 remove the original
 
-## replicate
-Replicate
 
-## polar
-Polar
 
-## linear
-Linear
 
-## mirror
-Mirror
 
 ## plane_normal
 Plane normal

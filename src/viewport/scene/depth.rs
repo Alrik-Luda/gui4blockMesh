@@ -54,8 +54,16 @@ impl DepthBuffer {
 
     /// Draws a triangle given in screen points with the depth key at each corner; nearer
     /// surfaces (larger keys) win.
+    ///
+    /// The coverage and weights are worked out in `f64`: a face cut at the near plane has
+    /// corners hundreds of thousands of pixels off screen, and in `f32` the edge functions of
+    /// pixels near its on-screen edge lose to cancellation, leaving gaps that hidden lines
+    /// show through.
     pub fn draw_triangle(&mut self, corners: [egui::Pos2; 3], depth_keys: [f32; 3], face: u32) {
-        let [a, b, c] = corners.map(|p| self.to_buffer(p));
+        let [a, b, c] = corners.map(|p| {
+            let (x, y) = self.to_buffer(p);
+            (f64::from(x), f64::from(y))
+        });
         let area = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
         if area.abs() < 1.0e-9 || !area.is_finite() {
             return;
@@ -67,20 +75,21 @@ impl DepthBuffer {
         if max_x < min_x as isize || max_y < min_y as isize {
             return;
         }
-        let edge = |p: (f32, f32), q: (f32, f32), x: f32, y: f32| {
+        let edge = |p: (f64, f64), q: (f64, f64), x: f64, y: f64| {
             (q.0 - p.0) * (y - p.1) - (q.1 - p.1) * (x - p.0)
         };
+        let keys = depth_keys.map(f64::from);
         for y in min_y..=max_y as usize {
-            let py = y as f32 + 0.5;
+            let py = y as f64 + 0.5;
             for x in min_x..=max_x as usize {
-                let px = x as f32 + 0.5;
+                let px = x as f64 + 0.5;
                 let w_a = edge(b, c, px, py) / area;
                 let w_b = edge(c, a, px, py) / area;
                 let w_c = 1.0 - w_a - w_b;
                 if w_a < -1.0e-4 || w_b < -1.0e-4 || w_c < -1.0e-4 {
                     continue;
                 }
-                let depth_key = w_a * depth_keys[0] + w_b * depth_keys[1] + w_c * depth_keys[2];
+                let depth_key = (w_a * keys[0] + w_b * keys[1] + w_c * keys[2]) as f32;
                 let index = y * self.width + x;
                 if self.face[index] == NO_FACE || depth_key > self.depth_key[index] {
                     self.depth_key[index] = depth_key;
@@ -144,6 +153,29 @@ mod tests {
     /// The perspective tolerance for a depth key.
     fn tolerance(key: f32) -> f32 {
         key * 3.0e-3
+    }
+
+    #[test]
+    fn a_face_cut_at_the_near_plane_covers_the_pixels_along_its_edge_on_screen() {
+        // A long wall cell of the turbine tutorial, seen from close up: its far corners were
+        // cut at the near plane and lie hundreds of thousands of pixels off screen. The
+        // pixel 0.65 px inside its on-screen edge is covered.
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 700.0));
+        let mut buffer = DepthBuffer::new(rect);
+        let corners = [
+            egui::pos2(584.0, 211.8),
+            egui::pos2(556.7, 207.4),
+            egui::pos2(-398_898.0, 179_423.8),
+            egui::pos2(-373_831.0, 181_066.0),
+        ];
+        buffer.draw_triangle([corners[0], corners[1], corners[2]], [1.0; 3], 1);
+        buffer.draw_triangle([corners[0], corners[2], corners[3]], [1.0; 3], 1);
+        assert_eq!(buffer.face_at(egui::pos2(559.5, 208.5)), Some(1));
+        assert_eq!(
+            buffer.face_at(egui::pos2(559.5, 205.5)),
+            None,
+            "outside stays empty"
+        );
     }
 
     fn square(buffer: &mut DepthBuffer, z: f32, face: u32) {

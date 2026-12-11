@@ -1,6 +1,6 @@
 # Edit block
 
-The summaries and changing texts of the edit block window.
+The summaries and changing texts of the block editor.
 
 ## ratio
 ratio {ratio}

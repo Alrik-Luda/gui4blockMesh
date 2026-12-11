@@ -171,9 +171,15 @@ fn the_face_menu_belongs_to_the_patch_tool_and_its_pick_undoes_with_the_edit() {
     };
     right_click(&mut app, 10);
     assert!(
-        app.selection.is_empty(),
-        "no face menu outside the patch tool"
+        app.patching.menu_faces.is_none(),
+        "no patch menu outside the patch tool"
     );
+    assert!(
+        app.element_menu.is_some(),
+        "the block and face menu instead"
+    );
+    app.element_menu = None;
+    app.selection.clear();
 
     run_frame_with(
         &ctx,

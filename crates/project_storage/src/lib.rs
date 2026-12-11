@@ -32,7 +32,8 @@ pub use fingerprint::{fingerprint_bytes, fingerprint_file};
 pub use paths::{ProjectId, StoreRoot, user_home_folder};
 pub use preferences::{
     AppearancePreferences, DEFAULT_BLOCK_CELLS, DEFAULT_SIGNIFICANT_DIGITS, DialectSetting,
-    GIZMO_SCALE_RANGE, ProjectOverrides, ThemeSetting, UnitPreferences, UnitSetting,
+    GIZMO_SCALE_RANGE, INTERFACE_SCALE_RANGE, ProjectOverrides, ThemeSetting, UnitPreferences,
+    UnitSetting,
 };
 pub use records::{
     CustomKeySetting, DEFAULT_HISTORY_LIMIT, DictStatus, DisplayState, EditingPreferences,

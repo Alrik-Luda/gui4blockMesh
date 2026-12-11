@@ -26,8 +26,4 @@ lines
 ## points
 points
 
-## box_toggle
-Box (toggle)
 
-## box
-Box

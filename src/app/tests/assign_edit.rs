@@ -357,3 +357,145 @@ fn a_shared_face_is_internal_and_the_regions_list_selects_a_regions_blocks() {
     assert!(app.view_options.colours_by_region);
     run_frames_from(&ctx, &mut app, 40, 2);
 }
+
+#[test]
+fn a_right_click_on_a_face_offers_its_block_and_a_block_command_acts_on_the_block() {
+    let ctx = egui::Context::default();
+    let mut app = app_with_open_fixture(&ctx);
+    let model = &app.document().unwrap().model;
+    let (face_id, face) = model
+        .iter_faces()
+        .find(|(id, _)| model.find_blocks_using_face(*id).len() == 1)
+        .map(|(id, face)| (id, face.vertices.clone()))
+        .expect("a boundary face");
+    let block_id = model.find_blocks_using_face(face_id)[0];
+    let hovered = crate::viewport::scene::Hovered::Face(crate::viewport::scene::HoveredFace {
+        id: face_id,
+        corners: face.clone(),
+        owner: String::new(),
+    });
+    let menu = app
+        .element_menu_for(Some(&hovered))
+        .expect("a menu on a face");
+    assert_eq!(menu.face, Some(face_id));
+    assert_eq!(menu.blocks, vec![block_id]);
+    assert!(
+        app.selection
+            .explicit(ElementKind::Face)
+            .contains(&crate::selection::element_key(&face)),
+        "the face clicked is picked, so the face commands act on it"
+    );
+    // A block command from the menu picks the block first.
+    app.pick_blocks(&menu.blocks);
+    app.handle_action(InputAction::EditBlock, &ctx);
+    assert_eq!(app.block_window.as_ref().map(|w| w.block), Some(block_id));
+}
+
+#[test]
+fn the_grading_preview_shows_the_edit_without_applying_it_and_goes_with_its_box() {
+    let ctx = egui::Context::default();
+    let mut app = app_with_open_fixture(&ctx);
+    let (id, corners) = the_block(&app);
+    let counts_before = app.document().unwrap().model.block(id).unwrap().cells;
+    app.select_explicitly(
+        ElementKind::Block,
+        &[crate::selection::element_key(&corners)],
+    );
+    app.handle_action(InputAction::EditElement, &ctx);
+    app.sync_grading_preview(&ctx);
+    assert!(app.grading_preview.is_none(), "nothing edited yet");
+    app.block_window.as_mut().unwrap().counts[0] += 3;
+    app.sync_grading_preview(&ctx);
+    assert!(app.grading_preview.is_some(), "the edit is previewed");
+    assert_eq!(
+        app.document().unwrap().model.block(id).unwrap().cells,
+        counts_before,
+        "the model itself is untouched"
+    );
+    app.shows_grading_preview = false;
+    app.sync_grading_preview(&ctx);
+    assert!(app.grading_preview.is_none(), "the box cleared ends it");
+    app.shows_grading_preview = true;
+    app.sync_grading_preview(&ctx);
+    app.block_window = None;
+    app.sync_grading_preview(&ctx);
+    assert!(app.grading_preview.is_none(), "closing the window ends it");
+}
+
+#[test]
+fn the_side_panel_holds_one_dialog_at_a_time() {
+    let ctx = egui::Context::default();
+    let mut app = app_with_open_fixture(&ctx);
+    let (id, corners) = the_block(&app);
+    let model = &app.document().unwrap().model;
+    let face = model
+        .iter_faces()
+        .find(|(f, _)| model.find_blocks_using_face(*f).contains(&id))
+        .map(|(_, face)| face.vertices.clone())
+        .expect("a face of the block");
+    // Edit face itself closes Edit block, so Edit block opens second: the panel closes
+    // the face window that was there.
+    let open_both = |app: &mut ViewportApp| {
+        app.select_explicitly(
+            ElementKind::Block,
+            &[crate::selection::element_key(&corners)],
+        );
+        app.select_explicitly(ElementKind::Face, &[crate::selection::element_key(&face)]);
+        app.handle_action(InputAction::EditFace, &ctx);
+        run_frames_from(&ctx, app, 20, 1);
+        app.select_explicitly(
+            ElementKind::Block,
+            &[crate::selection::element_key(&corners)],
+        );
+        app.handle_action(InputAction::EditElement, &ctx);
+        run_frames_from(&ctx, app, 21, 1);
+    };
+    open_both(&mut app);
+    assert!(app.block_window.is_some(), "the newest stays");
+    assert!(app.face_window.is_none(), "the one before it is closed");
+}
+
+#[test]
+fn the_element_section_shows_the_picked_block_and_its_typed_length_and_cells_apply() {
+    use crate::app::element_section::Edit;
+    use crate::editing::element_info::{Subject, block_lengths};
+    let ctx = egui::Context::default();
+    let mut app = app_with_open_fixture(&ctx);
+    let (id, corners) = the_block(&app);
+    assert_eq!(app.element_subject(), Err(0), "nothing picked");
+    app.select_explicitly(
+        ElementKind::Block,
+        &[crate::selection::element_key(&corners)],
+    );
+    run_frames_from(&ctx, &mut app, 30, 2);
+    assert_eq!(app.element_subject(), Ok(Subject::Block(id)));
+    let before = block_lengths(&app.document().unwrap().model, id).unwrap();
+    app.apply_element_edit(Edit::BlockLength(id, 0, before[0] * 2.0));
+    let after = block_lengths(&app.document().unwrap().model, id).unwrap();
+    assert!((after[0] - 2.0 * before[0]).abs() < 1e-12, "{after:?}");
+    // Cells go through the block editor: pending until Apply.
+    run_frames_from(&ctx, &mut app, 40, 2);
+    let cells = app.document().unwrap().model.block(id).unwrap().cells;
+    assert_eq!(app.block_window.as_ref().map(|w| w.block), Some(id));
+    app.block_window.as_mut().unwrap().counts[1] = cells[1] + 2;
+    app.is_editor_pending = true;
+    run_frames_from(&ctx, &mut app, 50, 2);
+    assert_eq!(
+        app.document().unwrap().model.block(id).unwrap().cells[1],
+        cells[1],
+        "nothing changes before Apply"
+    );
+    assert!(app.is_editor_pending, "the edit stays pending");
+    app.apply_block_window();
+    run_frames_from(&ctx, &mut app, 60, 2);
+    assert_eq!(
+        app.document().unwrap().model.block(id).unwrap().cells[1],
+        cells[1] + 2
+    );
+    assert!(!app.is_editor_pending, "applied");
+    // One undo per typed value.
+    tap_and_wait(&ctx, &mut app, 70, egui::Key::Z, egui::Modifiers::COMMAND);
+    tap_and_wait(&ctx, &mut app, 90, egui::Key::Z, egui::Modifiers::COMMAND);
+    let undone = block_lengths(&app.document().unwrap().model, id).unwrap();
+    assert!((undone[0] - before[0]).abs() < 1e-12);
+}

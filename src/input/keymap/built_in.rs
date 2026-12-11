@@ -120,6 +120,8 @@ pub const GUI4BLOCKMESH_KEYS: &[PresetRow] = &[
     ),
     (InputAction::ToggleInternalFaces, &[chord(NONE, Key::F8)]),
     (InputAction::ToggleDivisions, &[chord(NONE, Key::F4)]),
+    (InputAction::ToggleOrigin, &[]),
+    (InputAction::ToggleWorldAxes, &[]),
     (InputAction::ToggleRegionColours, &[chord(NONE, Key::F3)]),
     (InputAction::ToggleGeometry, &[chord(ALT, Key::G)]),
     (InputAction::ShowGeometry, &[]),
@@ -242,6 +244,7 @@ pub const GUI4BLOCKMESH_KEYS: &[PresetRow] = &[
         &[chord(NONE, Key::Num4)],
     ),
     (InputAction::ToggleViewCube, &[]),
+    (InputAction::ToggleSidePanel, &[]),
     (
         InputAction::SetOrientationGizmo(OrientationGizmo::Axes),
         &[],

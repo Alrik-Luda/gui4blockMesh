@@ -29,6 +29,28 @@ fn show_item(
     is_clicked
 }
 
+/// Draws `action` as a menu item, with its menu text, key and help, as the menu bar does; true
+/// if it was clicked (the menu then closes). For right-click menus that offer menu commands.
+pub fn action_item(
+    ui: &mut egui::Ui,
+    keymap: &Keymap,
+    action: InputAction,
+    is_enabled: bool,
+) -> bool {
+    let entry = action.menu_entry();
+    let item =
+        egui::Button::new(action.menu_item()).shortcut_text(keymap.key_text(ui.ctx(), action));
+    let is_clicked = ui
+        .add_enabled(is_enabled, item)
+        .help(entry.help_id())
+        .disabled_help(entry.help_id())
+        .clicked();
+    if is_clicked {
+        ui.close();
+    }
+    is_clicked
+}
+
 /// Draws the menu bar and returns the action of the item clicked this frame, if any.
 ///
 /// `keymap` gives the key shown next to each item; `is_enabled` greys out items that do

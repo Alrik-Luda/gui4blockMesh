@@ -81,6 +81,9 @@ Geometry
 ## section_reports
 Checks and reports
 
+## section_side_panel
+The side panel
+
 ## section_preferences
 Preferences
 

@@ -329,6 +329,16 @@ impl CameraState {
         self.level();
     }
 
+    /// Makes `axis` the up axis and stands the view upright around it, looking from where it
+    /// looked. A turntable turns about the new axis from now on.
+    pub fn set_up_axis(&mut self, axis: UpAxis) {
+        if let OrbitMode::Turntable(_) = self.orbit_mode {
+            self.orbit_mode = OrbitMode::Turntable(axis);
+        }
+        self.up_axis = axis;
+        self.set_view_from(self.compute_eye_direction());
+    }
+
     /// Unit vector from the target to the eye.
     pub fn compute_eye_direction(&self) -> DVec3 {
         self.orientation * DVec3::Z
@@ -648,6 +658,24 @@ impl CameraState {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_new_up_axis_stands_the_view_upright_and_keeps_where_it_looks_from() {
+        let mut camera = CameraState::home();
+        let eye = camera.compute_eye_direction();
+        camera.set_up_axis(UpAxis::Z);
+        assert_eq!(camera.up_axis, UpAxis::Z);
+        assert_eq!(camera.orbit_mode, OrbitMode::Trackball);
+        assert!(camera.compute_eye_direction().distance(eye) < 1e-9);
+        // Upright: the screen's right runs level (no Z in it), and Z points up the screen.
+        let basis = camera.compute_basis();
+        assert!(basis.right.z.abs() < 1e-9 && basis.up.z > 0.0, "{basis:?}");
+        // A turntable turns about the new axis.
+        camera.set_orbit_mode(OrbitMode::Turntable(UpAxis::Y));
+        camera.set_up_axis(UpAxis::X);
+        assert_eq!(camera.orbit_mode, OrbitMode::Turntable(UpAxis::X));
+    }
+
     use super::*;
 
     const CENTER: DVec2 = DVec2::new(100.0, 100.0);

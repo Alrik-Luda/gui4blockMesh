@@ -330,3 +330,27 @@ fn with_an_axis_lock_ctrl_snaps_to_the_grid_of_that_axis() {
         "a step of 1, ½ or ⅒ in the file's units: {step_in_mm}"
     );
 }
+
+#[test]
+fn while_the_pivot_is_edited_only_move_is_open_to_it() {
+    let ctx = egui::Context::default();
+    let mut app = app_with_open_fixture(&ctx);
+    app.handle_action(InputAction::SelectAll, &ctx);
+    app.handle_action(InputAction::ToggleMoveTool, &ctx);
+    assert!(app.is_action_enabled(InputAction::TogglePivotEditing));
+    app.handle_action(InputAction::TogglePivotEditing, &ctx);
+    assert!(app.transform.is_pivot_editing);
+    assert!(app.is_action_enabled(InputAction::ToggleMoveTool));
+    for action in [
+        InputAction::ToggleRotateTool,
+        InputAction::ToggleScaleTool,
+        InputAction::ToggleSubdivideTool,
+    ] {
+        assert!(!app.is_action_enabled(action), "{action:?} greyed out");
+    }
+    app.handle_action(InputAction::TogglePivotEditing, &ctx);
+    assert!(
+        app.is_action_enabled(InputAction::ToggleRotateTool),
+        "back in Geometry mode"
+    );
+}

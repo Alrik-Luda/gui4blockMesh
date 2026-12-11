@@ -17,6 +17,9 @@ Rotation unlocked{hint}.
 ## orbit
 Orbit: {mode}{hint}.
 
+## up_axis
+Up axis: {axis}, the views stand upright around it.
+
 ## coloured_by_region
 Faces coloured by region{hint}.
 

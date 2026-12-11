@@ -10,6 +10,12 @@ tip: Switch full screen on or off
 
 Switches full screen on or off.
 
+## side_panel
+tip: Show or hide the side panel
+
+Shows or hides the [[help::side_panel::WINDOW|side panel]] beside the view, which holds the
+open dialog and Relations and locks. Hidden, they float as windows.
+
 ## view_cube
 tip: Show or hide the view cube
 
@@ -33,8 +39,8 @@ side; drag the disc to orbit.
 ## controls_on_right
 tip: Swap the sides of the viewport for the controls and the information
 
-Swaps the two sides of the view: the controls (view cube, gizmos) and the information
-(legend, tool dialog).
+Swaps the two sides of the view: the controls (view cube, gizmos) and the information: the
+[[help::side_panel::WINDOW|side panel]] or, while it is hidden, the legend and tool dialog.
 
 ## transitions
 tip: Animate camera moves, or jump straight to the new view

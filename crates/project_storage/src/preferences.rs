@@ -86,6 +86,9 @@ pub struct AppearancePreferences {
     /// A magnifier for the gizmos (transform gizmo, view axes, view cube, view ball and the
     /// direction marks): 1 is their normal size.
     pub gizmo_scale: f32,
+    /// The size of the whole interface (text, windows, panels and the legend): 1 is the
+    /// normal size.
+    pub interface_scale: f32,
 }
 
 impl Default for AppearancePreferences {
@@ -93,12 +96,16 @@ impl Default for AppearancePreferences {
         Self {
             theme: ThemeSetting::System,
             gizmo_scale: 1.0,
+            interface_scale: 1.0,
         }
     }
 }
 
 /// The smallest and largest gizmo magnifier.
 pub const GIZMO_SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.5..=3.0;
+
+/// The smallest and largest interface scale.
+pub const INTERFACE_SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.75..=2.0;
 
 /// What one project sets differently from the user (in its sidecar). `None` follows the user.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

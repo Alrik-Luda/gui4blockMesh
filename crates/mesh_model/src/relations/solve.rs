@@ -126,10 +126,10 @@ pub enum Goal<'a> {
 }
 
 impl Goal<'_> {
-    /// How many residual rows it gives.
-    fn rows(&self) -> usize {
+    /// How many residual rows it gives on `model`.
+    fn rows(&self, model: &BlockMeshModel) -> usize {
         match self {
-            Goal::Holds(relation) => row_count(relation),
+            Goal::Holds(relation) => row_count(relation, model),
             Goal::KeepsDirection { .. } | Goal::KeepsLength { .. } => 1,
         }
     }
@@ -158,7 +158,7 @@ impl Goal<'_> {
 
     /// Its worst residual with positions from `at`: 0 when it holds exactly.
     pub fn worst_residual(&self, at: &impl Positions, scale: f64) -> f64 {
-        let mut rows = Vec::with_capacity(self.rows());
+        let mut rows = Vec::with_capacity(self.rows(at.model()));
         self.push_residuals(at, scale, &mut rows);
         max_abs(&rows)
     }
@@ -602,7 +602,7 @@ impl<'s, 'g> System<'s, 'g> {
         let mut row_starts = Vec::with_capacity(goals.len() + 1);
         row_starts.push(0);
         for goal in goals {
-            row_starts.push(row_starts.last().expect("starts with 0") + goal.rows());
+            row_starts.push(row_starts.last().expect("starts with 0") + goal.rows(model));
         }
         let readers = goals
             .iter()

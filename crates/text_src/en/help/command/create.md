@@ -43,7 +43,7 @@ or two triangles, give a wedge: a block with one edge collapsed. The corners are
 right-handed order.
 
 The new block takes the cell counts and grading of the blocks it shares edges with, and 10
-even cells elsewhere. It is selected, and the [[help::edit_block::WINDOW|Edit block window]]
+even cells elsewhere. It is selected, and the [[help::edit_block::WINDOW|block editor]]
 opens on it.
 
 ## extrude
@@ -57,17 +57,17 @@ between two blocks are left out, with a note.
 
 The new blocks take the cell counts of the blocks below, and 10 cells across. Their outer
 faces are selected, so a transform tool can move them at once, and the
-[[help::edit_block::WINDOW|Edit block window]] opens on the first new block, with the depth
+[[help::edit_block::WINDOW|block editor]] opens on the first new block, with the depth
 to type.
 
 ## edit_block
-tip: Open the Edit block window on the selected block: cell counts, grading, region
+tip: Show the selected block in the Element section: cell counts, grading, region
 
-Opens the [[help::edit_block::WINDOW|Edit block window]] on the selected
-[[help::glossary::BLOCK|block]]: its [[help::glossary::CELL_COUNT|cell counts]],
+Picks the selected [[help::glossary::BLOCK|block]] and brings the Element section of the
+[[help::side_panel::WINDOW|side panel]] into view (switching the panel on if it is off),
+with the [[help::edit_block::WINDOW|block editor]] for its [[help::glossary::CELL_COUNT|cell counts]],
 [[help::glossary::GRADING|grading]] and [[help::glossary::CELL_ZONE|region]]. It needs
 exactly one block, picked or [[help::glossary::IMPLIED_ELEMENT|implied]] by its selected
 corners.
 
-[[help::command::mesh::EDIT_ELEMENT]] opens the editor that fits the selection, whatever it
-is.
+[[help::command::mesh::EDIT_ELEMENT]] does the same for whatever is selected.

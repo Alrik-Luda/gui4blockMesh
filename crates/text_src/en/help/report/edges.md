@@ -22,10 +22,10 @@ Projection needs surfaces in the dictionary's `geometry`. Add one in the
 tip: The arc can't be built as it is, so it was not converted
 
 Its point lies on the line between its ends, or its axis is zero. Fix the arc in the
-[[help::edit_edge::WINDOW|Edit edge window]] first.
+[[help::edit_edge::WINDOW|edge editor]] first.
 
 ## shape_needs_point
 tip: A curve needs at least one point between its ends
 
 Splines, poly-lines and B-splines are given by points along them. Add one in the
-[[help::edit_edge::WINDOW|Edit edge window]], or make the edge straight.
+[[help::edit_edge::WINDOW|edge editor]], or make the edge straight.

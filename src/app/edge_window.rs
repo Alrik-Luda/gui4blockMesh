@@ -28,7 +28,7 @@ use crate::editing::edge_shapes::{
     outward_direction,
 };
 use crate::editing::edges::{blocks_on_edge, edge_changes, edge_grading};
-use crate::selection::ElementKind;
+use crate::selection::{ElementKind, element_key};
 use crate::viewport::camera::CameraState;
 use crate::viewport::screen_position;
 use diagnostics::Severity;
@@ -59,6 +59,20 @@ pub(super) struct EdgeWindow {
     shape_filled: ShapeFields,
     /// "Also the matching edges": Apply copies the shape to them.
     pub(super) copies_to_matching: bool,
+}
+
+impl EdgeWindow {
+    /// True while nothing is edited: shape and grading as the editor opened with them, and
+    /// the matching-edges box clear.
+    pub(super) fn is_untouched(&self) -> bool {
+        self.grading == self.opening && self.shape == self.shape_filled && !self.copies_to_matching
+    }
+
+    /// Takes over the preset field of `old`, the editor on the same edge before it was
+    /// filled from the model again.
+    pub(super) fn keep_typing_of(&mut self, old: &Self) {
+        self.wall_cell = old.wall_cell;
+    }
 }
 
 impl ViewportApp {
@@ -113,6 +127,11 @@ impl ViewportApp {
             return;
         };
         let (a, b) = (*a, *b);
+        self.open_edge_window_on(a, b);
+    }
+
+    /// Opens the edge editor on the edge between `a` and `b`.
+    pub(super) fn open_edge_window_on(&mut self, a: VertexId, b: VertexId) {
         let Some(document) = &self.document else {
             return;
         };
@@ -146,9 +165,10 @@ impl ViewportApp {
         });
     }
 
-    /// The Edit edge window (see the module). Closes by itself when the edge goes (an
-    /// undo).
-    pub(super) fn show_edge_window(&mut self, ctx: &egui::Context) {
+    /// The edge editor in the Element section (see the module), with Apply and Cancel while
+    /// something is pending. Closes by itself when the edge goes (an undo).
+    pub(super) fn show_edge_editor(&mut self, ui: &mut egui::Ui) {
+        let is_pending = self.is_editor_pending;
         let unit = self.unit_label();
         let factor = self.metres_per_unit();
         let Some(window) = &self.edge_window else {
@@ -204,85 +224,77 @@ impl ViewportApp {
             window.shape_shown = model_shape;
         }
         let mut problems = Vec::new();
-        let (mut is_open, mut is_applied, mut is_cancelled, mut is_block_asked) =
-            (true, false, false, false);
-        egui::Window::new(text_src::label(labels::edit_edge::EDIT_EDGE))
-            .id(egui::Id::new("edit_edge_window"))
-            .open(&mut is_open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
-            .show(ctx, |ui| {
-                crate::ui::help::window_area(ui, text_src::help::edit_edge::WINDOW);
-                ui.label(egui::RichText::new(&ends_text).small().weak())
-                    .help(help::edit_edge::ARROW);
-                problems.extend(window.shape.show(ui, &place, &geometry, &unit));
-                if n_matching > 0 {
-                    ui.checkbox(
-                        &mut window.copies_to_matching,
-                        Message::new(status::window::edit_edge::ALSO_MATCHING)
-                            .with("n_matching", n_matching)
-                            .resolve(),
+        let (mut is_applied, mut is_cancelled, mut is_block_asked) = (false, false, false);
+        ui.push_id("edit_edge_window", |ui| {
+            crate::ui::help::window_area(ui, text_src::help::edit_edge::WINDOW);
+            ui.label(egui::RichText::new(&ends_text).small().weak())
+                .help(help::edit_edge::ARROW);
+            problems.extend(window.shape.show(ui, &place, &geometry, &unit));
+            if n_matching > 0 {
+                ui.checkbox(
+                    &mut window.copies_to_matching,
+                    Message::new(status::window::edit_edge::ALSO_MATCHING)
+                        .with("n_matching", n_matching)
+                        .resolve(),
+                );
+            }
+            ui.separator();
+            match (&mut window.grading, cells) {
+                (Some(grading), Some(cells)) => {
+                    problems.extend(grading_ui(
+                        ui,
+                        ("edit_edge", 0),
+                        "edge",
+                        CountField::Shown(cells),
+                        grading,
+                        &mut window.wall_cell,
+                        length,
+                        &unit,
+                    ));
+                    ui.horizontal(|ui| {
+                        if ui
+                            .small_button(text_src::label(labels::common::FLIP))
+                            .help(help::edit_edge::FLIP)
+                            .clicked()
+                        {
+                            *grading = grading.reversed();
+                        }
+                        is_block_asked = ui
+                            .small_button(text_src::label(labels::edit_edge::EDIT_BLOCK))
+                            .help(help::edit_edge::EDIT_BLOCK)
+                            .clicked();
+                    });
+                    ui.label(
+                        egui::RichText::new(
+                            Message::new(status::window::edit_edge::USED_BY)
+                                .with_text(
+                                    "blocks",
+                                    Message::new(report::count::BLOCKS).with("n", uses.len()),
+                                )
+                                .resolve(),
+                        )
+                        .small()
+                        .weak(),
                     );
                 }
-                ui.separator();
-                match (&mut window.grading, cells) {
-                    (Some(grading), Some(cells)) => {
-                        problems.extend(grading_ui(
-                            ui,
-                            ("edit_edge", 0),
-                            "edge",
-                            CountField::Shown(cells),
-                            grading,
-                            &mut window.wall_cell,
-                            length,
-                            &unit,
-                        ));
-                        ui.horizontal(|ui| {
-                            if ui
-                                .small_button(text_src::label(labels::common::FLIP))
-                                .help(help::edit_edge::FLIP)
-                                .clicked()
-                            {
-                                *grading = grading.reversed();
-                            }
-                            is_block_asked = ui
-                                .small_button(text_src::label(labels::edit_edge::EDIT_BLOCK))
-                                .help(help::edit_edge::EDIT_BLOCK)
-                                .clicked();
-                        });
-                        ui.label(
-                            egui::RichText::new(
-                                Message::new(status::window::edit_edge::USED_BY)
-                                    .with_text(
-                                        "blocks",
-                                        Message::new(report::count::BLOCKS).with("n", uses.len()),
-                                    )
-                                    .resolve(),
-                            )
-                            .small()
-                            .weak(),
-                        );
-                    }
-                    _ => {
-                        ui.label(
-                            egui::RichText::new(text_src::label(
-                                labels::edit_edge::THIS_EDGE_BELONGS_TO_NO,
-                            ))
-                            .small()
-                            .weak(),
-                        );
-                    }
+                _ => {
+                    ui.label(
+                        egui::RichText::new(text_src::label(
+                            labels::edit_edge::THIS_EDGE_BELONGS_TO_NO,
+                        ))
+                        .small()
+                        .weak(),
+                    );
                 }
-                ui.horizontal(|ui| {
-                    is_applied = ui.button(text_src::label(labels::common::APPLY)).clicked();
-                    is_cancelled = ui.button(text_src::label(labels::common::CANCEL)).clicked();
-                });
-            });
+            }
+            if is_pending {
+                (is_applied, is_cancelled) = super::element_section::pending_bar(ui);
+            }
+        });
         for problem in problems {
             self.notices.post(Severity::Warning, problem);
         }
-        if !is_open || is_cancelled {
+        if is_cancelled {
             self.edge_window = None;
             return;
         }
@@ -292,9 +304,11 @@ impl ViewportApp {
                 .as_ref()
                 .and_then(|d| d.model.block(block))
                 .map(|b| b.vertices);
+            // The block becomes the picked element, so the Element section shows it.
             self.edge_window = None;
+            self.is_editor_pending = false;
             if let Some(vertices) = vertices {
-                self.open_block_window_on(vertices);
+                self.select_explicitly(ElementKind::Block, &[element_key(&vertices)]);
             }
             return;
         }

@@ -1,6 +1,6 @@
 # Keys and menus
 
-_Generated for gui4blockMesh 0.2.0_
+_Generated for gui4blockMesh 0.3.0_
 
 <!-- Generated from the program by a test; do not edit by hand. Rewrite with
 `GUI4BLOCKMESH_UPDATE_DOCS=1 cargo test -p gui4blockmesh key_reference`. -->
@@ -57,17 +57,20 @@ Commands marked "keys only" have no menu item.
 | X-ray | `F7` |
 | Internal faces in X-ray | `F8` |
 | Cell divisions | `F4` |
+| Origin | – |
+| World axes | – |
 | Colour by region | `F3` |
 | Relation marks | – |
 | Geometry surfaces | `Alt+G` |
 | Geometry… | – |
-| View filters > Filter: auto | `0` |
-| View filters > Filter: points | `1` |
-| View filters > Filter: lines | `2` |
-| View filters > Filter: faces | `3` |
-| View filters > Filter: blocks | `4` |
+| Selection mode > Auto | `0` |
+| Selection mode > Points | `1` |
+| Selection mode > Lines | `2` |
+| Selection mode > Faces | `3` |
+| Selection mode > Blocks | `4` |
 | Reports panel | `F9` |
 | Full screen | `F11` |
+| Side panel | – |
 | View cube (keys only) | – |
 | 3D view: axes (keys only) | – |
 | 3D view: view ball (keys only) | – |
@@ -98,17 +101,16 @@ Commands marked "keys only" have no menu item.
 | Relations > Relations and locks… | – |
 | Relations > Lock in place | – |
 | Relations > Unlock | – |
-| Assign patch… | `P` |
-| Assign region… | `Shift+P` |
+| Assign > Patch | `P` |
+| Assign > Region | `Shift+P` |
 | Non-conformal couples… | – |
 | Assign (in an Assign window) (keys only) | `Enter` |
 | Unassign (in an Assign window) (keys only) | `U` |
 | New patch or region (in an Assign window) (keys only) | `N` |
-| Replicate > Mirror… | – |
-| Replicate > Linear… | – |
-| Replicate > Polar… | – |
+| Pattern > Mirror | – |
+| Pattern > Linear | – |
+| Pattern > Polar | – |
 | Merge points… | – |
-| Subdivide (ring cut) | `Ctrl+R` |
 | Join blocks | `Ctrl+J` |
 | Split (interface)… | – |
 | Templates… | – |
@@ -120,25 +122,26 @@ Commands marked "keys only" have no menu item.
 
 | Command | Keys |
 |---|---|
-| Selection > Box select | `B` |
-| Selection > Box select, toggling | `Shift+B` |
-| Selection > Lasso select (later) | – |
+| Select > Box | `B` |
+| Select > Box, toggling | `Shift+B` |
+| Select > Lasso select (later) | – |
 | Leave the tool (keys only) | `Escape` |
 | Transform > Move | `M` |
 | Transform > Rotate | `R` |
 | Transform > Scale | `S` |
+| Transform > Subdivide | `Ctrl+R` |
 | Transform > Lock to X axis | `X` |
 | Transform > Lock to Y axis | `Y` |
 | Transform > Lock to Z axis | `Z` |
 | Transform > Lock to YZ plane | `Shift+X` |
 | Transform > Lock to XZ plane | `Shift+Y` |
 | Transform > Lock to XY plane | `Shift+Z` |
-| Transform > Edit pivot | `P` |
+| Transform > Pivot | `P` |
 | Transform > Tool dialog | `Tab` |
-| Selection > Select all | `A` |
-| Selection > Select none | `Shift+A` |
-| Selection > Invert selection | `I` |
-| Selection > Make implied explicit | `Shift+I` |
+| Select > Select all | `A` |
+| Select > Select none | `Shift+A` |
+| Select > Invert selection | `I` |
+| Select > Make implied explicit | `Shift+I` |
 
 ## Help
 

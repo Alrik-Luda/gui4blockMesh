@@ -18,5 +18,3 @@ Cuts
 Point at an edge of a block: the ring shows where it cuts. Click to cut, or press and drag
 along the edge (Ctrl: tenths) and let go.
 
-## subdivide
-Subdivide

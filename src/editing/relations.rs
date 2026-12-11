@@ -1803,6 +1803,87 @@ mod tests {
         assert!(!two.contains(&RelationKind::AlongAxis(Axis::X)));
     }
 
+    #[test]
+    fn an_arc_in_a_plane_is_laid_into_it_whole() {
+        // The bottom edge (along X at z = 0) bent through a point above and before it.
+        let mut model = box_model();
+        let bottom = make_arc(&mut model, 0, 1, DVec3::new(1.0, -0.4, 0.3));
+        let flat = relation_for(
+            &model,
+            RelationKind::InPlane(Axis::Z),
+            &[],
+            &[bottom],
+            false,
+        )
+        .unwrap();
+        let model = with_relation(model, flat);
+        let LineShape::ArcThroughPoint(through) = model.line(bottom).unwrap().shape else {
+            panic!("{:?}", model.line(bottom).unwrap().shape);
+        };
+        assert!(through.z.abs() < 1e-8, "{through}");
+        assert!(
+            through.y < -0.1,
+            "the arc keeps its bend in the plane: {through}"
+        );
+        assert_eq!(position(&model, 0).z, 0.0);
+        assert!(position(&model, 1).z.abs() < 1e-8);
+    }
+
+    #[test]
+    fn an_arc_parallel_to_a_plane_keeps_its_ends_level_and_its_point_free() {
+        let mut model = box_model();
+        let bottom = make_arc(&mut model, 0, 1, DVec3::new(1.0, -0.4, 0.3));
+        let level = relation_for(
+            &model,
+            RelationKind::ParallelToPlane(Axis::Z),
+            &[],
+            &[bottom],
+            false,
+        )
+        .unwrap();
+        let model = with_relation(model, level);
+        assert_eq!(
+            model.line(bottom).unwrap().shape,
+            LineShape::ArcThroughPoint(DVec3::new(1.0, -0.4, 0.3))
+        );
+        assert!(applicable_kinds(&model, &[], &[bottom]).contains(&RelationKind::InPlane(Axis::Z)));
+        let straight = line(&model, 3, 2);
+        assert!(
+            !applicable_kinds(&model, &[], &[straight]).contains(&RelationKind::InPlane(Axis::Z))
+        );
+    }
+
+    #[test]
+    fn a_spline_in_a_plane_has_every_point_laid_into_it() {
+        let mut model = box_model();
+        let bottom = line(&model, 0, 1);
+        let mut spline = model.line(bottom).unwrap().clone();
+        spline.shape = LineShape::Spline(vec![
+            DVec3::new(0.5, -0.2, 0.1),
+            DVec3::new(1.0, -0.3, -0.2),
+            DVec3::new(1.5, -0.2, 0.4),
+        ]);
+        run(&mut model, vec![ModelCommand::set_line(bottom, spline)]);
+        let flat = relation_for(
+            &model,
+            RelationKind::InPlane(Axis::Z),
+            &[],
+            &[bottom],
+            false,
+        )
+        .unwrap();
+        let model = with_relation(model, flat);
+        let LineShape::Spline(points) = &model.line(bottom).unwrap().shape else {
+            panic!("{:?}", model.line(bottom).unwrap().shape);
+        };
+        let level = position(&model, 0).z;
+        assert_eq!(points.len(), 3);
+        assert!(
+            points.iter().all(|p| (p.z - level).abs() < 1e-8),
+            "{points:?}"
+        );
+    }
+
     /// Gives the edge between points `a` and `b` (file indices) the arc through `through`.
     fn make_arc(model: &mut BlockMeshModel, a: usize, b: usize, through: DVec3) -> LineId {
         let id = line(model, a, b);

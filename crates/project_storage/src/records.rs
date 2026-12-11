@@ -67,6 +67,12 @@ pub struct DisplayState {
     /// Whether the geometry surfaces are drawn (true in older files).
     #[serde(default = "shown_by_default")]
     pub show_geometry: bool,
+    /// Whether the world origin is marked (true in older files).
+    #[serde(default = "shown_by_default")]
+    pub show_origin: bool,
+    /// Whether the world axes are drawn (true in older files).
+    #[serde(default = "shown_by_default")]
+    pub show_world_axes: bool,
 }
 
 /// The value of a display switch that is on unless a file says otherwise.
@@ -144,6 +150,9 @@ pub struct ViewportPreferences {
     pub orientation_gizmo: OrientationGizmoSetting,
     /// The view cube.
     pub shows_view_cube: bool,
+    /// The side panel, which holds the open dialog and Relations and locks; hidden, they
+    /// float as windows.
+    pub shows_side_panel: bool,
     /// True to put the controls (gizmos, tools) on the right and the information (legend,
     /// notices) on the left; false (default) for the other way round.
     pub has_controls_on_right: bool,
@@ -160,6 +169,7 @@ impl Default for ViewportPreferences {
             has_transitions: true,
             orientation_gizmo: OrientationGizmoSetting::default(),
             shows_view_cube: true,
+            shows_side_panel: true,
             has_controls_on_right: false,
             navigation: NavigationPresetSetting::default(),
         }

@@ -25,7 +25,7 @@ use super::tool_dialog::{DialogFocus, ToolDialog};
 use crate::editing::apply_to_scratch;
 use crate::editing::edge_shapes::commands_to_transform_selection;
 use crate::editing::merge::{Merge, commands_to_merge_coincident};
-use crate::editing::relations::{ConflictPolicy, mark_anchored};
+use crate::editing::relations::{ConflictPolicy, commands_to_set_anchored, mark_anchored};
 use crate::editing::snap::{
     coarser_step, commands_to_move_onto_points, grid_step, is_multiple_of, round_to_step,
 };
@@ -206,9 +206,9 @@ impl ViewportApp {
     pub(super) fn transform_title(&self) -> &'static str {
         match self.mouse_tool {
             _ if self.transform.is_pivot_editing => text_src::label(labels::transform::MOVE_PIVOT),
-            MouseTool::Rotate => text_src::label(labels::transform::ROTATE),
-            MouseTool::Scale => text_src::label(labels::transform::SCALE),
-            _ => text_src::label(labels::transform::MOVE),
+            MouseTool::Rotate => text_src::label(labels::tools::ROTATE),
+            MouseTool::Scale => text_src::label(labels::tools::SCALE),
+            _ => text_src::label(labels::tools::MOVE),
         }
     }
 
@@ -710,6 +710,23 @@ impl ViewportApp {
                     Message::new(report::count::POINTS).with("n", n_held),
                 ),
             );
+        }
+    }
+
+    /// Anchors the points about to move when the absolute position typed for them is the
+    /// one they already have, as a typed move there would have, if the preference says
+    /// placed points are anchored; one undoable step, nothing if they are anchored already.
+    pub(super) fn anchor_typed_in_place(&mut self) {
+        if !self.anchors_placed_points() {
+            return;
+        }
+        let (points, _) = self.transformable_points();
+        let Some(document) = &self.document else {
+            return;
+        };
+        let commands = commands_to_set_anchored(&document.model, &points, true);
+        if !commands.is_empty() {
+            self.apply_edit(Message::new(status::step::ANCHOR), commands);
         }
     }
 

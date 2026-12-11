@@ -1,6 +1,6 @@
-# Replicate window
+# Pattern window
 
-Tips, hints and documentation of the replicate window.
+Tips, hints and documentation of the Pattern window.
 
 ## direction_handle
 title: Handles in the view
@@ -14,10 +14,10 @@ hint: The spacing is then the length of the selection along the direction, so th
 tip: The copies and the original share the circle evenly
 
 ## window
-title: Replicate
+title: Pattern
 tip: Mirror what is selected, or copy it along a direction or about an axis
 
-Replicate copies what is selected: every selected point, and every line, face and block
+Pattern copies what is selected: every selected point, and every line, face and block
 whose points are all selected. Open it with [[help::command::mesh::MIRROR]],
 [[help::command::mesh::LINEAR_PATTERN]] or [[help::command::mesh::POLAR_PATTERN]]; the
 window can switch between the three.

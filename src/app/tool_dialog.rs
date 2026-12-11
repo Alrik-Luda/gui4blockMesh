@@ -194,13 +194,19 @@ impl ViewportApp {
     }
 
     /// The tool dialog while a transform tool is active (see the module).
-    pub(super) fn show_tool_dialog(&mut self, ctx: &egui::Context, overlay: &mut OverlayLayout) {
+    pub(super) fn show_tool_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        dock: Option<&mut egui::Ui>,
+        overlay: Option<&mut OverlayLayout>,
+    ) {
         if !self.is_transform_tool_active() {
             return;
         }
         self.transform.dialog.had_focus = self.transform.dialog.has_focus_now;
         let id = egui::Id::new("tool_dialog");
-        let place = overlay.place_area(ctx, id, OverlaySide::Information, OverlayEdge::Top);
+        let place =
+            overlay.map(|o| o.place_area(ctx, id, OverlaySide::Information, OverlayEdge::Top));
         let operation = self.transform_operation();
         let fields = self.dialog_fields(operation);
         let n_fields = fields.len();
@@ -261,152 +267,155 @@ impl ViewportApp {
         let mut is_mode_clicked = false;
         let mut committed: Option<(usize, String)> = None;
         let mut next_focus: Option<DialogFocus> = None;
-        egui::Area::new(id).fixed_pos(place.min).show(ctx, |ui| {
-            crate::ui::help::window_area(ui, text_src::help::tool_dialog::WINDOW);
-            egui::Frame::popup(ui.style())
-                .multiply_with_opacity(0.95)
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.label(egui::RichText::new(title).strong());
-                    if has_mode {
-                        let mode_text = if is_absolute {
-                            text_src::label(labels::tool_dialog::ABSOLUTE_PIVOT_POSITION)
-                        } else {
-                            text_src::label(labels::tool_dialog::RELATIVE_MOVE)
-                        };
-                        let mode = ui.add(egui::Button::new(mode_text).selected(is_absolute));
-                        self.transform.dialog.mode_id = Some(mode.id);
-                        if mode.clicked() {
-                            is_mode_clicked = true;
-                        }
-                    }
-                    for (index, (label, colour, unit)) in fields.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            let text = egui::RichText::new(label);
-                            ui.label(match colour {
-                                Some(colour) => text.color(*colour),
-                                None => text,
-                            });
-                            let dialog = &mut self.transform.dialog;
-                            let is_editing = dialog.editing == Some(index);
-                            if !is_editing {
-                                dialog.texts[index] =
-                                    shown.map(|v| field_text(v[index])).unwrap_or_default();
-                            }
-                            let field = ui.add_enabled(
-                                shown.is_some(),
-                                egui::TextEdit::singleline(&mut dialog.texts[index])
-                                    .id(field_id(index))
-                                    .desired_width(DIALOG_FIELD_WIDTH)
-                                    .lock_focus(true),
-                            );
-                            dialog.texts[index].retain(|c| c != '\t');
-                            if field.gained_focus() {
-                                dialog.editing = Some(index);
-                            }
-                            if field.has_focus() {
-                                let (is_tab, is_back) = ui
-                                    .input(|i| (i.key_pressed(egui::Key::Tab), i.modifiers.shift));
-                                if is_tab {
-                                    committed = Some((index, dialog.texts[index].clone()));
-                                    dialog.editing = None;
-                                    let is_last = index + 1 == n_fields;
-                                    next_focus = Some(match (index, is_back) {
-                                        (0, true) => DialogFocus::Nothing,
-                                        (_, true) => DialogFocus::Field(index - 1),
-                                        (_, false) if is_last && has_mode => DialogFocus::Mode,
-                                        (_, false) if is_last => DialogFocus::Nothing,
-                                        (_, false) => DialogFocus::Field(index + 1),
-                                    });
-                                }
-                            }
-                            if field.lost_focus() && dialog.editing == Some(index) {
-                                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                                    committed = Some((index, dialog.texts[index].clone()));
-                                }
-                                dialog.editing = None;
-                            }
-                            ui.label(egui::RichText::new(unit).weak());
+        super::side_panel::tool_frame(
+            ctx,
+            dock,
+            id,
+            place,
+            title,
+            text_src::help::tool_dialog::WINDOW,
+            |ui| {
+                for (index, (label, colour, unit)) in fields.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let text = egui::RichText::new(label);
+                        ui.label(match colour {
+                            Some(colour) => text.color(*colour),
+                            None => text,
                         });
-                    }
-                    ui.label(
-                        egui::RichText::new(
-                            Message::new(labels::tool_dialog::LOCK)
-                                .with("lock", &lock)
-                                .resolve(),
-                        )
-                        .small()
-                        .weak(),
-                    );
-                    ui.separator();
-                    match operation {
-                        GizmoKind::Move => {
-                            ui.label(
-                                egui::RichText::new(text_src::label(
-                                    labels::tool_dialog::SNAP_WHILE_CTRL_IS_HELD,
-                                ))
-                                .small()
-                                .weak(),
-                            );
-                            let dialog = &mut self.transform.dialog;
-                            ui.checkbox(
-                                &mut dialog.snaps_to_points,
-                                text_src::label(labels::tool_dialog::TO_POINTS),
-                            );
-                            ui.checkbox(
-                                &mut dialog.snaps_to_geometry,
-                                text_src::label(labels::tool_dialog::TO_GEOMETRY_SURFACES),
-                            )
-                            .help(help::tool_dialog::SNAP_TO_GEOMETRY);
-                            ui.checkbox(
-                                &mut dialog.snaps_to_grid,
-                                text_src::label(labels::tool_dialog::TO_GRID_WITH_LOCK),
-                            );
-                            if let Some(step) = grid_text.as_ref() {
-                                ui.label(egui::RichText::new(step).small().weak());
+                        let dialog = &mut self.transform.dialog;
+                        let is_editing = dialog.editing == Some(index);
+                        if !is_editing {
+                            dialog.texts[index] =
+                                shown.map(|v| field_text(v[index])).unwrap_or_default();
+                        }
+                        let field = ui.add_enabled(
+                            shown.is_some(),
+                            egui::TextEdit::singleline(&mut dialog.texts[index])
+                                .id(field_id(index))
+                                .desired_width(DIALOG_FIELD_WIDTH)
+                                .lock_focus(true),
+                        );
+                        dialog.texts[index].retain(|c| c != '\t');
+                        if field.gained_focus() {
+                            dialog.editing = Some(index);
+                        }
+                        if field.has_focus() {
+                            let (is_tab, is_back) =
+                                ui.input(|i| (i.key_pressed(egui::Key::Tab), i.modifiers.shift));
+                            if is_tab {
+                                committed = Some((index, dialog.texts[index].clone()));
+                                dialog.editing = None;
+                                let is_last = index + 1 == n_fields;
+                                next_focus = Some(match (index, is_back) {
+                                    (0, true) => DialogFocus::Nothing,
+                                    (_, true) => DialogFocus::Field(index - 1),
+                                    (_, false) if is_last && has_mode => DialogFocus::Mode,
+                                    (_, false) if is_last => DialogFocus::Nothing,
+                                    (_, false) => DialogFocus::Field(index + 1),
+                                });
                             }
                         }
-                        GizmoKind::Rotate => {
-                            ui.label(
-                                egui::RichText::new(text_src::label(
-                                    labels::tool_dialog::CTRL_WHILE_DRAGGING_STEPS_OF_2,
-                                ))
-                                .small()
-                                .weak(),
-                            );
-                            if let Some(turn) = view_turn {
-                                ui.label(
-                                    egui::RichText::new(
-                                        Message::new(status::window::tool::TURNING)
-                                            .with("angle", field_text(turn))
-                                            .resolve(),
-                                    )
-                                    .small()
-                                    .weak(),
-                                );
+                        if field.lost_focus() && dialog.editing == Some(index) {
+                            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                committed = Some((index, dialog.texts[index].clone()));
                             }
+                            dialog.editing = None;
                         }
-                        GizmoKind::Scale => {
-                            ui.label(
-                                egui::RichText::new(text_src::label(
-                                    labels::tool_dialog::CTRL_WHILE_DRAGGING_STEPS_OF,
-                                ))
-                                .small()
-                                .weak(),
-                            );
-                        }
+                        ui.label(egui::RichText::new(unit).weak());
+                    });
+                }
+                // Below the x, y and z rows, so they stay where they are when Move, Rotate
+                // and Scale take turns.
+                if has_mode {
+                    let mode_text = if is_absolute {
+                        text_src::label(labels::tool_dialog::ABSOLUTE_PIVOT_POSITION)
+                    } else {
+                        text_src::label(labels::tool_dialog::RELATIVE_MOVE)
+                    };
+                    let mode = ui.add(egui::Button::new(mode_text).selected(is_absolute));
+                    self.transform.dialog.mode_id = Some(mode.id);
+                    if mode.clicked() {
+                        is_mode_clicked = true;
                     }
-                    if shown.is_none() {
+                }
+                ui.label(
+                    egui::RichText::new(
+                        Message::new(labels::tool_dialog::LOCK)
+                            .with("lock", &lock)
+                            .resolve(),
+                    )
+                    .small()
+                    .weak(),
+                );
+                ui.separator();
+                match operation {
+                    GizmoKind::Move => {
                         ui.label(
                             egui::RichText::new(text_src::label(
-                                labels::tool_dialog::SELECT_SOMETHING_FIRST,
+                                labels::tool_dialog::SNAP_WHILE_CTRL_IS_HELD,
+                            ))
+                            .small()
+                            .weak(),
+                        );
+                        let dialog = &mut self.transform.dialog;
+                        ui.checkbox(
+                            &mut dialog.snaps_to_points,
+                            text_src::label(labels::tool_dialog::TO_POINTS),
+                        );
+                        ui.checkbox(
+                            &mut dialog.snaps_to_geometry,
+                            text_src::label(labels::tool_dialog::TO_GEOMETRY_SURFACES),
+                        )
+                        .help(help::tool_dialog::SNAP_TO_GEOMETRY);
+                        ui.checkbox(
+                            &mut dialog.snaps_to_grid,
+                            text_src::label(labels::tool_dialog::TO_GRID_WITH_LOCK),
+                        );
+                        if let Some(step) = grid_text.as_ref() {
+                            ui.label(egui::RichText::new(step).small().weak());
+                        }
+                    }
+                    GizmoKind::Rotate => {
+                        ui.label(
+                            egui::RichText::new(text_src::label(
+                                labels::tool_dialog::CTRL_WHILE_DRAGGING_STEPS_OF_2,
+                            ))
+                            .small()
+                            .weak(),
+                        );
+                        if let Some(turn) = view_turn {
+                            ui.label(
+                                egui::RichText::new(
+                                    Message::new(status::window::tool::TURNING)
+                                        .with("angle", field_text(turn))
+                                        .resolve(),
+                                )
+                                .small()
+                                .weak(),
+                            );
+                        }
+                    }
+                    GizmoKind::Scale => {
+                        ui.label(
+                            egui::RichText::new(text_src::label(
+                                labels::tool_dialog::CTRL_WHILE_DRAGGING_STEPS_OF,
                             ))
                             .small()
                             .weak(),
                         );
                     }
-                });
-        });
+                }
+                if shown.is_none() {
+                    ui.label(
+                        egui::RichText::new(text_src::label(
+                            labels::tool_dialog::SELECT_SOMETHING_FIRST,
+                        ))
+                        .small()
+                        .weak(),
+                    );
+                }
+            },
+        );
         if is_mode_clicked {
             self.transform.dialog.is_absolute = !self.transform.dialog.is_absolute;
         }
@@ -449,6 +458,11 @@ impl ViewportApp {
                     target
                 };
                 if delta == DVec3::ZERO {
+                    // The position typed is the one the points have: placed on purpose all
+                    // the same, so anchored as a typed move would anchor them.
+                    if self.transform.dialog.is_absolute && !self.transform.is_pivot_editing {
+                        self.anchor_typed_in_place();
+                    }
                     return;
                 }
                 if self.transform.is_pivot_editing {

@@ -15,8 +15,5 @@ internal: between two blocks, no patch
 ## patch
 patch
 
-## edit_face
-Edit face
-
 ## default_patch
 {name} (default)

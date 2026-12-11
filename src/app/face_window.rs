@@ -8,6 +8,7 @@
 //! Edit block (`block_changes`). A face in no block has a patch row only. Apply makes all
 //! of it one undo step ("Edit face").
 
+use crate::ui::help::HelpHover;
 use mesh_model::{BlockId, FaceId, HEX_EDGE_CORNERS, HEX_FACE_CORNERS, ModelCommand, VertexId};
 
 use super::ViewportApp;
@@ -47,6 +48,8 @@ pub(super) struct FaceWindow {
     pub(super) side: Option<FaceSide>,
     /// The counts of the two directions as edited.
     pub(super) counts: [u32; 2],
+    /// The counts when the editor opened.
+    opening_counts: [u32; 2],
     /// Their grading as edited.
     pub(super) gradings: [DirectionGrading; 2],
     /// Their grading when the window opened.
@@ -55,13 +58,29 @@ pub(super) struct FaceWindow {
     wall_cells: [f64; 2],
 }
 
+impl FaceWindow {
+    /// True while nothing is edited: patch, counts and gradings as the editor opened with
+    /// them.
+    pub(super) fn is_untouched(&self) -> bool {
+        self.patch == self.opening_patch
+            && self.counts == self.opening_counts
+            && self.gradings == self.opening_gradings
+    }
+
+    /// Takes over the preset fields of `old`, the editor on the same face before it was
+    /// filled from the model again.
+    pub(super) fn keep_typing_of(&mut self, old: &Self) {
+        self.wall_cells = old.wall_cells;
+    }
+}
+
 impl ViewportApp {
     /// Mesh > Edit face…: opens the Edit face window on the one face selected (picked, or
     /// else implied by its corners); a note if there is not exactly one.
     pub(super) fn open_face_window(&mut self) {
-        let Some(document) = &self.document else {
+        if self.document.is_none() {
             return;
-        };
+        }
         let picked: Vec<Vec<VertexId>> = self
             .selection
             .explicit(ElementKind::Face)
@@ -87,8 +106,18 @@ impl ViewportApp {
             );
             return;
         };
+        let key = key.clone();
+        self.open_face_window_on(&key);
+    }
+
+    /// Opens the face editor on the face with the corners `key` (as `element_key` gives them).
+    pub(super) fn open_face_window_on(&mut self, key: &[VertexId]) {
+        let Some(document) = &self.document else {
+            return;
+        };
         let model = &document.model;
-        let Some(&(face, is_internal)) = faces_of_keys(model, std::slice::from_ref(key)).first()
+        let key = key.to_vec();
+        let Some(&(face, is_internal)) = faces_of_keys(model, std::slice::from_ref(&key)).first()
         else {
             return;
         };
@@ -156,6 +185,7 @@ impl ViewportApp {
             opening_patch: patch.clone(),
             patch,
             side,
+            opening_counts: counts,
             counts,
             opening_gradings: gradings.clone(),
             gradings,
@@ -205,10 +235,11 @@ impl ViewportApp {
         Ok(commands)
     }
 
-    /// The Edit face window: the patch, then the face's two directions (count, grading), how
-    /// many commands an Apply makes, Apply and Cancel. Closes by itself when the face is
-    /// gone (an undo).
-    pub(super) fn show_face_window(&mut self, ctx: &egui::Context) {
+    /// The face editor in the Element section: the patch, then the face's two directions
+    /// (count, grading), and Apply and Cancel while something is pending. Closes by itself
+    /// when the face is gone (an undo).
+    pub(super) fn show_face_editor(&mut self, ui: &mut egui::Ui) {
+        let is_pending = self.is_editor_pending;
         let unit = self.unit_label();
         let Some(window) = self.face_window.clone() else {
             return;
@@ -236,103 +267,95 @@ impl ViewportApp {
         let Some(window) = &mut self.face_window else {
             return;
         };
+        let shows_preview = &mut self.shows_grading_preview;
         let mut problems = Vec::new();
-        let (mut is_open, mut is_applied, mut is_cancelled) = (true, false, false);
-        egui::Window::new(text_src::label(labels::edit_face::EDIT_FACE))
-            .id(egui::Id::new("edit_face_window"))
-            .open(&mut is_open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
-            .show(ctx, |ui| {
-                crate::ui::help::window_area(ui, text_src::help::edit_face::WINDOW);
-                ui.horizontal(|ui| {
+        let (mut is_applied, mut is_cancelled) = (false, false);
+        ui.push_id("edit_face_window", |ui| {
+            crate::ui::help::window_area(ui, text_src::help::edit_face::WINDOW);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(text_src::label(labels::edit_face::PATCH)).strong());
+                if window.is_internal {
                     ui.label(
-                        egui::RichText::new(text_src::label(labels::edit_face::PATCH)).strong(),
+                        egui::RichText::new(text_src::label(
+                            labels::edit_face::INTERNAL_BETWEEN_TWO_BLOCKS_NO,
+                        ))
+                        .weak(),
                     );
-                    if window.is_internal {
-                        ui.label(
-                            egui::RichText::new(text_src::label(
-                                labels::edit_face::INTERNAL_BETWEEN_TWO_BLOCKS_NO,
-                            ))
-                            .weak(),
-                        );
-                    } else {
-                        let shown = window.patch.clone().unwrap_or_else(|| {
-                            Message::new(labels::edit_face::DEFAULT_PATCH)
-                                .with("name", &default)
-                                .resolve()
+                } else {
+                    let shown = window.patch.clone().unwrap_or_else(|| {
+                        Message::new(labels::edit_face::DEFAULT_PATCH)
+                            .with("name", &default)
+                            .resolve()
+                    });
+                    egui::ComboBox::from_id_salt("edit_face_patch")
+                        .selected_text(shown)
+                        .width(150.0)
+                        .show_ui(ui, |ui| {
+                            for name in &names {
+                                ui.selectable_value(&mut window.patch, Some(name.clone()), name);
+                            }
+                            ui.selectable_value(
+                                &mut window.patch,
+                                None,
+                                Message::new(labels::edit_face::DEFAULT_PATCH)
+                                    .with("name", &default)
+                                    .resolve(),
+                            );
                         });
-                        egui::ComboBox::from_id_salt("edit_face_patch")
-                            .selected_text(shown)
-                            .width(150.0)
-                            .show_ui(ui, |ui| {
-                                for name in &names {
-                                    ui.selectable_value(
-                                        &mut window.patch,
-                                        Some(name.clone()),
-                                        name,
-                                    );
-                                }
-                                ui.selectable_value(
-                                    &mut window.patch,
-                                    None,
-                                    Message::new(labels::edit_face::DEFAULT_PATCH)
-                                        .with("name", &default)
-                                        .resolve(),
-                                );
-                            });
-                    }
-                });
-                ui.add_space(4.0);
-                match &window.side {
-                    Some(side) => {
-                        for (k, (direction, length)) in
-                            side.directions.iter().zip(lengths).enumerate()
-                        {
-                            problems.extend(grading_ui(
-                                ui,
-                                ("edit_face", k),
-                                &format!("x{}", direction + 1),
-                                CountField::Editable(&mut window.counts[k]),
-                                &mut window.gradings[k],
-                                &mut window.wall_cells[k],
-                                length,
-                                &unit,
-                            ));
-                            ui.add_space(4.0);
-                        }
-                        ui.label(
-                            egui::RichText::new(text_src::label(
-                                labels::edit_face::COUNTS_AND_GRADING_BELONG_TO,
-                            ))
-                            .small()
-                            .weak(),
-                        );
-                    }
-                    None => {
-                        ui.label(
-                            egui::RichText::new(text_src::label(
-                                labels::edit_face::FACE_IN_NO_BLOCK_HAS,
-                            ))
-                            .small()
-                            .weak(),
-                        );
-                    }
                 }
-                if let Err(problem) = &preview {
-                    let colour = crate::reports::severity_colour(ui.visuals(), Severity::Warning);
-                    ui.label(egui::RichText::new(problem.resolve()).small().color(colour));
-                }
-                ui.horizontal(|ui| {
-                    is_applied = ui.button(text_src::label(labels::common::APPLY)).clicked();
-                    is_cancelled = ui.button(text_src::label(labels::common::CANCEL)).clicked();
-                });
             });
+            ui.add_space(4.0);
+            match &window.side {
+                Some(side) => {
+                    for (k, (direction, length)) in side.directions.iter().zip(lengths).enumerate()
+                    {
+                        problems.extend(grading_ui(
+                            ui,
+                            ("edit_face", k),
+                            &format!("x{}", direction + 1),
+                            CountField::Editable(&mut window.counts[k]),
+                            &mut window.gradings[k],
+                            &mut window.wall_cells[k],
+                            length,
+                            &unit,
+                        ));
+                        ui.add_space(4.0);
+                    }
+                    ui.label(
+                        egui::RichText::new(text_src::label(
+                            labels::edit_face::COUNTS_AND_GRADING_BELONG_TO,
+                        ))
+                        .small()
+                        .weak(),
+                    );
+                }
+                None => {
+                    ui.label(
+                        egui::RichText::new(text_src::label(
+                            labels::edit_face::FACE_IN_NO_BLOCK_HAS,
+                        ))
+                        .small()
+                        .weak(),
+                    );
+                }
+            }
+            if let Err(problem) = &preview {
+                let colour = crate::reports::severity_colour(ui.visuals(), Severity::Warning);
+                ui.label(egui::RichText::new(problem.resolve()).small().color(colour));
+            }
+            ui.checkbox(
+                shows_preview,
+                text_src::label(labels::edit_block::PREVIEW_IN_THE_VIEW),
+            )
+            .help(text_src::help::edit_block::PREVIEW);
+            if is_pending {
+                (is_applied, is_cancelled) = super::element_section::pending_bar(ui);
+            }
+        });
         for problem in problems {
             self.notices.post(Severity::Warning, problem);
         }
-        if !is_open || is_cancelled {
+        if is_cancelled {
             self.face_window = None;
             return;
         }

@@ -281,9 +281,18 @@ pub fn build_face(
         Polyline::new(sides[2].clone()).reversed(),
         Polyline::new(sides[3].clone()).reversed(),
     )?;
+    // The face's distinct corners, for which way it faces (below).
+    let corner_points: Vec<DVec3> = (0..4)
+        .filter(|i| corners[..*i].iter().all(|c| *c != corners[*i]))
+        .map(|i| sides[i][0])
+        .collect();
     let mut cells = tessellate_onto(sides, projection);
     if let Some(owner_centre) = info.owner_centre {
-        let face_centre = outline.iter().sum::<DVec3>() / outline.len().max(1) as f64;
+        // The mean of the face's distinct corners, as the owner's centre is the mean of the
+        // block's: the curved sides would pull a mean of the outline off by their bulge,
+        // which on a thin block can be more than the block is thick, and turn the face the
+        // wrong way.
+        let face_centre = corner_points.iter().sum::<DVec3>() / corner_points.len().max(1) as f64;
         let mean_normal: DVec3 = cells.iter().map(|c| c.normal).sum();
         if mean_normal.dot(face_centre - owner_centre) < 0.0 {
             for cell in &mut cells {
@@ -386,6 +395,39 @@ mod tests {
         assert!(
             face.cells.iter().all(|c| c.normal.z > 0.99),
             "normals point away from the block below"
+        );
+    }
+
+    #[test]
+    fn a_curved_face_of_a_thin_block_is_turned_away_from_it_however_far_its_sides_bulge() {
+        // The face lies at z = 0 with sides that bulge up by 0.25; its block is above it,
+        // and only 0.2 thick: its centre at z = 0.1 is below the middle of the bulging
+        // outline, so only the corners tell the sides apart.
+        let [a, b, c, d] = [DVec3::ZERO, DVec3::X, DVec3::X + DVec3::Y, DVec3::Y];
+        let at = |v: VertexId| [a, b, c, d][v.0 as usize];
+        let bulging = |from: DVec3, to: DVec3| -> Vec<DVec3> {
+            (0..=8)
+                .map(|k| {
+                    let t = k as f64 / 8.0;
+                    from.lerp(to, t) + DVec3::Z * (std::f64::consts::PI * t).sin() * 0.25
+                })
+                .collect()
+        };
+        let face = build_face(
+            FaceId(0),
+            FaceInfo {
+                role: FaceRole::DefaultPatch,
+                owner_centre: Some(DVec3::new(0.5, 0.5, 0.1)),
+            },
+            &[VertexId(0), VertexId(1), VertexId(2), VertexId(3)],
+            |from, to| bulging(at(from), at(to)),
+            None,
+        )
+        .unwrap();
+        let mean: DVec3 = face.cells.iter().map(|c| c.normal).sum();
+        assert!(
+            mean.z < 0.0,
+            "normals point down, away from the block above"
         );
     }
 

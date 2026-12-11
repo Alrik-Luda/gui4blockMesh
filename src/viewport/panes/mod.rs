@@ -23,7 +23,7 @@
 use glam::DVec2;
 
 use super::camera::transition::CameraTransition;
-use super::camera::{CameraState, OrbitMode, Projection, StandardView};
+use super::camera::{CameraState, OrbitMode, Projection, StandardView, UpAxis};
 use text_src::labels;
 
 /// Space between the panes of the quad view, in points.
@@ -349,6 +349,22 @@ impl ViewPanes {
             let camera = &mut self.cameras[pane.index()];
             let facing = camera.standard_view_facing();
             camera.set_orbit_mode(orbit_mode);
+            if pane != PaneId::Main
+                && let Some(view) = facing
+            {
+                camera.set_standard_view(view);
+            }
+        }
+    }
+
+    /// Makes `axis` every pane's up axis (see [`CameraState::set_up_axis`]). A side pane that
+    /// looked along a standard direction looks along the same-named one of the new up axis.
+    pub fn set_up_axis(&mut self, axis: UpAxis) {
+        self.finish_all_moves();
+        for pane in PaneId::ALL {
+            let camera = &mut self.cameras[pane.index()];
+            let facing = camera.standard_view_facing();
+            camera.set_up_axis(axis);
             if pane != PaneId::Main
                 && let Some(view) = facing
             {

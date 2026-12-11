@@ -12,6 +12,7 @@
 //! which every edit passes in [`ViewportApp::apply_edit`].
 
 mod autosave;
+mod block_menu;
 mod block_window;
 mod blocks;
 mod couples_window;
@@ -20,8 +21,10 @@ mod dialogs;
 mod edge_shape_fields;
 mod edge_tools;
 mod edge_window;
+mod element_section;
 mod face_window;
 mod geometry;
+mod grading_preview;
 mod history;
 mod key_bindings;
 mod live_preview;
@@ -34,6 +37,7 @@ mod relations;
 mod replicate_window;
 #[cfg(feature = "screenshots")]
 pub mod screenshots;
+mod side_panel;
 mod split_window;
 mod stacks;
 mod subdivide_tool;
@@ -198,6 +202,31 @@ pub struct ViewportApp {
     couples_window: Option<couples_window::CouplesWindow>,
     /// The edge tools' handles, menus and Project edges window.
     edge_tools: edge_tools::EdgeToolState,
+    /// The right-click menu on blocks and faces, while it is open.
+    element_menu: Option<block_menu::ElementMenuState>,
+    /// The editing dialogs open last frame, to tell which one opened since (the side panel
+    /// keeps the newest).
+    open_dialogs: Vec<side_panel::DockedDialog>,
+    /// The Element section's field being typed into, if any.
+    element_edit: element_section::FieldEdit,
+    /// True while the Element section lights up the element the pointer rests on.
+    is_element_lit: bool,
+    /// True once something in the Element section's editor changed and is not applied yet.
+    is_editor_pending: bool,
+    /// True for one frame after an Edit command: the Element section opens and scrolls into
+    /// view.
+    is_element_focused: bool,
+    /// The picks right after an extrusion: while they stay, the Element section shows the
+    /// first new block with its depth.
+    extrusion_picks: Option<crate::selection::Selection>,
+    /// True in the frame a dialog opens, so the side panel scrolls it into view.
+    is_dialog_new: bool,
+    /// True to show the edit of the Edit block or Edit face window in the view before
+    /// Apply (their "Preview in the view" box).
+    shows_grading_preview: bool,
+    /// The edit the view shows as a preview now, if any: the scene is then built from the
+    /// model with these commands applied.
+    grading_preview: Option<Vec<mesh_model::ModelCommand>>,
     /// The relations' window, marks and conflict key.
     relations: relations::RelationState,
     /// The Templates window, while open.
@@ -225,6 +254,8 @@ pub struct ViewportApp {
     preferences_window: Option<PreferencesWindow>,
     /// The theme set in egui last; the theme is set again when the preference changes.
     applied_theme: Option<ThemeSetting>,
+    /// The interface scale last given to egui; `None` until the first frame.
+    applied_interface_scale: Option<f32>,
 }
 
 impl Default for ViewportApp {
@@ -283,6 +314,16 @@ impl Default for ViewportApp {
             split_window: None,
             couples_window: None,
             edge_tools: edge_tools::EdgeToolState::default(),
+            element_menu: None,
+            open_dialogs: Vec::new(),
+            element_edit: None,
+            is_element_lit: false,
+            is_editor_pending: false,
+            is_element_focused: false,
+            extrusion_picks: None,
+            is_dialog_new: false,
+            shows_grading_preview: true,
+            grading_preview: None,
             relations: relations::RelationState::default(),
             template_window: None,
             reorder_window: None,
@@ -295,6 +336,7 @@ impl Default for ViewportApp {
             project_overrides: ProjectOverrides::default(),
             preferences_window: None,
             applied_theme: None,
+            applied_interface_scale: None,
         }
     }
 }
@@ -368,6 +410,7 @@ impl ViewportApp {
         self.remember_view();
         self.document = None;
         self.scene = ModelScene::default();
+        self.grading_preview = None;
         self.request_geometry();
         self.is_geometry_window_open = false;
         self.reports.clear();
@@ -381,8 +424,8 @@ impl ViewportApp {
         self.patching = PatchState::default();
         self.region_state = RegionState::default();
         self.assign_window = None;
-        self.block_window = None;
-        self.edge_window = None;
+        self.close_element_editors();
+        self.extrusion_picks = None;
         self.close_tool_windows();
         self.relations.window = None;
         self.project_overrides = ProjectOverrides::default();
@@ -429,6 +472,7 @@ impl ViewportApp {
                 self.keep_unexported_work();
                 self.remember_view();
                 self.scene = self.scene_of(&opened.document.model);
+                self.grading_preview = None;
                 self.relations.window = None;
                 self.reports.clear();
                 self.reports.extend(opened.reports);
@@ -686,6 +730,7 @@ impl ViewportApp {
             return;
         };
         self.scene = self.scene_of(&document.model);
+        self.grading_preview = None;
         self.reports_panel.clear_selection();
         self.highlight = Highlight::default();
         self.hovered = None;
@@ -803,9 +848,14 @@ impl ViewportApp {
             | InputAction::ShowHelp
             | InputAction::ShowHelpContents => true,
             InputAction::DeleteSelection => self.document.is_some() && !self.selection.is_empty(),
-            InputAction::ToggleMoveTool
-            | InputAction::ToggleRotateTool
-            | InputAction::ToggleScaleTool => self.document.is_some(),
+            InputAction::ToggleMoveTool => self.document.is_some(),
+            // Editing the pivot only moves it: the other transforms wait for Geometry mode.
+            InputAction::ToggleRotateTool | InputAction::ToggleScaleTool => {
+                self.document.is_some() && !self.transform.is_pivot_editing
+            }
+            InputAction::ToggleSubdivideTool => {
+                self.document.is_some() && !self.transform.is_pivot_editing
+            }
             InputAction::ToggleLassoTool => false,
             InputAction::LockAxis(_) | InputAction::LockPlane(_) => self.is_transform_tool_active(),
             InputAction::TogglePivotEditing => {
@@ -827,7 +877,6 @@ impl ViewportApp {
             | InputAction::EditBlock
             | InputAction::Replicate(_)
             | InputAction::MergePoints
-            | InputAction::ToggleSubdivideTool
             | InputAction::JoinBlocks
             | InputAction::SplitPlane
             | InputAction::InsertTemplate
@@ -853,13 +902,9 @@ impl ViewportApp {
         if action == InputAction::LeaveTool && self.close_stack_disc() {
             return;
         }
-        if action == InputAction::LeaveTool && self.block_window.take().is_some() {
-            return;
-        }
-        if action == InputAction::LeaveTool && self.edge_window.take().is_some() {
-            return;
-        }
-        if action == InputAction::LeaveTool && self.face_window.take().is_some() {
+        // Esc drops what is pending in the Element section's editor first.
+        if action == InputAction::LeaveTool && self.is_editor_pending {
+            self.close_element_editors();
             return;
         }
         if action == InputAction::LeaveTool && self.has_tool_window() {
@@ -901,10 +946,22 @@ impl ViewportApp {
             InputAction::CreateFace => self.create_face(),
             InputAction::CreateBlock => self.create_block(),
             InputAction::ExtrudeFaces => self.extrude_faces(),
-            InputAction::EditBlock => self.open_block_window(),
-            InputAction::EditEdge => self.open_edge_window(),
-            InputAction::EditFace => self.open_face_window(),
-            InputAction::EditElement => self.edit_element(),
+            InputAction::EditBlock => {
+                self.open_block_window();
+                self.focus_element_editor();
+            }
+            InputAction::EditEdge => {
+                self.open_edge_window();
+                self.focus_element_editor();
+            }
+            InputAction::EditFace => {
+                self.open_face_window();
+                self.focus_element_editor();
+            }
+            InputAction::EditElement => {
+                self.edit_element();
+                self.focus_element_editor();
+            }
             InputAction::Replicate(kind) => {
                 use crate::input::shortcuts::ReplicateKind;
                 use replicate_window::ReplicateMode;
@@ -1060,6 +1117,12 @@ impl ViewportApp {
                 });
                 self.reports.extend(problem);
             }
+            InputAction::ToggleSidePanel => {
+                let problem = self
+                    .session
+                    .update_viewport_preferences(|p| p.shows_side_panel = !p.shows_side_panel);
+                self.reports.extend(problem);
+            }
             InputAction::ToggleViewCube => {
                 let problem = self
                     .session
@@ -1089,6 +1152,12 @@ impl ViewportApp {
                 self.reports.extend(problem);
             }
             InputAction::SetDisplayMode(mode) => self.view_options.mode = mode,
+            InputAction::ToggleOrigin => {
+                self.view_options.show_origin = !self.view_options.show_origin;
+            }
+            InputAction::ToggleWorldAxes => {
+                self.view_options.show_world_axes = !self.view_options.show_world_axes;
+            }
             InputAction::ToggleDivisions => {
                 self.view_options.show_divisions = !self.view_options.show_divisions;
             }
@@ -1191,6 +1260,8 @@ impl ViewportApp {
             InputAction::SetDisplayMode(mode) => self.view_options.mode == mode,
             InputAction::ToggleInternalFaces => self.view_options.show_internal_faces,
             InputAction::ToggleDivisions => self.view_options.show_divisions,
+            InputAction::ToggleOrigin => self.view_options.show_origin,
+            InputAction::ToggleWorldAxes => self.view_options.show_world_axes,
             InputAction::ToggleProjection => {
                 self.panes.camera(self.panes.active()).projection == Projection::Orthographic
             }
@@ -1199,6 +1270,7 @@ impl ViewportApp {
             InputAction::ToggleQuadView => self.panes.is_quad(),
             InputAction::SwapOverlaySides => self.session.settings().viewport.has_controls_on_right,
             InputAction::ToggleViewCube => self.session.settings().viewport.shows_view_cube,
+            InputAction::ToggleSidePanel => self.session.settings().viewport.shows_side_panel,
             InputAction::SetOrientationGizmo(gizmo) => {
                 orientation_gizmo_of(self.session.settings().viewport.orientation_gizmo) == gizmo
             }
@@ -1251,6 +1323,7 @@ impl ViewportApp {
     pub fn show(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.apply_theme(&ctx);
+        self.apply_interface_scale(&ctx);
         let is_modal_open = self.file_dialog.is_some()
             || self.export_preview.is_some()
             || self.case_choice.is_some()
@@ -1327,25 +1400,27 @@ impl ViewportApp {
                 .document
                 .as_ref()
                 .map(|_| self.selection_status_text(is_shift_held));
-            let shown_in = match self.display_unit() {
-                project_storage::UnitSetting::Unit(unit) => Some(unit),
-                project_storage::UnitSetting::AsDictionary => None,
-            }
-            .filter(|unit| {
-                self.document.as_ref().is_some_and(|d| {
-                    d.model.settings().scaling != mesh_model::Scaling::Units(unit.clone())
-                })
-            });
+            let display_unit = self.display_unit();
+            let shown_in = self.shown_unit();
             let status = StatusLine {
                 file: self.document.as_ref().map(|d| d.path.as_path()),
                 scaling: self.document.as_ref().map(|d| &d.model.settings().scaling),
-                shown_in: shown_in.as_deref(),
+                shown_in: &shown_in,
                 counts: self.reports.counts(),
                 hovered: self.hovered.as_ref(),
                 view: view_text.as_deref(),
                 selection: selection_text.as_deref(),
+                up_axis: self.panes.main().up_axis,
+                display_unit: &display_unit,
             };
-            is_counts_clicked = show_status_bar(ui, &status);
+            let choice = show_status_bar(ui, &status);
+            is_counts_clicked = choice.opens_reports;
+            if let Some(axis) = choice.up_axis {
+                self.set_up_axis(axis);
+            }
+            if let Some(unit) = choice.display_unit {
+                self.set_display_unit(unit);
+            }
         });
         let mut clicked_report = None;
         let mut is_reports_open = self.reports_panel.is_open;
@@ -1357,6 +1432,7 @@ impl ViewportApp {
                 clicked_report = self.reports_panel.show(ui, &self.reports);
             });
         self.reports_panel.is_open = is_reports_open || is_counts_clicked;
+        let is_panel_shown = self.show_side_panel(ui);
         let viewport_rect = egui::CentralPanel::default()
             .show(ui, |ui| {
                 crate::ui::help::panel_area(
@@ -1384,18 +1460,13 @@ impl ViewportApp {
         self.show_export_dialog(&ctx);
         self.show_case_choice(&ctx);
         self.show_recovery_dialog(&ctx);
-        self.show_patch_editor(&ctx);
-        self.show_block_window(&ctx);
-        self.show_edge_window(&ctx);
-        self.show_face_window(&ctx);
-        self.show_replicate_window(&ctx);
-        self.show_merge_window(&ctx);
-        self.show_subdivide_window(&ctx);
-        self.show_split_window(&ctx);
-        self.show_couples_window(&ctx);
+        if !is_panel_shown {
+            self.show_dialogs(&ctx, None);
+        }
+        if !is_panel_shown {
+            self.show_subdivide_window(&ctx, None);
+        }
         self.show_geometry_window(&ctx);
-        self.show_relations_window(&ctx);
-        self.show_project_window(&ctx);
         self.show_template_window(&ctx);
         self.show_reorder_window(&ctx);
         self.show_preferences_window(&ctx);

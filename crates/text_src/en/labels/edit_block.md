@@ -11,9 +11,6 @@ region
 ## depth
 depth
 
-## edit_block
-Edit block
-
 ## refine_with_first_cell
 refine with first cell
 
@@ -58,3 +55,6 @@ both
 
 ## at_end
 end
+
+## preview_in_the_view
+Preview in the view

@@ -1,6 +1,6 @@
 # Edit edge
 
-The summaries and changing texts of the edit edge window.
+The summaries and changing texts of the edge editor.
 
 ## arc_turns
 Turns {angle}° about the centre ({x}, {y}, {z}).

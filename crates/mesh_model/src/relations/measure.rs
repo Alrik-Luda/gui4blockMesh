@@ -23,7 +23,9 @@ use std::borrow::Cow;
 use glam::DVec3;
 
 use super::{MET_TOLERANCE, Relation, RelationKind};
-use crate::curve::{ArcGeometry, arc_geometry, end_direction, end_handle, interior_points};
+use crate::curve::{
+    ArcGeometry, arc_geometry, end_direction, end_handle, handle_points, interior_points,
+};
 use crate::element::LineShape;
 use crate::ids::{LineId, VertexId};
 use crate::model::BlockMeshModel;
@@ -111,15 +113,17 @@ pub fn model_scale(model: &BlockMeshModel) -> f64 {
     }
 }
 
-/// How many residual rows `relation` gives: fixed by its kind and how many elements it has.
-pub fn row_count(relation: &Relation) -> usize {
+/// How many residual rows `relation` gives on `model`: fixed by its kind, how many elements
+/// it has and, for a curve in a plane, how many handles it has (a solve moves
+/// handles but never adds or drops one).
+pub fn row_count(relation: &Relation, model: &BlockMeshModel) -> usize {
     let more = relation.edges.len().saturating_sub(1);
     match relation.kind {
         RelationKind::AlongAxis(_) => 2,
-        RelationKind::ParallelToPlane(_)
-        | RelationKind::Perpendicular
-        | RelationKind::FixedLength
-        | RelationKind::FixedRadius => 1,
+        // The ends level (1), and for a curve in a plane every handle at the start's level.
+        RelationKind::ParallelToPlane(_) => 1,
+        RelationKind::InPlane(_) => 1 + curve_handle_count(relation, model),
+        RelationKind::Perpendicular | RelationKind::FixedLength | RelationKind::FixedRadius => 1,
         RelationKind::Parallel => 3 * more,
         RelationKind::Collinear => 6 * more,
         RelationKind::EqualLength | RelationKind::EqualRadius => more,
@@ -133,6 +137,17 @@ pub fn row_count(relation: &Relation) -> usize {
             if relation.points.is_empty() { 12 } else { 4 }
         }
     }
+}
+
+/// How many handles the curve of a relation's first edge has (none for a straight edge).
+fn curve_handle_count(relation: &Relation, model: &BlockMeshModel) -> usize {
+    relation
+        .edges
+        .first()
+        .and_then(|id| model.edge(*id))
+        .map_or(0, |(start, end, shape)| {
+            handle_points(start, end, &shape).len()
+        })
 }
 
 /// A mirror the symmetric relations measure against.
@@ -187,14 +202,14 @@ pub fn push_residuals(relation: &Relation, at: &impl Positions, scale: f64, out:
     if compute_residuals(relation, at, scale, out).is_none() {
         out.truncate(first_row);
     }
-    let rows = row_count(relation);
+    let rows = row_count(relation, at.model());
     out.resize(first_row + rows, 1.0);
     debug_assert_eq!(out.len() - first_row, rows, "{:?}", relation.kind);
 }
 
 /// The residuals of `relation` as a list (see [`push_residuals`]).
 pub fn residuals(relation: &Relation, at: &impl Positions, scale: f64) -> Vec<f64> {
-    let mut out = Vec::with_capacity(row_count(relation));
+    let mut out = Vec::with_capacity(row_count(relation, at.model()));
     push_residuals(relation, at, scale, &mut out);
     out
 }
@@ -318,6 +333,16 @@ fn compute_residuals(
             out.extend((0..3).filter(|i| *i != axis.index()).map(|i| u[i]));
         }
         RelationKind::ParallelToPlane(normal) => out.push(direction(first)?[normal.index()]),
+        RelationKind::InPlane(normal) => {
+            out.push(direction(first)?[normal.index()]);
+            // A curve lies in the plane only if its handles (arc point, spline points) do
+            // too: each sits at the level of the edge's start.
+            let (start, end, shape) = at.edge(first)?;
+            let level = start[normal.index()];
+            for handle in handle_points(start, end, &shape) {
+                out.push((handle[normal.index()] - level) / scale);
+            }
+        }
         RelationKind::Parallel => {
             let reference = direction(first)?;
             for id in others {
@@ -460,6 +485,7 @@ pub fn fit_problem(relation: &Relation, model: &BlockMeshModel) -> Option<Messag
     let wanted = match relation.kind {
         RelationKind::AlongAxis(_)
         | RelationKind::ParallelToPlane(_)
+        | RelationKind::InPlane(_)
         | RelationKind::FixedLength
         | RelationKind::FixedRadius => (n_edges == 1 && n_points == 0).then_some(()),
         RelationKind::Perpendicular | RelationKind::Tangent => {
@@ -506,6 +532,20 @@ pub fn fit_problem(relation: &Relation, model: &BlockMeshModel) -> Option<Messag
             ShapeClass::Arc => Message::new(report::relations::FOR_ARCS),
             _ => Message::new(report::relations::FOR_STRAIGHT),
         });
+    }
+    if matches!(relation.kind, RelationKind::InPlane(_)) {
+        let is_curve = |id: &LineId| {
+            model.line(*id).is_some_and(|line| {
+                ShapeClass::of(&line.shape) != ShapeClass::Straight
+                    && !matches!(
+                        line.shape,
+                        LineShape::Project(_) | LineShape::ProjectCurve(_)
+                    )
+            })
+        };
+        if !relation.edges.iter().all(is_curve) {
+            return Some(Message::new(report::relations::FOR_CURVES));
+        }
     }
     let on_curves = match relation.kind {
         RelationKind::Midpoint | RelationKind::Coincident => &relation.edges[..],
@@ -632,7 +672,7 @@ mod tests {
             !is_met(&collinear, &model, scale),
             "parallel, but a step apart"
         );
-        assert_eq!(row_count(&collinear), 6);
+        assert_eq!(row_count(&collinear, &model), 6);
         let equal = Relation::new(RelationKind::EqualLength, vec![lines[0], lines[1]], vec![]);
         assert!((worst_residual(&equal, &model, scale) - 1.0 / scale).abs() < 1e-12);
     }
@@ -676,7 +716,7 @@ mod tests {
             "y differs"
         );
         let centred = Relation::new(RelationKind::Concentric, vec![lines[0]], vec![on]);
-        assert_eq!(row_count(&centred), 3);
+        assert_eq!(row_count(&centred, &model), 3);
         assert_eq!(fit_problem(&centred, &model), None);
     }
 
@@ -759,7 +799,7 @@ mod tests {
             .unwrap();
         let scale = model_scale(&model);
         assert_eq!(fit_problem(&tangent, &model), None);
-        assert_eq!(row_count(&tangent), 4);
+        assert_eq!(row_count(&tangent, &model), 4);
         assert!(is_met(&tangent, &model, scale), "a smooth corner");
         let cusp = tangent.flipped().unwrap();
         assert!(

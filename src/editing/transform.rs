@@ -353,7 +353,7 @@ pub fn commands_to_transform(
 /// The shape of a curve whose ends both go through `map`: its own points mapped, an arc
 /// axis turned; `None` when nothing of its own changes (straight, projected, or an arc axis
 /// a translation leaves alone).
-fn mapped_shape(shape: &LineShape, map: &PointMap) -> Option<LineShape> {
+pub(crate) fn mapped_shape(shape: &LineShape, map: &PointMap) -> Option<LineShape> {
     let mapped = |points: &[DVec3]| points.iter().map(|p| map.apply(*p)).collect::<Vec<_>>();
     match shape {
         LineShape::ArcThroughPoint(middle) => Some(LineShape::ArcThroughPoint(map.apply(*middle))),

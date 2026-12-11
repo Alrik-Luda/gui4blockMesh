@@ -137,5 +137,5 @@ Choose the target: an existing region, or "New region…" with a name of a singl
 [[help::command::assign::UNASSIGN]] takes them out, so they belong to no region.
 [[help::command::assign::NEW]] starts a new region at its name field.
 
-The region row of the Edit block window does the same for one block. Every assignment is a
+The region row of the block editor does the same for one block. Every assignment is a
 single step to undo. [[help::command::mesh::ASSIGN_REGION]] again closes the window.

@@ -9,7 +9,9 @@ tip: Onto a vertex, else an edge, else the face of a geometry surface under the 
 title: Tool dialog
 tip: Type the exact move, rotation or scale of the transform tool
 
-The tool dialog takes typed values for the transform tools, below the legend. Go into it
+The tool dialog takes typed values for the transform tools: in the Tool section of the
+[[help::side_panel::WINDOW|side panel]], or below the legend over the view while the panel is
+hidden. Go into it
 with [[help::command::transform::DIALOG]].
 
 **Move**, and every tool while the pivot is being edited: x, y and z in the dictionary's

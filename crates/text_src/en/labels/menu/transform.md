@@ -5,8 +5,6 @@ The items of the Transform menu, named after their action ids.
 ## dialog
 Tool dialog
 
-## edit_pivot
-Edit pivot
 
 ## lock_xy
 Lock to XY plane
@@ -26,11 +24,5 @@ Lock to Y axis
 ## lock_x
 Lock to X axis
 
-## scale
-Scale
 
-## rotate
-Rotate
 
-## move
-Move

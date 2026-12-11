@@ -188,13 +188,19 @@ impl ViewportApp {
 
     /// The Assign region window below the legend: the target, the new region's name,
     /// Assign, Unassign and Close, and how many blocks are picked.
-    pub(super) fn show_region_dialog(&mut self, ctx: &egui::Context, overlay: &mut OverlayLayout) {
+    pub(super) fn show_region_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        dock: Option<&mut egui::Ui>,
+        overlay: Option<&mut OverlayLayout>,
+    ) {
         if self.assign_window != Some(super::patches::AssignKind::Region) {
             return;
         }
         self.region_state.dialog.had_focus = self.region_state.dialog.has_focus_now;
         let id = egui::Id::new("region_dialog");
-        let place = overlay.place_area(ctx, id, OverlaySide::Information, OverlayEdge::Top);
+        let place =
+            overlay.map(|o| o.place_area(ctx, id, OverlaySide::Information, OverlayEdge::Top));
         let names = self
             .document
             .as_ref()
@@ -205,82 +211,80 @@ impl ViewportApp {
         }
         let (mut is_assign_clicked, mut is_unassign_clicked, mut is_close_clicked) =
             (false, false, false);
-        egui::Area::new(id).fixed_pos(place.min).show(ctx, |ui| {
-            crate::ui::help::window_area(ui, text_src::help::patch_editor::ASSIGN_REGION_WINDOW);
-            egui::Frame::popup(ui.style())
-                .multiply_with_opacity(0.95)
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.label(
-                        egui::RichText::new(text_src::label(labels::regions::ASSIGN_REGION))
-                            .strong(),
-                    );
-                    let dialog = &mut self.region_state.dialog;
-                    let shown = match &dialog.target {
-                        RegionChoice::Existing(name) => name.clone(),
-                        RegionChoice::New => {
-                            text_src::label(labels::regions::NEW_REGION).to_string()
-                        }
-                    };
-                    egui::ComboBox::from_id_salt("region_target")
-                        .selected_text(shown)
-                        .width(FIELD_WIDTH)
-                        .show_ui(ui, |ui| {
-                            for name in &names {
-                                ui.selectable_value(
-                                    &mut dialog.target,
-                                    RegionChoice::Existing(name.clone()),
-                                    name,
-                                );
-                            }
+        super::side_panel::tool_frame(
+            ctx,
+            dock,
+            id,
+            place,
+            &Message::new(labels::tools::FAMILY_TOOL)
+                .with("family", text_src::label(labels::tools::ASSIGN))
+                .with("tool", text_src::label(labels::tools::REGION))
+                .resolve(),
+            text_src::help::patch_editor::ASSIGN_REGION_WINDOW,
+            |ui| {
+                let dialog = &mut self.region_state.dialog;
+                let shown = match &dialog.target {
+                    RegionChoice::Existing(name) => name.clone(),
+                    RegionChoice::New => text_src::label(labels::regions::NEW_REGION).to_string(),
+                };
+                egui::ComboBox::from_id_salt("region_target")
+                    .selected_text(shown)
+                    .width(FIELD_WIDTH)
+                    .show_ui(ui, |ui| {
+                        for name in &names {
                             ui.selectable_value(
                                 &mut dialog.target,
-                                RegionChoice::New,
-                                text_src::label(labels::regions::NEW_REGION),
+                                RegionChoice::Existing(name.clone()),
+                                name,
                             );
-                        });
-                    if dialog.target == RegionChoice::New {
-                        ui.horizontal(|ui| {
-                            ui.label(text_src::label(labels::common::NAME));
-                            let field = ui.add(
-                                egui::TextEdit::singleline(&mut dialog.new_name)
-                                    .id(region_name_field_id())
-                                    .desired_width(FIELD_WIDTH)
-                                    .hint_text(text_src::label(labels::regions::FLUID)),
-                            );
-                            if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                                is_assign_clicked = true;
-                            }
-                        });
-                    }
-                    ui.horizontal(|ui| {
-                        is_assign_clicked |= ui
-                            .button(text_src::label(labels::common::ASSIGN_ENTER))
-                            .clicked();
-                        is_unassign_clicked |= ui
-                            .button(text_src::label(labels::common::UNASSIGN_U))
-                            .clicked();
-                        is_close_clicked =
-                            ui.button(text_src::label(labels::common::CLOSE)).clicked();
+                        }
+                        ui.selectable_value(
+                            &mut dialog.target,
+                            RegionChoice::New,
+                            text_src::label(labels::regions::NEW_REGION),
+                        );
                     });
-                    let status = if n_picked == 0 {
-                        Message::new(status::window::regions::NONE_PICKED)
-                    } else {
-                        Message::new(status::window::regions::PICKED).with_text(
-                            "blocks",
-                            Message::new(report::count::BLOCKS).with("n", n_picked),
-                        )
-                    };
-                    ui.label(egui::RichText::new(status.resolve()).small().weak());
-                    ui.label(
-                        egui::RichText::new(text_src::label(
-                            labels::regions::REGION_IS_WRITTEN_AS_BLOCK,
-                        ))
-                        .small()
-                        .weak(),
-                    );
+                if dialog.target == RegionChoice::New {
+                    ui.horizontal(|ui| {
+                        ui.label(text_src::label(labels::common::NAME));
+                        let field = ui.add(
+                            egui::TextEdit::singleline(&mut dialog.new_name)
+                                .id(region_name_field_id())
+                                .desired_width(FIELD_WIDTH)
+                                .hint_text(text_src::label(labels::regions::FLUID)),
+                        );
+                        if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            is_assign_clicked = true;
+                        }
+                    });
+                }
+                ui.horizontal(|ui| {
+                    is_assign_clicked |= ui
+                        .button(text_src::label(labels::common::ASSIGN_ENTER))
+                        .clicked();
+                    is_unassign_clicked |= ui
+                        .button(text_src::label(labels::common::UNASSIGN_U))
+                        .clicked();
+                    is_close_clicked = ui.button(text_src::label(labels::common::CLOSE)).clicked();
                 });
-        });
+                let status = if n_picked == 0 {
+                    Message::new(status::window::regions::NONE_PICKED)
+                } else {
+                    Message::new(status::window::regions::PICKED).with_text(
+                        "blocks",
+                        Message::new(report::count::BLOCKS).with("n", n_picked),
+                    )
+                };
+                ui.label(egui::RichText::new(status.resolve()).small().weak());
+                ui.label(
+                    egui::RichText::new(text_src::label(
+                        labels::regions::REGION_IS_WRITTEN_AS_BLOCK,
+                    ))
+                    .small()
+                    .weak(),
+                );
+            },
+        );
         self.region_state.dialog.has_focus_now =
             ctx.memory(|m| m.has_focus(region_name_field_id()));
         if is_assign_clicked {
@@ -335,18 +339,24 @@ impl ViewportApp {
                 .with("n", blocks.len())
                 .resolve();
             ui.label(egui::RichText::new(what).small().weak());
-            ui.menu_button(text_src::label(labels::regions::ASSIGN_REGION), |ui| {
-                for name in &names {
-                    if ui.button(name).clicked() {
-                        choice = Some(BlockMenuChoice::Assign(name.clone()));
+            ui.menu_button(
+                Message::new(labels::tools::FAMILY_TOOL)
+                    .with("family", text_src::label(labels::tools::ASSIGN))
+                    .with("tool", text_src::label(labels::tools::REGION))
+                    .resolve(),
+                |ui| {
+                    for name in &names {
+                        if ui.button(name).clicked() {
+                            choice = Some(BlockMenuChoice::Assign(name.clone()));
+                        }
                     }
-                }
-                if names.is_empty() {
-                    ui.label(
-                        egui::RichText::new(text_src::label(labels::regions::NONE_YET)).weak(),
-                    );
-                }
-            });
+                    if names.is_empty() {
+                        ui.label(
+                            egui::RichText::new(text_src::label(labels::regions::NONE_YET)).weak(),
+                        );
+                    }
+                },
+            );
             if ui
                 .button(text_src::label(labels::common::UNASSIGN))
                 .clicked()

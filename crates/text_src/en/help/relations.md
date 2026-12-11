@@ -36,8 +36,6 @@ tip: Now start pairs with end. Flip: start pairs with start
 ## mark_anchored
 tip: Anchored: no relation moves this point
 
-## kind_takes
-tip: Takes {picks}.
 
 ## mark_relation
 tip: {relation}
@@ -64,19 +62,34 @@ tip: The relations between points and edges, and what is locked in place
 The Relations and locks window keeps the shape of the mesh as you edit, like the
 constraints of a CAD sketch. Open it with [[help::command::mesh::RELATIONS]].
 
-**Adding.** Pick edges and points, then click a kind under "Add for the picks": along an
-axis, parallel, perpendicular, collinear, equal length or radius, fixed length or radius,
-concentric, coradial, tangent, midpoint, coincident, symmetric, and more. The kinds are
-sorted by what they act on, and each is greyed out until the picks fit it; rest the pointer
-on it to see what it takes. The first element you pick is the
-[[help::glossary::RELATION|reference]], which stays; the others follow it. A fixed length or
-radius starts at the edge's own and can be changed in the list. Adding is refused when it
-contradicts the relations already there. The right-click menu on an edge offers the same
-kinds.
+**Adding.** Pick points, edges or faces, then click a button under "Add for the picks". The
+buttons are sorted by what they act on (points, edges, arcs, faces), and each is greyed out
+until the picks fit it; rest the pointer on it to see its full name and what it takes. A row
+such as "Symmetry: XY XZ YZ Edge" is one type of relation, with a button for each thing it
+can be about. Each relation shows the badge it puts on its edges in the view: in front of a
+row whose buttons share one badge, inside the button where each has its own, and in front of
+every relation in the list. The first element you pick is the [[help::glossary::RELATION|reference]], which
+stays; the others follow it. A fixed length or radius starts at the edge's own and can be
+changed in the list. Adding is refused when it contradicts the relations already there. The
+right-click menu on an edge offers the same buttons.
+
+**In a plane, or parallel to it.** "Parallel to plane" holds an edge's two ends level, so the
+edge lies parallel to the plane; an arc's or spline's points stay free to move. "In plane",
+for arcs and splines, lays the whole curve flat: its ends and all its points.
+
+**Faces.** Pick two faces that share an edge; the first stays. "Tangent: Face" makes the
+second run on smoothly from the first: at each end of the shared edge, the second face's side
+edge is made tangent to the first face's. "Collinear: Face" does the same for straight side
+edges, which go on along the line of the first face's. Each adds two edge relations, which
+the list shows and you can remove one by one. The second face's two side edges must be alike
+(both straight or both curved); otherwise use the edge relations. blockMesh fills a face from
+its edges, so the faces are tangent exactly at the corners of the shared edge and close to
+it between.
 
 **Locking.** Under "Lock the picks", tick the axes whose coordinates the picked elements
-keep, and for edges, faces and blocks the axes they must not turn about, then click "Lock as
-ticked". [[help::command::mesh::LOCK]] locks in every direction at once, and
+keep, and for edges, faces and blocks the axes they may still turn about, then click "Lock as
+ticked" at the end of that row. A box left empty is locked, so with no "turns about" box ticked
+the elements don't turn at all. [[help::command::mesh::LOCK]] locks in every direction at once, and
 [[help::command::mesh::UNLOCK]] takes the locks away. A [[help::glossary::LOCK|lock]] holds
 against your own edits too, and never breaks.
 
@@ -99,3 +112,12 @@ edges, with a red rim while it is not met.
 
 Relations are not part of OpenFOAM: they are written into the blockMeshDict as comments,
 and come back when you open it again.
+
+## named_kind_takes
+tip: {name}. Takes {picks}.
+
+## face_tangent
+tip: Face tangent: the second face runs on smoothly from the first, which stays. At each end of the edge they share, the second face's side edge is made tangent to the first face's. Takes two faces that share an edge; the second face's side edges must both be curved, or the first face's curved where the second's are straight.
+
+## face_collinear
+tip: Face collinear: the second face runs on flat from the first, which stays. At each end of the edge they share, the second face's straight side edge goes on along the line of the first face's. Takes two faces that share an edge, with straight side edges on both.

@@ -140,6 +140,10 @@ fn f_fits_the_highlight_and_shift_f_everything() {
 fn the_wheel_zooms_toward_the_point_under_the_cursor() {
     let ctx = egui::Context::default();
     let mut app = ViewportApp::default();
+    // The view the full width of the window, as the rect below says.
+    let _ = app
+        .session
+        .update_viewport_preferences(|p| p.shows_side_panel = false);
     assert!(app.open_path(&Path::new(FIXTURES).join("variant_units.blockMeshDict")));
     app.reports_panel.is_open = false;
     run_frames(&ctx, &mut app, 6);
@@ -197,6 +201,8 @@ fn space_opens_the_quad_view_and_again_shows_the_pane_under_the_cursor() {
 fn keys_act_on_the_pane_under_the_cursor_in_the_quad_view() {
     let ctx = egui::Context::default();
     let mut app = app_with_open_fixture(&ctx);
+    // The panes laid out over the full width, where the pointer positions below expect them.
+    app.handle_action(InputAction::ToggleSidePanel, &ctx);
     app.handle_action(InputAction::ToggleQuadView, &ctx);
     run_frames_from(&ctx, &mut app, 10, 2);
     let main_before = app.panes.end_camera(PaneId::Main);

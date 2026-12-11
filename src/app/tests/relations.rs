@@ -442,6 +442,32 @@ fn typed_and_snapped_placements_anchor_and_dragging_by_eye_does_not() {
 }
 
 #[test]
+fn typing_the_position_a_point_already_has_anchors_it() {
+    let ctx = egui::Context::default();
+    let (mut app, c) = cube(&ctx);
+    app.select_explicitly(ElementKind::Point, &[vec![c[3]]]);
+    app.handle_action(InputAction::ToggleMoveTool, &ctx);
+    let x_typed = format!("{}", position(&app, c[3]).x / app.metres_per_unit());
+    app.commit_dialog_value(0, "0");
+    assert!(!is_anchored(&app, c[3]), "a shift of 0 places nothing");
+    app.transform.dialog.is_absolute = true;
+    app.commit_dialog_value(0, &x_typed);
+    assert!(
+        is_anchored(&app, c[3]),
+        "the position typed, though the point is there already"
+    );
+    app.handle_action(InputAction::Undo, &ctx);
+    let _ = wait_until_idle(&ctx, &mut app, 200);
+    assert!(!is_anchored(&app, c[3]), "one undo step takes it back");
+    let problem = app
+        .session
+        .update_editing_preferences(|p| p.anchors_placed_points = false);
+    assert!(problem.is_none());
+    app.commit_dialog_value(0, &x_typed);
+    assert!(!is_anchored(&app, c[3]), "the preference is off");
+}
+
+#[test]
 fn an_anchored_end_stops_a_relation_move_and_breaking_lets_it_through() {
     let ctx = egui::Context::default();
     let (mut app, c) = cube_with_top_along_x(&ctx);
@@ -501,13 +527,16 @@ fn turning_both_ends_of_a_fixed_direction_edge_is_refused_unless_breaking() {
 
 #[test]
 fn every_relation_kind_has_a_category_and_greyed_buttons_follow_the_picks() {
-    use crate::app::relations::RELATION_CATEGORIES;
+    use crate::app::relations::{RELATION_CATEGORIES, RelationButton, row_buttons};
+    let shown: Vec<RelationButton> = RELATION_CATEGORIES
+        .iter()
+        .flat_map(|(_, rows)| rows.iter())
+        .flat_map(|row| row_buttons(row).into_iter().map(|(button, _)| button))
+        .collect();
     for kind in RelationKind::ALL {
         assert!(
-            RELATION_CATEGORIES
-                .iter()
-                .any(|(_, kinds)| kinds.contains(&kind)),
-            "{} has no category",
+            shown.contains(&RelationButton::Kind(kind)),
+            "{} has no button",
             kind.label()
         );
     }

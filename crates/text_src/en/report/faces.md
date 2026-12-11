@@ -1,6 +1,6 @@
 # Faces
 
-Notices of the Edit face window.
+Notices of the face editor.
 
 ## select_one_face
 Select one face to edit (the face filter helps); {faces} selected.

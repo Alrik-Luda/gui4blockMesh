@@ -5,10 +5,13 @@ use crate::ui::help::HelpHover;
 use std::path::Path;
 
 use diagnostics::{Severity, SeverityCounts};
+use dialects::openfoam14::{KNOWN_UNITS, unit_display_name};
 use mesh_model::Scaling;
-use text_src::{Message, help, status};
+use project_storage::UnitSetting;
+use text_src::{Message, help, labels, status};
 
 use crate::reports::severity_colour;
+use crate::viewport::camera::UpAxis;
 use crate::viewport::scene::{
     Hovered, HoveredFace, HoveredPoint, block_label, face_label, line_label, point_label,
 };
@@ -20,8 +23,8 @@ pub struct StatusLine<'a> {
     pub file: Option<&'a Path>,
     /// Its scaling keyword.
     pub scaling: Option<&'a Scaling>,
-    /// The display unit, when the preferences show another unit than the dictionary's.
-    pub shown_in: Option<&'a str>,
+    /// The unit lengths are shown in (always named: metres when nothing else is).
+    pub shown_in: &'a str,
     /// Report counts.
     pub counts: SeverityCounts,
     /// The point or face under the pointer.
@@ -30,6 +33,63 @@ pub struct StatusLine<'a> {
     pub view: Option<&'a str>,
     /// The mouse tool, filter and selection, for example `select, faces: 2 faces (6 points)`.
     pub selection: Option<&'a str>,
+    /// The world axis that points up in the view.
+    pub up_axis: UpAxis,
+    /// The display unit in force (the project's own or the user's default).
+    pub display_unit: &'a UnitSetting,
+}
+
+/// What a click on the status bar asks for.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StatusBarChoice {
+    /// The report counts were clicked: open the reports panel.
+    pub opens_reports: bool,
+    /// Another up axis was chosen from the up axis's right-click menu.
+    pub up_axis: Option<UpAxis>,
+    /// Another display unit was chosen from the units' right-click menu.
+    pub display_unit: Option<UnitSetting>,
+}
+
+/// The up axis menu, shared by the status bar and the axes gizmo: one item per axis, the
+/// current one ticked; the axis chosen, if any.
+pub fn up_axis_menu(ui: &mut egui::Ui, current: UpAxis) -> Option<UpAxis> {
+    let mut chosen = None;
+    for axis in [UpAxis::X, UpAxis::Y, UpAxis::Z] {
+        let text = Message::new(status::bar::UP_AXIS)
+            .with("axis", axis.label())
+            .resolve();
+        if ui.radio(axis == current, text).clicked() {
+            chosen = Some(axis);
+            ui.close();
+        }
+    }
+    chosen
+}
+
+/// The display unit menu: as the dictionary has it, then every known unit, the current
+/// one ticked; the unit chosen, if any.
+fn unit_menu(ui: &mut egui::Ui, current: &UnitSetting) -> Option<UnitSetting> {
+    let mut chosen = None;
+    let as_dictionary = UnitSetting::AsDictionary;
+    let mut item = |ui: &mut egui::Ui, unit: UnitSetting, text: String| {
+        if ui.radio(*current == unit, text).clicked() {
+            chosen = Some(unit);
+            ui.close();
+        }
+    };
+    item(
+        ui,
+        as_dictionary,
+        text_src::label(labels::preferences::AS_DICTIONARY_HAS_IT).to_string(),
+    );
+    for name in KNOWN_UNITS {
+        item(
+            ui,
+            UnitSetting::Unit(name.to_string()),
+            unit_display_name(name).to_string(),
+        );
+    }
+    chosen
 }
 
 /// How the dictionary's coordinates are scaled, for example "units: mm".
@@ -75,10 +135,9 @@ pub fn hovered_text(hovered: &Hovered) -> String {
     }
 }
 
-/// Draws the status bar. Returns true if the report counts were clicked (to open the
-/// reports panel).
-pub fn show_status_bar(ui: &mut egui::Ui, status: &StatusLine) -> bool {
-    let mut is_counts_clicked = false;
+/// Draws the status bar; what was clicked or chosen in it.
+pub fn show_status_bar(ui: &mut egui::Ui, status: &StatusLine) -> StatusBarChoice {
+    let mut choice = StatusBarChoice::default();
     ui.horizontal(|ui| {
         match status.file {
             Some(path) => {
@@ -90,16 +149,31 @@ pub fn show_status_bar(ui: &mut egui::Ui, status: &StatusLine) -> bool {
         }
         if let Some(scaling) = status.scaling {
             ui.separator();
-            match status.shown_in {
-                Some(unit) => ui.label(
-                    Message::new(status::bar::SHOWN_IN)
-                        .with("scaling", scaling_text(scaling))
-                        .with("unit", dialects::openfoam14::unit_display_name(unit))
-                        .resolve(),
-                ),
-                None => ui.label(scaling_text(scaling)),
-            };
+            let text = Message::new(status::bar::SHOWN_IN)
+                .with("scaling", scaling_text(scaling))
+                .with("unit", unit_display_name(status.shown_in))
+                .resolve();
+            let response = ui
+                .add(egui::Label::new(text).sense(egui::Sense::click()))
+                .help(help::status_bar::UNITS);
+            response.context_menu(|ui| {
+                choice.display_unit = unit_menu(ui, status.display_unit);
+            });
         }
+        ui.separator();
+        let response = ui
+            .add(
+                egui::Label::new(
+                    Message::new(status::bar::UP_AXIS)
+                        .with("axis", status.up_axis.label())
+                        .resolve(),
+                )
+                .sense(egui::Sense::click()),
+            )
+            .help(help::status_bar::UP_AXIS);
+        response.context_menu(|ui| {
+            choice.up_axis = up_axis_menu(ui, status.up_axis);
+        });
         if let Some(view) = status.view {
             ui.separator();
             ui.label(view);
@@ -135,14 +209,14 @@ pub fn show_status_bar(ui: &mut egui::Ui, status: &StatusLine) -> bool {
             .help(help::status_bar::SHOW_REPORTS)
             .clicked()
         {
-            is_counts_clicked = true;
+            choice.opens_reports = true;
         }
         if let Some(hovered) = status.hovered {
             ui.separator();
             ui.label(hovered_text(hovered));
         }
     });
-    is_counts_clicked
+    choice
 }
 
 #[cfg(test)]

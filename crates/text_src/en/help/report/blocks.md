@@ -59,13 +59,13 @@ direction fewer cells.
 tip: Refining both walls needs more cells
 
 Each wall and the core get cells of their own, so the direction needs at least the number
-given. Raise its cell count in the [[help::edit_block::WINDOW|Edit block window]].
+given. Raise its cell count in the [[help::edit_block::WINDOW|block editor]].
 
 ## refine_wall_needs_cells
 tip: Refining a wall needs more cells
 
 The wall and the core get cells of their own, so the direction needs at least the number
-given. Raise its cell count in the [[help::edit_block::WINDOW|Edit block window]].
+given. Raise its cell count in the [[help::edit_block::WINDOW|block editor]].
 
 ## linked_need_same_cells
 tip: Two directions of this block are linked and need the same cell count

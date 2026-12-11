@@ -381,3 +381,20 @@ fn the_keys_tab_binds_the_next_key_pressed() {
         "Esc cancels"
     );
 }
+
+#[test]
+fn lengths_are_always_shown_in_a_named_unit_metres_unless_one_is_named() {
+    let mut app = ViewportApp::default();
+    // A bare factor names no unit: metres, the default.
+    assert!(app.open_path(&Path::new(FIXTURES).join("variant_scale.blockMeshDict")));
+    assert_eq!(app.shown_unit(), "m");
+    assert_eq!(app.metres_per_unit(), 1.0);
+    // The dictionary's own unit.
+    assert!(app.open_path(&Path::new(FIXTURES).join("variant_units.blockMeshDict")));
+    assert_eq!(app.shown_unit(), "mm");
+    assert_eq!(app.metres_per_unit(), 0.001);
+    // One chosen beats both.
+    app.set_display_unit(project_storage::UnitSetting::Unit("cm".to_string()));
+    assert_eq!(app.shown_unit(), "cm");
+    assert_eq!(app.unit_label(), "cm");
+}

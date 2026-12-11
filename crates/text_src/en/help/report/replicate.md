@@ -1,4 +1,4 @@
-# Replicate and merge report explanations
+# Pattern and merge report explanations
 
 ## not_replicated
 tip: Nothing was copied
@@ -22,4 +22,4 @@ window]], or merge them all into one instead.
 ## replicate_source_gone
 tip: What was to be copied no longer exists
 
-It was undone, or deleted, while the Replicate window was open. Select it again.
+It was undone, or deleted, while the Pattern window was open. Select it again.

@@ -289,6 +289,10 @@ fn opposite_faces_imply_the_rest_and_shift_i_picks_it() {
 fn shift_on_a_legend_row_or_report_adds_its_faces_or_takes_them_out() {
     let ctx = egui::Context::default();
     let mut app = ViewportApp::default();
+    // The legend over the view, where the check below looks for it.
+    let _ = app
+        .session
+        .update_viewport_preferences(|p| p.shows_side_panel = false);
     let path = Path::new(FIXTURES).join("master.blockMeshDict");
     assert!(app.open_path(&path));
     app.reports_panel.is_open = false;
@@ -351,4 +355,60 @@ fn shift_on_a_legend_row_or_report_adds_its_faces_or_takes_them_out() {
     );
     app.focus_report(with_subject, true);
     assert_eq!(app.selection, before, "and takes out again");
+}
+
+#[test]
+fn a_box_over_the_view_catches_every_block_in_it_whatever_hides_their_back_corners() {
+    let ctx = egui::Context::default();
+    let app = app_with_open_fixture(&ctx);
+    assert_eq!(app.view_options.mode, DisplayMode::Surface);
+    let n_blocks = app.scene.elements_of(ElementKind::Block).len();
+    assert!(n_blocks > 0);
+    let whole_view = app.viewport_rect;
+    let caught =
+        app.scene
+            .elements_in_rect(PaneId::Main.index(), whole_view, ElementKind::Block, false);
+    assert_eq!(
+        caught.len(),
+        n_blocks,
+        "a block's back corners are hidden behind its own faces, but the block is seen"
+    );
+    // A box around only part of the view leaves the blocks it does not wholly enclose.
+    let corner = egui::Rect::from_min_size(whole_view.min, egui::vec2(40.0, 40.0));
+    assert!(
+        app.scene
+            .elements_in_rect(PaneId::Main.index(), corner, ElementKind::Block, false)
+            .is_empty()
+    );
+}
+
+#[test]
+fn which_blocks_a_box_catches_does_not_depend_on_where_the_camera_looks_from() {
+    let ctx = egui::Context::default();
+    let mut app = ViewportApp::default();
+    assert!(app.open_path(&Path::new(FIXTURES).join("master.blockMeshDict")));
+    app.reports_panel.is_open = false;
+    run_frames(&ctx, &mut app, 6);
+    let n_blocks = app.scene.elements_of(ElementKind::Block).len();
+    assert!(n_blocks > 1, "a model of several blocks");
+    for (k, eye) in [
+        DVec3::new(1.0, 0.8, 0.6),
+        DVec3::new(-0.7, 0.5, 1.0),
+        DVec3::new(0.2, -1.0, 0.4),
+        DVec3::new(0.0, 0.0, 1.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        app.panes.camera_mut(PaneId::Main).set_view_from(eye);
+        app.handle_action(InputAction::FitAll, &ctx);
+        run_frames_from(&ctx, &mut app, 100 + 10 * k, 8);
+        let caught = app.scene.elements_in_rect(
+            PaneId::Main.index(),
+            app.viewport_rect,
+            ElementKind::Block,
+            false,
+        );
+        assert_eq!(caught.len(), n_blocks, "looking from {eye}");
+    }
 }

@@ -1,10 +1,12 @@
 # Workflows
 
-_Last changed: 2026-12-02_
+_Last changed: 2026-12-08_
 
-Proposed ways through common tasks. The keys are those of the default keymap; every
-command is also in the menus. [Tools](tools.md) describes each tool in full. The pictures
-are taken by the program itself from the test dictionaries.
+Proposed ways through common tasks. New to the program? Start with the
+[tutorial](tutorial.md), which builds a small turbine from a single point. The keys are
+those of the default keymap; every command is also in the menus. [Tools](tools.md)
+describes each tool in full. The pictures are taken by the program itself from the test
+dictionaries.
 
 ## Create a basic mesh
 

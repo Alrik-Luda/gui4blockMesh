@@ -65,13 +65,19 @@ A value typed in the tool dialog
 Dragging a point while holding Ctrl
 
 ## create_block
-A new block and the Edit block window
+A new block and the block editor
 
 ## create_extrude
 Faces extruded
 
 ## edit_block
 Edit block with segments
+
+## edit_block_pending
+A count changed and not applied yet: the view previews it, Apply and Cancel wait below
+
+## element_point
+The Element section with a point picked: its position and what it is part of
 
 ## edit_face
 Edit face
@@ -125,7 +131,7 @@ Two cyclic sides that no longer match
 The Non-conformal couples window
 
 ## tools_replicate_polar
-Replicate, polar
+Pattern, polar
 
 ## tools_merge_points
 Merge points

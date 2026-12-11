@@ -71,7 +71,7 @@ impl ViewportApp {
     }
 
     /// The Split window.
-    pub(super) fn show_split_window(&mut self, ctx: &egui::Context) {
+    pub(super) fn show_split_window(&mut self, ctx: &egui::Context, dock: Option<&mut egui::Ui>) {
         let Some(mut window) = self.split_window.clone() else {
             return;
         };
@@ -91,13 +91,14 @@ impl ViewportApp {
         let name_problem = region_name_problem(&window.name);
         let is_merging = self.merges_coincident_points();
         let (mut is_open, mut is_applied, mut is_cancelled) = (true, false, false);
-        egui::Window::new(text_src::label(labels::split::SPLIT))
-            .id(egui::Id::new("split_window"))
-            .open(&mut is_open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
-            .show(ctx, |ui| {
+        super::side_panel::dialog_frame(
+            ctx,
+            dock,
+            text_src::label(labels::split::SPLIT),
+            egui::Id::new("split_window"),
+            &mut is_open,
+            egui::Align2::RIGHT_BOTTOM,
+            |ui| {
                 crate::ui::help::window_area(ui, text_src::help::split::WINDOW);
                 ui.label(
                     egui::RichText::new(text_src::label(
@@ -190,7 +191,8 @@ impl ViewportApp {
                         .clicked();
                     is_cancelled = ui.button(text_src::label(labels::common::CANCEL)).clicked();
                 });
-            });
+            },
+        );
         if !is_open || is_cancelled {
             self.split_window = None;
             return;

@@ -266,7 +266,8 @@ impl ModelScene {
 /// to select, edit (a patch or the default patch) or delete (a patch).
 pub fn show_legend(
     ctx: &egui::Context,
-    overlay: &mut OverlayLayout,
+    dock: Option<&mut egui::Ui>,
+    overlay: Option<&mut OverlayLayout>,
     region_rows: &[RegionRow],
     rows: &[LegendRow],
     groups: &[String],
@@ -276,143 +277,156 @@ pub fn show_legend(
         return None;
     }
     let id = egui::Id::new("patch_legend");
-    let place = overlay.place_area(ctx, id, OverlaySide::Information, OverlayEdge::Top);
     let mut clicked = None;
-    egui::Area::new(id).fixed_pos(place.min).show(ctx, |ui| {
-        crate::ui::help::window_area(ui, text_src::help::legend::WINDOW);
-        egui::Frame::popup(ui.style())
-            .multiply_with_opacity(0.9)
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                // Selectable labels would take the click for text selection, so a click on a
-                // patch name would not select its faces.
-                ui.style_mut().interaction.selectable_labels = false;
-                let warning_colour = severity_colour(ui.visuals(), Severity::Warning);
-                if !region_rows.is_empty() {
-                    let heading = if colours_by_region {
-                        text_src::label(labels::legend::REGIONS_COLOURING_FACES_F3)
-                    } else {
-                        text_src::label(labels::legend::REGIONS_F3_COLOURS_FACES_BY)
-                    };
-                    ui.label(egui::RichText::new(heading).small().weak());
-                    for row in region_rows {
-                        let response = ui
-                            .horizontal(|ui| {
-                                draw_swatch(ui, &[row.colour], false);
-                                ui.label(egui::RichText::new(&row.label).small().strong());
-                                ui.label(egui::RichText::new(&row.detail).small().weak());
-                            })
-                            .response
-                            .interact(egui::Sense::click());
-                        if response.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            if clicked.is_none() {
-                                clicked = Some(LegendEvent::HoverRegion(row.region.clone()));
-                            }
-                        }
-                        if response.help(help::legend::SELECT_REGION).clicked() {
-                            clicked = Some(LegendEvent::SelectRegion(row.region.clone()));
-                        }
+    let mut draw = |ui: &mut egui::Ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        // Selectable labels would take the click for text selection, so a click on a
+        // patch name would not select its faces.
+        ui.style_mut().interaction.selectable_labels = false;
+        let warning_colour = severity_colour(ui.visuals(), Severity::Warning);
+        if !region_rows.is_empty() {
+            let heading = if colours_by_region {
+                text_src::label(labels::legend::REGIONS_COLOURING_FACES_F3)
+            } else {
+                text_src::label(labels::legend::REGIONS_F3_COLOURS_FACES_BY)
+            };
+            ui.label(egui::RichText::new(heading).small().weak());
+            for row in region_rows {
+                let response = ui
+                    .horizontal(|ui| {
+                        draw_swatch(ui, &[row.colour], false);
+                        ui.label(egui::RichText::new(&row.label).small().strong());
+                        ui.label(egui::RichText::new(&row.detail).small().weak());
+                    })
+                    .response
+                    .interact(egui::Sense::click());
+                if response.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    if clicked.is_none() {
+                        clicked = Some(LegendEvent::HoverRegion(row.region.clone()));
                     }
-                    ui.separator();
-                    let heading = if colours_by_region {
-                        text_src::label(labels::legend::PATCHES_F3_COLOURS_FACES_BY)
-                    } else {
-                        text_src::label(labels::legend::PATCHES_COLOURING_FACES_F3)
-                    };
-                    ui.label(egui::RichText::new(heading).small().weak());
                 }
-                let (shown, n_hidden) = rows_to_show(rows);
-                let mut show_row = |ui: &mut egui::Ui, row: &LegendRow| {
-                    let response = ui
-                        .horizontal(|ui| {
-                            ui.add_space(14.0 * f32::from(row.depth));
-                            draw_swatch(ui, &row.colours, row.role == FaceRole::Loose);
-                            let label = egui::RichText::new(&row.label).small();
-                            ui.label(if row.is_warning {
-                                label.color(warning_colour)
-                            } else {
-                                label.strong()
-                            });
-                            ui.label(egui::RichText::new(&row.detail).small().weak());
-                        })
-                        .response
-                        .interact(egui::Sense::click());
-                    if response.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    let response = response.help(help::legend::SELECT_PATCH_FACES);
-                    if response.clicked() {
-                        clicked = Some(LegendEvent::Select(row.role.clone()));
-                    }
-                    response.context_menu(|ui| {
+                if response.help(help::legend::SELECT_REGION).clicked() {
+                    clicked = Some(LegendEvent::SelectRegion(row.region.clone()));
+                }
+            }
+            ui.separator();
+            let heading = if colours_by_region {
+                text_src::label(labels::legend::PATCHES_F3_COLOURS_FACES_BY)
+            } else {
+                text_src::label(labels::legend::PATCHES_COLOURING_FACES_F3)
+            };
+            ui.label(egui::RichText::new(heading).small().weak());
+        }
+        let (shown, n_hidden) = rows_to_show(rows);
+        let mut show_row = |ui: &mut egui::Ui, row: &LegendRow| {
+            let response = ui
+                .horizontal(|ui| {
+                    ui.add_space(14.0 * f32::from(row.depth));
+                    draw_swatch(ui, &row.colours, row.role == FaceRole::Loose);
+                    let label = egui::RichText::new(&row.label).small();
+                    ui.label(if row.is_warning {
+                        label.color(warning_colour)
+                    } else {
+                        label.strong()
+                    });
+                    ui.label(egui::RichText::new(&row.detail).small().weak());
+                })
+                .response
+                .interact(egui::Sense::click());
+            if response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let response = response.help(help::legend::SELECT_PATCH_FACES);
+            if response.clicked() {
+                clicked = Some(LegendEvent::Select(row.role.clone()));
+            }
+            response.context_menu(|ui| {
+                if ui
+                    .button(text_src::label(labels::legend::SELECT_FACES))
+                    .clicked()
+                {
+                    clicked = Some(LegendEvent::Select(row.role.clone()));
+                }
+                match row.role {
+                    FaceRole::Patch(_) => {
                         if ui
-                            .button(text_src::label(labels::legend::SELECT_FACES))
+                            .button(text_src::label(labels::legend::EDIT_PATCH))
                             .clicked()
                         {
-                            clicked = Some(LegendEvent::Select(row.role.clone()));
+                            clicked = Some(LegendEvent::Edit(row.role.clone()));
                         }
-                        match row.role {
-                            FaceRole::Patch(_) => {
-                                if ui
-                                    .button(text_src::label(labels::legend::EDIT_PATCH))
-                                    .clicked()
-                                {
-                                    clicked = Some(LegendEvent::Edit(row.role.clone()));
-                                }
-                                ui.menu_button(
-                                    text_src::label(labels::common::ASSIGN_GROUP),
-                                    |ui| {
-                                        if let Some(group) = group_menu_items(ui, groups) {
-                                            clicked = Some(LegendEvent::AssignGroup(
-                                                row.role.clone(),
-                                                group,
-                                            ));
-                                        }
-                                    },
-                                );
-                                if ui
-                                    .button(text_src::label(labels::common::NEW_GROUP))
-                                    .clicked()
-                                {
-                                    clicked = Some(LegendEvent::NewGroup(row.role.clone()));
-                                }
-                                if ui
-                                    .button(text_src::label(labels::legend::DELETE_PATCH))
-                                    .clicked()
-                                {
-                                    clicked = Some(LegendEvent::Delete(row.role.clone()));
-                                }
+                        ui.menu_button(text_src::label(labels::common::ASSIGN_GROUP), |ui| {
+                            if let Some(group) = group_menu_items(ui, groups) {
+                                clicked = Some(LegendEvent::AssignGroup(row.role.clone(), group));
                             }
-                            FaceRole::DefaultPatch => {
-                                if ui
-                                    .button(text_src::label(labels::legend::EDIT_DEFAULT_PATCH))
-                                    .clicked()
-                                {
-                                    clicked = Some(LegendEvent::Edit(row.role.clone()));
-                                }
-                            }
-                            FaceRole::Internal | FaceRole::Loose | FaceRole::Group(_) => {}
+                        });
+                        if ui
+                            .button(text_src::label(labels::common::NEW_GROUP))
+                            .clicked()
+                        {
+                            clicked = Some(LegendEvent::NewGroup(row.role.clone()));
                         }
-                    });
-                };
-                for row in shown.iter().filter(|r| r.is_patch) {
-                    show_row(ui, row);
-                }
-                if n_hidden > 0 {
-                    let text = Message::new(status::legend::MORE_PATCHES)
-                        .with_text(
-                            "patches",
-                            Message::new(report::count::MORE_PATCHES).with("n", n_hidden),
-                        )
-                        .resolve();
-                    ui.label(egui::RichText::new(text).small().weak());
-                }
-                for row in shown.iter().filter(|r| !r.is_patch) {
-                    show_row(ui, row);
+                        if ui
+                            .button(text_src::label(labels::legend::DELETE_PATCH))
+                            .clicked()
+                        {
+                            clicked = Some(LegendEvent::Delete(row.role.clone()));
+                        }
+                    }
+                    FaceRole::DefaultPatch => {
+                        if ui
+                            .button(text_src::label(labels::legend::EDIT_DEFAULT_PATCH))
+                            .clicked()
+                        {
+                            clicked = Some(LegendEvent::Edit(row.role.clone()));
+                        }
+                    }
+                    FaceRole::Internal | FaceRole::Loose | FaceRole::Group(_) => {}
                 }
             });
-    });
+        };
+        for row in shown.iter().filter(|r| r.is_patch) {
+            show_row(ui, row);
+        }
+        if n_hidden > 0 {
+            let text = Message::new(status::legend::MORE_PATCHES)
+                .with_text(
+                    "patches",
+                    Message::new(report::count::MORE_PATCHES).with("n", n_hidden),
+                )
+                .resolve();
+            ui.label(egui::RichText::new(text).small().weak());
+        }
+        for row in shown.iter().filter(|r| !r.is_patch) {
+            show_row(ui, row);
+        }
+    };
+    match dock {
+        // In the side panel: the same rows at the panel's text size, not the small print of
+        // an overlay.
+        Some(ui) => {
+            ui.push_id(id, |ui| {
+                crate::ui::help::window_area(ui, text_src::help::legend::WINDOW);
+                let body = ui.style().text_styles.get(&egui::TextStyle::Body).cloned();
+                if let Some(body) = body {
+                    ui.style_mut()
+                        .text_styles
+                        .insert(egui::TextStyle::Small, body);
+                }
+                draw(ui);
+            });
+        }
+        None => {
+            let place = overlay?.place_area(ctx, id, OverlaySide::Information, OverlayEdge::Top);
+            egui::Area::new(id).fixed_pos(place.min).show(ctx, |ui| {
+                crate::ui::help::window_area(ui, text_src::help::legend::WINDOW);
+                egui::Frame::popup(ui.style())
+                    .multiply_with_opacity(0.9)
+                    .show(ui, |ui| draw(ui));
+            });
+        }
+    }
     clicked
 }
 

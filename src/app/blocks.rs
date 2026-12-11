@@ -160,6 +160,8 @@ impl ViewportApp {
                     typed: extruded.depth / factor,
                 });
             }
+            self.is_editor_pending = false;
+            self.extrusion_picks = Some(self.selection.clone());
         }
         if extruded.n_internal > 0 {
             self.notices.post(

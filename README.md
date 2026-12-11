@@ -1,6 +1,6 @@
 # gui4blockMesh
 
-_Last changed: 2026-12-02_
+_Last changed: 2026-12-08_
 
 A graphical editor for OpenFOAM `blockMeshDict` files. Open an existing dictionary or start
 from a template, build and shape blocks with the mouse, set cell counts, grading and
@@ -45,6 +45,7 @@ What works today, what is coming and what is not planned:
 
 - [Getting started](docs/user/getting-started.md): installing, opening, exporting
 - [Workflows](docs/user/workflows.md): step-by-step ways to build common meshes
+- [Tutorial: a small turbine](docs/user/tutorial.md): a first walk through the program
 - [Tools](docs/user/tools.md): every tool and window, with its commands
 - [Reference](docs/user/reference.md): the full text of every window and command
 - [Glossary](docs/user/glossary.md): the words of blockMesh and of the program

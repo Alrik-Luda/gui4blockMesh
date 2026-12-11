@@ -20,8 +20,6 @@ New group
 ## new_patch
 New patch…
 
-## assign_patch
-Assign patch
 
 ## inlet
 inlet

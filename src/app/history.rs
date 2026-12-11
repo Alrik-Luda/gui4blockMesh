@@ -267,6 +267,7 @@ impl ViewportApp {
         self.request_geometry();
         if let Some((scene, checks)) = result.refreshed {
             self.scene = scene;
+            self.grading_preview = None;
             self.reports.replace_source(ReportSource::Check, checks);
             self.reports_panel.clear_selection();
             self.highlight = Highlight::default();

@@ -74,6 +74,9 @@ on the left
 ## controls
 Controls
 
+## interface_size
+Interface size
+
 ## gizmo_size
 Gizmo size
 

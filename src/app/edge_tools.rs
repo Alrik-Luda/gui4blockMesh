@@ -13,7 +13,7 @@
 //! `relations.rs`).
 
 use glam::{DVec2, DVec3};
-use mesh_model::{LineShape, ModelCommand, RelationKind, VertexId};
+use mesh_model::{LineShape, ModelCommand, VertexId};
 
 use super::ViewportApp;
 use super::live_preview::LivePreview;
@@ -85,7 +85,7 @@ enum EdgeMenuChoice {
     Delete,
     Flip,
     /// Add a relation between the picks.
-    AddRelation(RelationKind),
+    AddRelation(super::relations::RelationButton),
     LockInPlace,
     Unlock,
     ShowRelations,
@@ -341,7 +341,7 @@ impl ViewportApp {
     }
 
     /// The Project edges window.
-    pub(super) fn show_project_window(&mut self, ctx: &egui::Context) {
+    pub(super) fn show_project_window(&mut self, ctx: &egui::Context, dock: Option<&mut egui::Ui>) {
         let names: Vec<String> = self.document.as_ref().map_or_else(Vec::new, |d| {
             d.model
                 .settings()
@@ -355,13 +355,14 @@ impl ViewportApp {
             return;
         };
         let (mut is_open, mut is_applied, mut is_cancelled) = (true, false, false);
-        egui::Window::new(text_src::label(labels::edge_tools::PROJECT_EDGES))
-            .id(egui::Id::new("project_edges_window"))
-            .open(&mut is_open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(ctx, |ui| {
+        super::side_panel::dialog_frame(
+            ctx,
+            dock,
+            text_src::label(labels::edge_tools::PROJECT_EDGES),
+            egui::Id::new("project_edges_window"),
+            &mut is_open,
+            egui::Align2::CENTER_CENTER,
+            |ui| {
                 crate::ui::help::window_area(ui, text_src::help::edge_shape::PROJECT_WINDOW);
                 ui.label(
                     egui::RichText::new(
@@ -435,7 +436,8 @@ impl ViewportApp {
                         .clicked();
                     is_cancelled = ui.button(text_src::label(labels::common::CANCEL)).clicked();
                 });
-            });
+            },
+        );
         if !is_open || is_cancelled {
             self.edge_tools.project_window = None;
             return;
@@ -866,7 +868,7 @@ impl ViewportApp {
                 .and_then(|d| edge_shape(&d.model, a, b))
                 .map(|(_, _, s)| s)
         });
-        let kinds = self.applicable_relation_kinds();
+        let kinds = self.applicable_relation_buttons();
         let mut choice = None;
         let shown = response.context_menu(|ui| match (&handle, &shape) {
             (Some(_), Some(shape)) if interior_points(shape).is_some() => {
@@ -994,7 +996,7 @@ impl ViewportApp {
             EdgeMenuChoice::Shape(shape_choice) => self.shape_edges(&edges, shape_choice),
             EdgeMenuChoice::CopyToMatching => self.copy_edge_shape(),
             EdgeMenuChoice::EditEdge => self.open_edge_window(),
-            EdgeMenuChoice::AddRelation(kind) => self.add_relation(kind),
+            EdgeMenuChoice::AddRelation(button) => self.add_relation_button(button),
             EdgeMenuChoice::LockInPlace => self.lock_picked_in_place(),
             EdgeMenuChoice::Unlock => self.unlock_picked(),
             EdgeMenuChoice::ShowRelations => {
