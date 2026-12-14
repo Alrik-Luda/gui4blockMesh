@@ -181,20 +181,26 @@ face, then the block between the two faces:
 
 5. Press `Alt+B` (Mesh > Create > Block): the block between the two faces appears.
 6. Shape its four edges along the flow, which follow the cap and the shroud, with
-   Mesh > Edit edge…, Arc **By** a point on it:
+   Mesh > Edit edge…, Arc. Use relations to make the edge from (17 0 17) tangent
+   to the core block's edge in the same plane. Select the core block's edge from
+   (0 0 0) to (17 0 17) first, then select the edge from (17 0 17) to (40 0 60).
+7. Create a temporary reference edge between (0 0 0) and (15 15 21.21) using `Alt+E`.
+   Since the face this line intersects is already complete and saved by its points,
+   nothing affects the already created face. Use this new edge to set the edge from
+   (15 15 21.21) to (28.28 28.28 60) tangent to the reference edge. Then delete the
+   reference edge.
+8. To maintain a constant cross-section along the flow path, set the third block's
+   shroud edges manually. Mesh > Edit edge…, Arc **By** a point on it:
 
    | Edge | Point on it |
    |---|---|
-   | 17 0 17 to 40 0 60, over the cap | 35.66 0 40 |
-   | 15 15 21.21 to the hub at 45° | 25.22 25.22 40 |
    | 50 0 0 to 64.03 0 60, the shroud | 58.08 0 30 |
    | the wall at 45° to the shroud at 45° | 41.07 41.07 30 |
 
 ![The block over the cap, shaped](images/workflow/turbine-11-cap.png)
 
 The shroud widens over the cap as the hub grows, so that the flow area stays that of the
-pipe. These four edges keep their typed points: an arc only tangent to the cone or the
-pipe wall would miss the shroud's shape by several millimetres.
+pipe.
 
 ### 10. The cells of the quarter
 
