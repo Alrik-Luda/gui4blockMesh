@@ -14,6 +14,12 @@ live
 ## check_while_dragging
 Check while dragging
 
+## typed_tool_values
+Typed tool values
+
+## apply_at_once
+apply at once
+
 ## typed_or_snapped
 typed or snapped
 
@@ -188,3 +194,27 @@ turntable, Y up
 
 ## turntable_z_up
 turntable, Z up
+
+## face_aspect_ratio_limit
+Area relations: largest aspect ratio
+
+## face_corner_angle_limit
+Area relations: smallest corner angle
+
+## variables_on_export
+Variables on export
+
+## export_with_variables
+Write the variables
+
+## export_numbers_only
+Write numbers only
+
+## comments_on_export
+Comments on export
+
+## export_with_comments
+Write steps and relations as comments
+
+## export_without_comments
+Leave the program's own comments out

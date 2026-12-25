@@ -424,3 +424,186 @@ fn a_flipped_relation_keeps_its_way_through_the_file() {
         .unwrap();
     assert!(read.model.settings().relations[0].is_flipped);
 }
+
+#[test]
+fn reference_planes_and_axes_are_written_in_dictionary_units_and_read_back() {
+    let mut model = box_model();
+    let mut settings = model.settings().clone();
+    settings.references = vec![
+        Reference::plane("inletPlane", DVec3::new(2e-3, 0.0, 0.0), DVec3::X).unwrap(),
+        Reference::axis("Axis1", DVec3::new(0.0, 0.5e-3, 0.0), DVec3::Z * 2.0).unwrap(),
+    ];
+    ModelCommand::set_settings(settings)
+        .apply(&mut model)
+        .unwrap();
+    let written = OpenFoam14.write(&model, &ExportOptions::default()).unwrap();
+    for expected in [
+        "// gui4blockMesh reference plane inletPlane (2 0 0) (1 0 0)",
+        "// gui4blockMesh reference axis Axis1 (0 0.5 0) (0 0 1)",
+    ] {
+        assert!(
+            written.text.contains(expected),
+            "{expected}\nin\n{}",
+            written.text
+        );
+    }
+    let back = OpenFoam14
+        .read(&written.text, &foam_dict::NoIncludes)
+        .unwrap()
+        .model;
+    let references = &back.settings().references;
+    assert_eq!(references.len(), 2);
+    assert_eq!(references[0].name, "inletPlane");
+    assert!((references[0].origin() - DVec3::new(2e-3, 0.0, 0.0)).length() < 1e-12);
+    assert!(!references[1].is_plane());
+    assert_eq!(references[1].direction(), DVec3::Z);
+}
+
+#[test]
+fn a_reference_with_a_zero_direction_or_a_taken_name_is_skipped_and_said() {
+    let text = format!(
+        "{BOX}
+// gui4blockMesh reference plane p1 (0 0 0) (0 0 0)
+// gui4blockMesh reference axis a1 (0 0 0) (1 0 0)
+// gui4blockMesh reference plane a1 (0 0 0) (0 1 0)"
+    );
+    let read = OpenFoam14.read(&text, &foam_dict::NoIncludes).unwrap();
+    assert_eq!(read.model.settings().references.len(), 1);
+    assert_eq!(
+        read.issues
+            .iter()
+            .filter(|i| i.message.resolve().contains("reference"))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn points_kept_on_a_reference_plane_are_written_with_its_name_and_read_back() {
+    let mut model = box_model();
+    let mut settings = model.settings().clone();
+    settings.references = vec![Reference::plane("floor", DVec3::ZERO, DVec3::Z).unwrap()];
+    settings.relations = vec![Relation::on_plane(
+        "floor",
+        vec![point(&model, 0), point(&model, 1)],
+    )];
+    ModelCommand::set_settings(settings)
+        .apply(&mut model)
+        .unwrap();
+    let written = OpenFoam14.write(&model, &ExportOptions::default()).unwrap();
+    assert!(
+        written
+            .text
+            .contains("// gui4blockMesh relation on-plane floor 0 1"),
+        "{}",
+        written.text
+    );
+    let read = OpenFoam14
+        .read(&written.text, &foam_dict::NoIncludes)
+        .unwrap();
+    let relation = &read.model.settings().relations[0];
+    assert_eq!(relation.kind, RelationKind::OnPlane);
+    assert_eq!(relation.plane.as_deref(), Some("floor"));
+    assert_eq!(relation.points.len(), 2);
+}
+
+#[test]
+fn dimensions_are_written_lengths_in_units_angles_in_degrees_and_read_back() {
+    let mut model = box_model();
+    let mut settings = model.settings().clone();
+    settings.relations = vec![
+        Relation::new(
+            RelationKind::Distance,
+            vec![],
+            vec![point(&model, 0), point(&model, 6)],
+        )
+        .with_value(2.5e-3),
+        Relation::new(
+            RelationKind::DistanceAlong(Axis::X),
+            vec![],
+            vec![point(&model, 0), point(&model, 1)],
+        )
+        .with_value(-2e-3),
+        Relation::new(
+            RelationKind::Angle,
+            vec![line(&model, 0, 3), line(&model, 3, 2)],
+            vec![],
+        )
+        .with_value(std::f64::consts::FRAC_PI_2),
+    ];
+    ModelCommand::set_settings(settings)
+        .apply(&mut model)
+        .unwrap();
+    let written = OpenFoam14.write(&model, &ExportOptions::default()).unwrap();
+    for expected in [
+        "// gui4blockMesh relation distance 2.5 0 6",
+        "// gui4blockMesh relation distance-x -2 0 1",
+        "// gui4blockMesh relation angle 90 ",
+    ] {
+        assert!(
+            written.text.contains(expected),
+            "{expected}\n{}",
+            written.text
+        );
+    }
+    let read = OpenFoam14
+        .read(&written.text, &foam_dict::NoIncludes)
+        .unwrap();
+    let relations = &read.model.settings().relations;
+    assert_eq!(relations.len(), 3);
+    assert!((relations[0].value - 2.5e-3).abs() < 1e-12);
+    assert!((relations[1].value + 2e-3).abs() < 1e-12);
+    assert!((relations[2].value - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+}
+
+#[test]
+fn areas_are_written_in_square_units_and_ratios_bare_and_read_back() {
+    let mut model = box_model();
+    let face = |model: &BlockMeshModel, indices: [usize; 4]| -> Vec<VertexId> {
+        indices.iter().map(|i| point(model, *i)).collect()
+    };
+    let mut settings = model.settings().clone();
+    let two_faces: Vec<VertexId> =
+        [face(&model, [0, 3, 7, 4]), face(&model, [1, 2, 6, 5])].concat();
+    settings.relations = vec![
+        Relation::new(RelationKind::FixedArea, vec![], face(&model, [0, 1, 2, 3]))
+            .with_value(2.5e-6),
+        Relation::new(RelationKind::EqualArea, vec![], two_faces.clone()),
+        Relation::new(RelationKind::AreaRatio, vec![], two_faces).with_value(1.5),
+        Relation::new(
+            RelationKind::LengthRatio,
+            vec![line(&model, 0, 3), line(&model, 3, 2)],
+            vec![],
+        )
+        .with_value(2.0),
+    ];
+    ModelCommand::set_settings(settings.clone())
+        .apply(&mut model)
+        .unwrap();
+    let written = OpenFoam14.write(&model, &ExportOptions::default()).unwrap();
+    for expected in [
+        "// gui4blockMesh relation fixed-area 2.5 0 1 2 3",
+        "// gui4blockMesh relation equal-area 0 3 7 4 1 2 6 5",
+        "// gui4blockMesh relation area-ratio 1.5 0 3 7 4 1 2 6 5",
+        "// gui4blockMesh relation length-ratio 2 ",
+    ] {
+        assert!(
+            written.text.contains(expected),
+            "{expected}\n{}",
+            written.text
+        );
+    }
+    let read = OpenFoam14
+        .read(&written.text, &foam_dict::NoIncludes)
+        .unwrap();
+    let relations = &read.model.settings().relations;
+    assert_eq!(relations.len(), 4, "{:?}", read.issues);
+    assert!((relations[0].value - 2.5e-6).abs() < 1e-18);
+    assert_eq!(relations[1].points.len(), 8);
+    assert!((relations[2].value - 1.5).abs() < 1e-15);
+    assert!((relations[3].value - 2.0).abs() < 1e-15);
+    for (read, wrote) in relations.iter().zip(&settings.relations) {
+        assert_eq!(read.kind, wrote.kind);
+        assert_eq!(read.edges.len(), wrote.edges.len());
+    }
+}

@@ -32,6 +32,8 @@ pub(crate) fn collect_issues(model: &BlockMeshModel, plan: &ExportPlan) -> Vec<I
     super::grading_checks::check_grading_values(model, plan, &mut issues);
     super::grading_checks::check_steep_grading(model, plan, &mut issues);
     super::grading_checks::check_cell_size_jumps(model, plan, &mut issues);
+    super::quality_checks::check_symmetry_planes(model, &mut issues);
+    super::quality_checks::check_aspect_ratio(model, plan, &mut issues);
     issues
 }
 

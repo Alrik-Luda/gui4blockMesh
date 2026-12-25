@@ -427,31 +427,10 @@ pub(crate) fn report_family(id: HelpId) -> &'static str {
         .unwrap_or_default()
 }
 
-/// The heading of a family of report explanations in the contents.
+/// The heading of a family of report explanations in the contents: its own, else the
+/// general one.
 pub(crate) fn report_family_label(family: &str) -> text_src::LabelId {
-    match family {
-        "check" => labels::help_window::REPORTS_CHECK,
-        "import" => labels::help_window::REPORTS_IMPORT,
-        "geometry" => labels::help_window::REPORTS_GEOMETRY,
-        "program" => labels::help_window::REPORTS_PROGRAM,
-        "export" => labels::help_window::REPORTS_EXPORT,
-        "relations" => labels::help_window::REPORTS_RELATIONS,
-        "patches" => labels::help_window::REPORTS_PATCHES,
-        "subdivide" => labels::help_window::REPORTS_SUBDIVIDE,
-        "blocks" => labels::help_window::REPORTS_BLOCKS,
-        "edges" => labels::help_window::REPORTS_EDGES,
-        "replicate" => labels::help_window::REPORTS_REPLICATE,
-        "create" => labels::help_window::REPORTS_CREATE,
-        "extrude" => labels::help_window::REPORTS_EXTRUDE,
-        "templates" => labels::help_window::REPORTS_TEMPLATES,
-        "split" => labels::help_window::REPORTS_SPLIT,
-        "history" => labels::help_window::REPORTS_HISTORY,
-        "transform" => labels::help_window::REPORTS_TRANSFORM,
-        "keys" => labels::help_window::REPORTS_KEYS,
-        "tools" => labels::help_window::REPORTS_TOOLS,
-        "edit" => labels::help_window::REPORTS_EDIT,
-        _ => labels::help_window::REPORTS,
-    }
+    text_src::report_family_heading(family).unwrap_or(labels::help_window::REPORTS)
 }
 
 /// Draws one entry: its heading, where a command is found, the hint and the body, with the
@@ -481,6 +460,13 @@ fn show_entry(ui: &mut egui::Ui, keymap: &Keymap, message: &HelpMessage) -> Opti
     for text in [hint, body].into_iter().flatten() {
         ui.add_space(8.0);
         if let Some(link) = show_text(ui, keymap, &text) {
+            followed = Some(link);
+        }
+    }
+    if let Some(needs) = text_src::needs(id) {
+        ui.add_space(8.0);
+        ui.strong(text_src::label(labels::help_window::NEEDS));
+        if let Some(link) = show_text(ui, keymap, needs) {
             followed = Some(link);
         }
     }
@@ -595,6 +581,11 @@ mod tests {
     #[test]
     fn a_command_link_shows_the_menu_label_and_the_key_in_use() {
         let ctx = egui::Context::default();
+        // On macOS egui names keys by symbols (⌘) only if the font has them, so the context
+        // needs its fonts, which the first frame loads.
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .textures_delta
+            .clear();
         let keymap = Keymap::default();
         let words = command_words(&ctx, Some(&keymap), text_src::help::command::help::SHOW);
         assert!(words.starts_with(text_src::label(labels::menu::help::SHOW)));

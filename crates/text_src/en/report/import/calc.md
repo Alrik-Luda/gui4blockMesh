@@ -70,3 +70,12 @@ invalid number `{text}`
 
 ## cross_needs_vectors
 `{op}` needs two vectors (it is the cross product; use pow() for powers)
+
+## whole_too_large
+a whole number here is larger than OpenFOAM can hold (2147483647); write it with a decimal point
+
+## remainder_of_decimals
+`%` works on whole numbers only; use fmod(a, b) for decimals
+
+## mixed_numbers
+`std::{name}` needs two numbers of one kind, both whole or both decimal

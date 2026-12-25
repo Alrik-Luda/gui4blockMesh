@@ -105,7 +105,7 @@ pub(super) fn check_steep_grading(
                     message: Message::new(report::check::STEEP_GRADING)
                         .with("block", written.id)
                         .with("direction", direction + 1)
-                        .with("steepest", format!("{:.2}", steepest))
+                        .with("steepest", text_src::numbers::decimals(steepest, 2))
                         .with("limit", STEEP_GRADING_FACTOR),
                 });
             }
@@ -197,7 +197,7 @@ pub(super) fn check_cell_size_jumps(
             kind: IssueKind::CellSizeJump,
             subject: Some(ElementKey::Block(larger)),
             message: Message::new(report::check::CELL_SIZE_JUMP)
-                .with("factor", format!("{:.2}", factor))
+                .with("factor", text_src::numbers::decimals(factor, 2))
                 .with("smaller", smaller)
                 .with("larger", larger)
                 .with("point", plan.label(corner)),

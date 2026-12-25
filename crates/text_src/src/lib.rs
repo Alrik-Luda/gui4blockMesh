@@ -21,6 +21,7 @@
 //! here.
 
 mod links;
+pub mod numbers;
 mod template;
 
 #[cfg(test)]
@@ -34,7 +35,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub(crate) struct RawEntry {
     /// The body: the text, or a help entry's full documentation; empty if there is none.
     pub(crate) body: &'static str,
-    /// The fields (`tip`, `hint`, `count`, `one`, `other`).
+    /// The fields (`tip`, `hint`, `needs`, `count`, `one`, `other`).
     pub(crate) fields: &'static [(&'static str, &'static str)],
 }
 
@@ -82,16 +83,19 @@ pub enum Language {
     /// English, the language the ids are defined in.
     #[default]
     English,
+    /// German.
+    German,
 }
 
 impl Language {
     /// Every language, in the order the preferences list them.
-    pub const ALL: [Language; 1] = [Language::English];
+    pub const ALL: [Language; 2] = [Language::English, Language::German];
 
     /// The code of its folder and of the settings file, such as `en`.
     pub fn code(self) -> &'static str {
         match self {
             Language::English => "en",
+            Language::German => "de",
         }
     }
 
@@ -99,6 +103,7 @@ impl Language {
     pub fn native_name(self) -> &'static str {
         match self {
             Language::English => "English",
+            Language::German => "Deutsch",
         }
     }
 
@@ -160,9 +165,6 @@ macro_rules! id_type {
         pub struct $name(pub(crate) &'static str);
 
         impl $name {
-            /// The category of its folder.
-            pub const CATEGORY: &'static str = $category;
-
             /// The stable key, such as `report.create.block_exists`, for storing the id.
             pub const fn key(self) -> &'static str {
                 self.0
@@ -514,11 +516,12 @@ impl HelpMessage {
 
     /// The tip: a few words shown on mouse-over.
     pub fn tip(&self) -> String {
-        self.fill(
-            entry(language(), self.id.0)
-                .field("tip")
-                .unwrap_or_default(),
-        )
+        self.tip_in(language())
+    }
+
+    /// [`Self::tip`] in `language`, whatever language is set.
+    pub fn tip_in(&self, language: Language) -> String {
+        self.fill(entry(language, self.id.0).field("tip").unwrap_or_default())
     }
 
     /// The hint: longer usage advice shown when the pointer rests, if it has one.
@@ -530,7 +533,12 @@ impl HelpMessage {
 
     /// The full documentation, if it has one.
     pub fn full(&self) -> Option<String> {
-        let body = entry(language(), self.id.0).body;
+        self.full_in(language())
+    }
+
+    /// [`Self::full`] in `language`, whatever language is set.
+    pub fn full_in(&self, language: Language) -> Option<String> {
+        let body = entry(language, self.id.0).body;
         (!body.is_empty()).then(|| self.fill(body))
     }
 
@@ -598,7 +606,13 @@ pub fn text(id: impl TextId) -> String {
 /// The label `id` in the language set now. Labels that take values are resolved as a
 /// [`Message`].
 pub fn label(id: LabelId) -> &'static str {
-    let found = entry(language(), id.0);
+    label_in(id, language())
+}
+
+/// [`label`] in `language`, whatever language is set: for files written in a language of
+/// their own, such as the German user documentation.
+pub fn label_in(id: LabelId, language: Language) -> &'static str {
+    let found = entry(language, id.0);
     debug_assert!(
         found.field("count").is_none() && template::placeholder_names(found.body).is_empty(),
         "{} takes values; resolve it as a Message",
@@ -609,7 +623,12 @@ pub fn label(id: LabelId) -> &'static str {
 
 /// The tip of `id`: a few words shown on mouse-over.
 pub fn tip(id: HelpId) -> &'static str {
-    let found = entry(language(), id.0).field("tip").unwrap_or_default();
+    tip_in(id, language())
+}
+
+/// [`tip`] in `language`, whatever language is set.
+pub fn tip_in(id: HelpId, language: Language) -> &'static str {
+    let found = entry(language, id.0).field("tip").unwrap_or_default();
     debug_assert!(
         template::placeholder_names(found).is_empty(),
         "{} takes values; resolve it as a HelpMessage",
@@ -620,12 +639,33 @@ pub fn tip(id: HelpId) -> &'static str {
 
 /// The title of `id`, the term a glossary entry explains, if it has one.
 pub fn title(id: HelpId) -> Option<&'static str> {
-    entry(language(), id.0).field("title")
+    title_in(id, language())
+}
+
+/// [`title`] in `language`, whatever language is set.
+pub fn title_in(id: HelpId, language: Language) -> Option<&'static str> {
+    entry(language, id.0).field("title")
 }
 
 /// The hint of `id`: longer usage advice shown when the pointer rests, if it has one.
 pub fn hint(id: HelpId) -> Option<&'static str> {
-    entry(language(), id.0).field("hint")
+    hint_in(id, language())
+}
+
+/// [`hint`] in `language`, whatever language is set.
+pub fn hint_in(id: HelpId, language: Language) -> Option<&'static str> {
+    entry(language, id.0).field("hint")
+}
+
+/// What the tool of `id` needs to do anything, now and as a step of the step tree, if it is
+/// a tool that says so.
+pub fn needs(id: HelpId) -> Option<&'static str> {
+    needs_in(id, language())
+}
+
+/// [`needs`] in `language`, whatever language is set.
+pub fn needs_in(id: HelpId, language: Language) -> Option<&'static str> {
+    entry(language, id.0).field("needs")
 }
 
 /// The full documentation of `id`, if it has one.
@@ -637,6 +677,19 @@ pub fn full(id: HelpId) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_family_of_report_explanations_has_its_heading() {
+        for (family, heading) in [
+            ("check", labels::help_window::REPORTS_CHECK),
+            ("import", labels::help_window::REPORTS_IMPORT),
+            ("replicate", labels::help_window::REPORTS_REPLICATE),
+            ("edit", labels::help_window::REPORTS_EDIT),
+        ] {
+            assert_eq!(report_family_heading(family), Some(heading));
+        }
+        assert_eq!(report_family_heading("no_such_family"), None);
+    }
 
     #[test]
     fn the_example_of_each_category_reads_as_before() {
@@ -655,10 +708,12 @@ mod tests {
     }
 
     #[test]
-    fn english_is_the_only_language_and_the_default() {
-        assert_eq!(Language::ALL, [Language::English]);
+    fn english_is_the_default_and_every_language_has_a_folder() {
+        assert_eq!(Language::ALL, [Language::English, Language::German]);
         assert_eq!(Language::from_code("en"), Some(Language::English));
-        assert_eq!(Language::from_code("de"), None);
+        assert_eq!(Language::from_code("de"), Some(Language::German));
+        assert_eq!(Language::from_code("fr"), None);
+        assert_eq!(Language::default(), Language::English);
         set_language(Language::English);
         assert_eq!(language(), Language::English);
         for language in Language::ALL {
@@ -668,6 +723,27 @@ mod tests {
             );
             assert!(table(language.code()).is_some());
         }
+    }
+
+    #[test]
+    fn german_has_every_text_but_the_crash_report() {
+        // Looked up directly: the language set is shared by the tests running alongside.
+        let german = |key: &str| entry(Language::German, key).body;
+        assert_eq!(german(labels::common::APPLY.0), "Anwenden");
+        assert_eq!(german(labels::menu::FILE.0), "Datei");
+        assert_eq!(
+            german(report::create::BLOCK_EXISTS.0),
+            "Dieser Block existiert bereits."
+        );
+        assert!(entry_in(Language::German, status::bar::NO_DICTIONARY.0).is_some());
+        assert!(entry_in(Language::German, help::glossary::BLOCK.0).is_some());
+        // The crash report goes to files and the terminal, always in English.
+        assert!(entry_in(Language::German, report::crash::STOPPED.0).is_none());
+        let message = Message::new(labels::element::POINTS).with("n", 3);
+        assert_eq!(message.resolve_in(Language::German), "Punkte (3)");
+        assert_eq!(message.resolve_in(Language::English), "Points (3)");
+        let counted = Message::new(report::count::BLOCKS).with("n", 2);
+        assert_eq!(counted.resolve_in(Language::German), "2 Blöcke");
     }
 
     #[test]

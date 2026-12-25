@@ -22,7 +22,11 @@ fn a_template_inserts_where_asked_in_one_undo_step() {
         "the new blocks"
     );
     let model = &app.document().unwrap().model;
-    assert!(model.patch("ends").is_some() && model.patch("walls").is_some());
+    assert!(
+        ["inlet", "outlet", "wall"]
+            .iter()
+            .all(|name| model.patch(name).is_some())
+    );
     let errors = crate::project::check_reports(model)
         .into_iter()
         .filter(|r| r.severity == Severity::Error)
@@ -31,7 +35,7 @@ fn a_template_inserts_where_asked_in_one_undo_step() {
     app.handle_action(InputAction::Undo, &ctx);
     let _ = wait_until_idle(&ctx, &mut app, 20);
     assert_eq!(n_blocks(&app), 1);
-    assert!(app.document().unwrap().model.patch("ends").is_none());
+    assert!(app.document().unwrap().model.patch("wall").is_none());
 }
 
 #[test]
@@ -67,7 +71,7 @@ fn new_from_a_template_writes_and_opens_a_dictionary_at_the_origin() {
     app.apply_welcome_choice(crate::ui::welcome::WelcomeChoice::NewFromTemplate, &ctx);
     let window = app.template_window.as_mut().expect("the Templates window");
     assert!(window.is_new);
-    window.kind = TemplateKind::Pipe;
+    window.kind = TemplateKind::OGrid;
     run_frames(&ctx, &mut app, 2);
     let path = folder.join("case/system/blockMeshDict");
     assert!(app.create_from_template(&path));

@@ -111,9 +111,9 @@ pub fn hovered_point_text(point: &HoveredPoint) -> String {
     let p = point.position;
     Message::new(status::bar::HOVERED_POINT)
         .with("point", point_label(point.id, point.name.as_deref()))
-        .with("x", format!("{:.6}", p.x))
-        .with("y", format!("{:.6}", p.y))
-        .with("z", format!("{:.6}", p.z))
+        .with("x", text_src::numbers::decimals(p.x, 6))
+        .with("y", text_src::numbers::decimals(p.y, 6))
+        .with("z", text_src::numbers::decimals(p.z, 6))
         .resolve()
 }
 
@@ -234,10 +234,7 @@ mod tests {
             name: Some("inletTop".into()),
             position: DVec3::new(0.5, 0.0, -1.0),
         };
-        assert_eq!(
-            hovered_point_text(&point),
-            "v3 (inletTop): (0.500000 0.000000 -1.000000) m"
-        );
+        assert_eq!(hovered_point_text(&point), "v3 (inletTop): (0.5 0 -1) m");
         let face = Hovered::Face(HoveredFace {
             id: FaceId(40),
             corners: vec![VertexId(0), VertexId(4), VertexId(7), VertexId(3)],

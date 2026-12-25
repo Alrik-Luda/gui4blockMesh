@@ -11,6 +11,9 @@
 const MAX_PIXELS: usize = 2_400_000;
 /// No face at this pixel.
 const NO_FACE: u32 = u32::MAX;
+/// How far below zero a pixel's triangle weight may be and the pixel still count as covered,
+/// so neighbouring triangles leave no gaps between them.
+const WEIGHT_TOLERANCE: f64 = 1.0e-4;
 /// Pixels around a test position that are compared, in each direction. A line on the border
 /// of a face is visible if any nearby pixel is not clearly in front of it.
 const NEIGHBOURHOOD_PX: isize = 2;
@@ -27,11 +30,40 @@ pub struct DepthBuffer {
     face: Vec<u32>,
 }
 
+/// The pixels `first..=last` of a row, within `min_x..=max_x`, where every weight of
+/// `lines` (each `at_row + per_x * px`, `px` a pixel's centre) is at least
+/// `-WEIGHT_TOLERANCE`, widened by a pixel on each side against rounding (the pixels are
+/// still tested one by one); `None` if no pixel is.
+fn covered_span(lines: &[(f64, f64); 3], min_x: usize, max_x: usize) -> Option<(usize, usize)> {
+    let (mut low, mut high) = (min_x as f64 + 0.5, max_x as f64 + 0.5);
+    for &(at_row, per_x) in lines {
+        if per_x > 0.0 {
+            low = low.max((-WEIGHT_TOLERANCE - at_row) / per_x);
+        } else if per_x < 0.0 {
+            high = high.min((-WEIGHT_TOLERANCE - at_row) / per_x);
+        } else if at_row < -WEIGHT_TOLERANCE {
+            return None;
+        }
+    }
+    if !(low.is_finite() && high.is_finite()) || high < low {
+        return None;
+    }
+    let first = ((low - 0.5).floor() - 1.0).max(min_x as f64) as usize;
+    let last = ((high - 0.5).ceil() + 1.0).min(max_x as f64);
+    (last >= first as f64).then_some((first, last as usize))
+}
+
 impl DepthBuffer {
     /// An empty buffer covering `rect` (screen points).
     pub fn new(rect: egui::Rect) -> Self {
+        Self::with_scale(rect, 1.0)
+    }
+
+    /// An empty buffer covering `rect` with `fraction` of the pixels per screen point it
+    /// would have otherwise (`0.5`: a quarter of the pixels), for a view that is moving.
+    pub fn with_scale(rect: egui::Rect, fraction: f32) -> Self {
         let area = (rect.width().max(1.0) * rect.height().max(1.0)) as f64;
-        let scale = (MAX_PIXELS as f64 / area).sqrt().min(1.0) as f32;
+        let scale = (MAX_PIXELS as f64 / area).sqrt().min(1.0) as f32 * fraction;
         let width = (rect.width() * scale).ceil().max(1.0) as usize;
         let height = (rect.height() * scale).ceil().max(1.0) as usize;
         Self {
@@ -75,18 +107,30 @@ impl DepthBuffer {
         if max_x < min_x as isize || max_y < min_y as isize {
             return;
         }
-        let edge = |p: (f64, f64), q: (f64, f64), x: f64, y: f64| {
-            (q.0 - p.0) * (y - p.1) - (q.1 - p.1) * (x - p.0)
+        // Each weight is linear along a row: `at_row + per_x * px`, so the pixels it keeps
+        // non-negative are one span, worked out per row instead of testing the whole box.
+        let weight_line = |p: (f64, f64), q: (f64, f64), py: f64| {
+            let per_x = -(q.1 - p.1) / area;
+            let at_row = ((q.0 - p.0) * (py - p.1) + (q.1 - p.1) * p.0) / area;
+            (at_row, per_x)
         };
         let keys = depth_keys.map(f64::from);
         for y in min_y..=max_y as usize {
             let py = y as f64 + 0.5;
-            for x in min_x..=max_x as usize {
+            let lines = [
+                weight_line(b, c, py),
+                weight_line(c, a, py),
+                weight_line(a, b, py),
+            ];
+            let Some((first, last)) = covered_span(&lines, min_x, max_x as usize) else {
+                continue;
+            };
+            for x in first..=last {
                 let px = x as f64 + 0.5;
-                let w_a = edge(b, c, px, py) / area;
-                let w_b = edge(c, a, px, py) / area;
+                let w_a = lines[0].0 + lines[0].1 * px;
+                let w_b = lines[1].0 + lines[1].1 * px;
                 let w_c = 1.0 - w_a - w_b;
-                if w_a < -1.0e-4 || w_b < -1.0e-4 || w_c < -1.0e-4 {
+                if w_a < -WEIGHT_TOLERANCE || w_b < -WEIGHT_TOLERANCE || w_c < -WEIGHT_TOLERANCE {
                     continue;
                 }
                 let depth_key = (w_a * keys[0] + w_b * keys[1] + w_c * keys[2]) as f32;

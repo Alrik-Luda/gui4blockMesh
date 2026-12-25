@@ -10,10 +10,13 @@
 //! points, so a transform tool can move the ring at once.
 
 use crate::ui::help::HelpHover;
+use crate::ui::number_field::NumberField;
 use glam::DVec3;
 use mesh_model::VertexId;
 
 use super::ViewportApp;
+use crate::editing::step_builds::Build;
+use crate::editing::steps::StepAction;
 use crate::editing::subdivide::{
     MIN_CUT_FRACTION, commands_to_join_blocks, commands_to_subdivide, commands_to_subdivide_evenly,
     plan_subdivision,
@@ -167,11 +170,16 @@ impl ViewportApp {
         let mut selection = Selection::default();
         let points: Vec<Vec<VertexId>> = subdivision.new_points.iter().map(|p| vec![*p]).collect();
         selection.replace_all(ElementKind::Point, &points);
-        if self.apply_edit_selecting(
-            Message::new(status::step::SUBDIVIDE),
-            subdivision.commands,
-            selection,
-        ) {
+        let is_done = if self.has_step_tree {
+            self.take_subdivision((a, b), cuts, fraction)
+        } else {
+            self.apply_edit_selecting(
+                Message::new(status::step::SUBDIVIDE),
+                subdivision.commands,
+                selection,
+            )
+        };
+        if is_done {
             self.notices.post(
                 Severity::Note,
                 Message::new(report::subdivide::SUBDIVIDED)
@@ -231,7 +239,7 @@ impl ViewportApp {
         if let Some(pointer) = self.pointer_in_pane.map(|(_, p)| p) {
             let text = match problem {
                 Some(problem) => problem.resolve(),
-                None if cuts == 1 => format!("{:.2}", fraction),
+                None if cuts == 1 => text_src::numbers::decimals(fraction, 2),
                 None => Message::new(report::count::CUTS).with("n", cuts).resolve(),
             };
             painter.text(
@@ -266,12 +274,14 @@ impl ViewportApp {
         };
         let mut cut_picked = false;
         let tool = &mut self.subdivide;
-        // A tool's options close with the tool (Esc, Ctrl+R), not with a button of their own.
-        super::side_panel::tool_window_frame(
+        // A tool's options close with the tool: their close button leaves it.
+        let mut is_open = true;
+        super::side_panel::dialog_frame(
             ctx,
             dock,
             text_src::label(labels::tools::SUBDIVIDE),
             egui::Id::new("subdivide_window"),
+            &mut is_open,
             egui::Align2::RIGHT_BOTTOM,
             |ui| {
                 crate::ui::help::window_area(ui, text_src::help::subdivide::WINDOW);
@@ -282,7 +292,7 @@ impl ViewportApp {
                 );
                 ui.horizontal(|ui| {
                     ui.label(text_src::label(labels::subdivide::CUTS));
-                    ui.add(egui::DragValue::new(&mut tool.cuts).range(1..=MAX_CUTS));
+                    ui.add(NumberField::new(&mut tool.cuts).range(1..=MAX_CUTS));
                     if tool.cuts > 1 {
                         ui.label(
                             egui::RichText::new(text_src::label(labels::subdivide::EVENLY_SPREAD))
@@ -296,7 +306,7 @@ impl ViewportApp {
                     ui.label(text_src::label(labels::subdivide::PICKED_EDGE_AT));
                     ui.add_enabled(
                         tool.cuts == 1,
-                        egui::DragValue::new(&mut tool.typed_fraction)
+                        NumberField::new(&mut tool.typed_fraction)
                             .range(MIN_CUT_FRACTION..=1.0 - MIN_CUT_FRACTION)
                             .speed(0.01)
                             .max_decimals(3),
@@ -311,6 +321,10 @@ impl ViewportApp {
                 });
             },
         );
+        if !is_open {
+            self.mouse_tool = MouseTool::Select;
+            return;
+        }
         if cut_picked && let Some((a, b)) = picked_edge {
             let fraction = self.subdivide.typed_fraction;
             self.cut_edge(a, b, fraction);
@@ -349,11 +363,17 @@ impl ViewportApp {
         let mut selection = Selection::default();
         selection.replace_all(ElementKind::Block, &keys);
         let n_pairs = joining.blocks.len();
-        if self.apply_edit_selecting(
-            Message::new(status::step::JOIN_BLOCKS),
-            joining.commands,
-            selection,
-        ) {
+        let is_done = if self.has_step_tree {
+            let blocks = [*first, *second];
+            self.take_step(StepAction::Build(Box::new(Build::Join { blocks })))
+        } else {
+            self.apply_edit_selecting(
+                Message::new(status::step::JOIN_BLOCKS),
+                joining.commands,
+                selection,
+            )
+        };
+        if is_done {
             let message = if n_pairs == 1 {
                 Message::new(report::subdivide::TWO_BLOCKS_JOINED)
             } else {

@@ -44,10 +44,6 @@ hint: Type the first cell size to the left before you click. Each end gets 30 % 
 tip: Small cells at the end, growing out of a uniform core
 hint: Type the first cell size to the left before you click. The end is the one away from the block's point 0. Half of the cells grow from the first cell size to the size of the core, so the step into the core is smooth.
 
-## depth
-tip: How far the extrusion reaches out of the faces
-hint: Shown for blocks just made by extruding, while their faces stay picked. A new depth moves the outer faces of the extrusion as soon as you leave the field, without Apply.
-
 ## region
 tip: The block's region, written as its cell zone; empty for none
 hint: Blocks with the same region name end up in one cell zone. The name must be a single word.

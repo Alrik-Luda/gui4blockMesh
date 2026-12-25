@@ -7,7 +7,7 @@
 //! conversions between what is saved and the live state; `history.rs` undo and redo;
 //! `geometry.rs` reading the surfaces of the dictionary's geometry from the case;
 //! `transform.rs` the move tool; `patches.rs` the face tools; `stacks.rs` the stack disc;
-//! `create.rs` the Create menu; `blocks.rs` creating blocks, the Edit block window and
+//! `create.rs` the Create menu; `blocks.rs` creating blocks, the block editor and
 //! joining automatically; `relations.rs` the relations and locks between edges and points,
 //! which every edit passes in [`ViewportApp::apply_edit`].
 
@@ -18,33 +18,52 @@ mod blocks;
 mod couples_window;
 mod create;
 mod dialogs;
+mod dimension_view;
 mod edge_shape_fields;
 mod edge_tools;
 mod edge_window;
 mod element_section;
+mod extrude_window;
 mod face_window;
 mod geometry;
 mod grading_preview;
 mod history;
+mod inventory_section;
 mod key_bindings;
 mod live_preview;
+mod local_frame;
 mod patch_types;
 mod patches;
 mod preferences;
 mod records;
+mod reference_view;
+mod reference_window;
 mod regions;
 mod relations;
 mod replicate_window;
+mod report_upkeep;
+mod revolve_window;
 #[cfg(feature = "screenshots")]
 pub mod screenshots;
 mod side_panel;
 mod split_window;
 mod stacks;
+mod step_adjustments;
+mod step_builds;
+mod step_marks;
+mod step_moves;
+mod step_relations;
+mod step_rows;
+mod step_tool;
+mod step_tree;
 mod subdivide_tool;
+mod template_preview;
 mod template_window;
 mod tool_dialog;
 mod transform;
+mod variables_window;
 mod viewport;
+mod work_plane;
 
 #[cfg(test)]
 mod tests;
@@ -72,8 +91,9 @@ use self::stacks::StackDisc;
 use self::transform::TransformSession;
 use crate::editing::EditHistory;
 use crate::editing::delete::commands_to_delete;
+use crate::editing::steps::{StepAction, StepTree};
 use crate::input::keymap::Keymap;
-use crate::input::shortcuts::InputAction;
+use crate::input::shortcuts::{InputAction, WorkPlaneChoice};
 use crate::project::session::ProjectSession;
 use crate::project::{ExportPreview, OpenDictionary, check_reports, open_dictionary, short_path};
 use crate::reports::ReportsPanel;
@@ -85,7 +105,7 @@ use crate::ui::overlay::OverlayLayout;
 use crate::ui::status_bar::{StatusLine, show_status_bar};
 use crate::viewport::camera::{CameraState, Projection};
 use crate::viewport::gizmos::OrientationGizmo;
-use crate::viewport::panes::{PaneId, PaneLayout, ViewPanes};
+use crate::viewport::panes::{PaneId, PaneLayout, SideView, ViewPanes};
 use crate::viewport::scene::{DisplayMode, Highlight, Hovered, ModelScene, ViewOptions};
 use text_src::{Message, StatusId, report, status};
 
@@ -123,6 +143,12 @@ pub struct ViewportApp {
     /// The export dialog's choice to keep loose edges and faces as comments; the next export
     /// starts with it.
     keeps_loose_geometry: bool,
+    /// The open export dialog's choice to write numbers only, no variables (or with them);
+    /// `None` follows the preference.
+    evaluates_expressions: Option<bool>,
+    /// Whether the export being prepared leaves the program's own comments out; `None`: as
+    /// the preference says.
+    exports_without_comments: Option<bool>,
     highlight: Highlight,
     hovered: Option<Hovered>,
     /// How the model is drawn.
@@ -155,6 +181,11 @@ pub struct ViewportApp {
     /// The pane the cursor points into this frame and where, if nothing covers the pane
     /// there (a menu, the legend, a dialog): where create commands put new geometry.
     pointer_in_pane: Option<(PaneId, egui::Pos2)>,
+    /// The last pointer position over a pane, kept while egui loses track of the pointer
+    /// (it reports no position, or the pane stops counting as hovered with the pointer still
+    /// inside it), so a create command from the keyboard still places at the cursor; cleared
+    /// once the pointer is known to be elsewhere (over a menu or panel).
+    remembered_pointer: Option<(PaneId, egui::Pos2)>,
     /// Where the viewport was drawn last.
     viewport_rect: egui::Rect,
     /// The selected points (lines, faces and blocks are selected through them).
@@ -183,11 +214,11 @@ pub struct ViewportApp {
     region_state: RegionState,
     /// The Assign window that is open, if any.
     assign_window: Option<AssignKind>,
-    /// The Edit block window, while it is open.
+    /// The block editor, while it is open.
     block_window: Option<BlockWindow>,
-    /// The Edit edge window, while open.
+    /// The edge editor, while open.
     edge_window: Option<EdgeWindow>,
-    /// The Edit face window, while open.
+    /// The face editor, while open.
     face_window: Option<FaceWindow>,
     /// The Replicate window, while open.
     replicate_window: Option<replicate_window::ReplicateWindow>,
@@ -207,8 +238,6 @@ pub struct ViewportApp {
     /// The editing dialogs open last frame, to tell which one opened since (the side panel
     /// keeps the newest).
     open_dialogs: Vec<side_panel::DockedDialog>,
-    /// The Element section's field being typed into, if any.
-    element_edit: element_section::FieldEdit,
     /// True while the Element section lights up the element the pointer rests on.
     is_element_lit: bool,
     /// True once something in the Element section's editor changed and is not applied yet.
@@ -216,17 +245,62 @@ pub struct ViewportApp {
     /// True for one frame after an Edit command: the Element section opens and scrolls into
     /// view.
     is_element_focused: bool,
-    /// The picks right after an extrusion: while they stay, the Element section shows the
-    /// first new block with its depth.
-    extrusion_picks: Option<crate::selection::Selection>,
+    /// The Extrude dialog, right after an extrusion.
+    extrude_window: Option<extrude_window::ExtrudeWindow>,
+    /// The Revolve dialog.
+    revolve_window: Option<revolve_window::RevolveWindow>,
+    /// The Reference geometry dialog.
+    reference_window: Option<reference_window::ReferenceWindow>,
+    /// The Variables dialog, while open.
+    is_variables_window_open: bool,
+    /// The variables as last worked out, and their values: worked out again only when the
+    /// variables change (an edit, undo, another dictionary).
+    variable_values: (Vec<mesh_model::Variable>, foam_dict::expressions::Values),
+    /// The reference plane or axis under the pointer (where no mesh element is).
+    hovered_reference: Option<String>,
+    /// The reference lit up from a list (the Inventory), drawn as if hovered.
+    lit_reference: Option<String>,
+    /// The work plane new geometry goes on, if one is set.
+    work_plane: Option<work_plane::WorkPlane>,
+    /// The dimension whose value is being typed in the view, if any.
+    dimension_edit: Option<dimension_view::DimensionEdit>,
+    /// True the frame typing a dimension starts, to put the focus in its field.
+    dimension_edit_new: bool,
     /// True in the frame a dialog opens, so the side panel scrolls it into view.
     is_dialog_new: bool,
-    /// True to show the edit of the Edit block or Edit face window in the view before
+    /// Selects a text field's text when Tab brings the focus to it.
+    tab_select: crate::ui::tab_select::TabSelect,
+    /// The dismissed reports as last saved with the project, so changes are saved once.
+    saved_dismissals: Vec<String>,
+    /// True if the Inventory section shows the model as a tree, false: by type.
+    is_inventory_by_hierarchy: bool,
+    /// The Inventory entry the pointer rests on this frame, lit up with the Element
+    /// section's.
+    inventory_met: Option<element_section::Member>,
+    /// The element the Element section showed last, to see when it changes.
+    last_element_subject: Option<crate::editing::element_info::Subject>,
+    /// An element just picked, for the Inventory to open its way to and scroll to.
+    inventory_reveal: Option<crate::editing::element_info::Subject>,
+    /// True while the Inventory section is open; it starts collapsed.
+    is_inventory_open: bool,
+    /// Where the Inventory's lists scroll to next frame, to show a revealed element.
+    inventory_scroll_to: Option<f32>,
+    /// The side panel's scroll area, once drawn (the pictures scroll it to its end).
+    pub(crate) side_panel_scroll_id: Option<egui::Id>,
+    /// True to show the edit of the block or face editor in the view before
     /// Apply (their "Preview in the view" box).
     shows_grading_preview: bool,
     /// The edit the view shows as a preview now, if any: the scene is then built from the
     /// model with these commands applied.
     grading_preview: Option<Vec<mesh_model::ModelCommand>>,
+    /// True to record the steps the model is made with and show them as a tree. While the
+    /// tree is built up, tool family by tool family, every edit it does not know yet is
+    /// switched off with it.
+    has_step_tree: bool,
+    /// What the step tree shows: the open step and the hidden ones.
+    step_tree: step_tree::StepTreeState,
+    /// True while the steps are shown as a list, false for the tree.
+    is_step_list: bool,
     /// The relations' window, marks and conflict key.
     relations: relations::RelationState,
     /// The Templates window, while open.
@@ -276,6 +350,8 @@ impl Default for ViewportApp {
             file_dialog: None,
             export_preview: None,
             keeps_loose_geometry: true,
+            evaluates_expressions: None,
+            exports_without_comments: None,
             highlight: Highlight::default(),
             hovered: None,
             view_options: ViewOptions::default(),
@@ -291,6 +367,7 @@ impl Default for ViewportApp {
             orbiting_pane: None,
             hovered_pane: None,
             pointer_in_pane: None,
+            remembered_pointer: None,
             viewport_rect: egui::Rect::NOTHING,
             selection: Selection::default(),
             history: EditHistory::default(),
@@ -316,14 +393,34 @@ impl Default for ViewportApp {
             edge_tools: edge_tools::EdgeToolState::default(),
             element_menu: None,
             open_dialogs: Vec::new(),
-            element_edit: None,
             is_element_lit: false,
             is_editor_pending: false,
             is_element_focused: false,
-            extrusion_picks: None,
+            extrude_window: None,
+            revolve_window: None,
+            hovered_reference: None,
+            lit_reference: None,
+            work_plane: None,
+            dimension_edit: None,
+            dimension_edit_new: false,
+            reference_window: None,
+            is_variables_window_open: false,
+            variable_values: Default::default(),
             is_dialog_new: false,
+            tab_select: Default::default(),
+            saved_dismissals: Vec::new(),
+            is_inventory_by_hierarchy: false,
+            inventory_met: None,
+            last_element_subject: None,
+            inventory_reveal: None,
+            is_inventory_open: false,
+            inventory_scroll_to: None,
+            side_panel_scroll_id: None,
             shows_grading_preview: true,
             grading_preview: None,
+            has_step_tree: false,
+            step_tree: step_tree::StepTreeState::default(),
+            is_step_list: false,
             relations: relations::RelationState::default(),
             template_window: None,
             reorder_window: None,
@@ -389,6 +486,12 @@ impl ViewportApp {
         app
     }
 
+    /// The app with the step tree on, and the tools that are not in it yet off.
+    pub fn with_step_tree(mut self) -> Self {
+        self.has_step_tree = true;
+        self
+    }
+
     /// Remembers the open dictionary's view, so it opens the same way next time.
     fn remember_view(&mut self) {
         let Some(document) = &self.document else {
@@ -417,6 +520,7 @@ impl ViewportApp {
         self.highlight = Highlight::default();
         self.selection.clear();
         self.history = EditHistory::default();
+        self.step_tree = Default::default();
         self.is_history_window_open = false;
         self.transform.drag = None;
         self.transform.reset();
@@ -425,10 +529,12 @@ impl ViewportApp {
         self.region_state = RegionState::default();
         self.assign_window = None;
         self.close_element_editors();
-        self.extrusion_picks = None;
+        self.extrude_window = None;
         self.close_tool_windows();
         self.relations.window = None;
         self.project_overrides = ProjectOverrides::default();
+        self.evaluates_expressions = None;
+        self.exports_without_comments = None;
         self.mouse_tool = MouseTool::Select;
         self.box_drag = None;
         self.hovered = None;
@@ -471,11 +577,17 @@ impl ViewportApp {
             Ok(opened) => {
                 self.keep_unexported_work();
                 self.remember_view();
+                self.step_tree = Default::default();
                 self.scene = self.scene_of(&opened.document.model);
                 self.grading_preview = None;
                 self.relations.window = None;
                 self.reports.clear();
+                self.reports
+                    .set_dismissed_keys(self.session.dismissed_reports(path));
                 self.reports.extend(opened.reports);
+                // Import reports dismissed before that the file no longer makes are solved.
+                self.reports.forget_solved(ReportSource::Import);
+                self.saved_dismissals = self.reports.dismissed_keys();
                 if let Some(problem) = self.session.note_opened(path) {
                     self.reports.push(problem);
                 }
@@ -533,6 +645,7 @@ impl ViewportApp {
                 if let Some(folder) = path.parent() {
                     self.browse_folder = folder.to_path_buf();
                 }
+                self.start_with_steps(opened.steps, &opened.document.model);
                 self.document = Some(opened.document);
                 self.request_geometry();
                 self.refresh_relation_states();
@@ -548,6 +661,16 @@ impl ViewportApp {
                 false
             }
         }
+    }
+
+    /// Takes over the `steps` of the file just opened, or makes its elements steps.
+    pub(super) fn start_with_steps(&mut self, steps: StepTree, model: &mesh_model::BlockMeshModel) {
+        let steps = if self.has_step_tree {
+            steps.or_file_as_steps(model)
+        } else {
+            steps
+        };
+        self.history.start_with_steps(steps);
     }
 
     /// Applies `commands` to the open model as one undoable step called `label` (the entry
@@ -573,14 +696,62 @@ impl ViewportApp {
         commands: Vec<mesh_model::ModelCommand>,
         policy: crate::editing::relations::ConflictPolicy,
     ) -> bool {
+        self.apply_edit_of_steps(label, commands, policy, Vec::new())
+    }
+
+    /// Applies steps of the step tree just worked out as one undoable step called `label`
+    /// that also makes `selection_after` the selection. The relations had their say when the
+    /// steps were worked out.
+    pub(super) fn apply_steps(
+        &mut self,
+        label: Message<StatusId>,
+        new: crate::editing::steps::NewSteps,
+        selection_after: Selection,
+    ) -> bool {
+        let is_done = self.with_selection_after(selection_after, |app| {
+            let policy = crate::editing::relations::ConflictPolicy::Refuse;
+            app.apply_edit_of_steps(label, new.commands, policy, new.steps)
+        });
+        if is_done {
+            self.post_told(&new.told);
+        }
+        is_done
+    }
+
+    /// [`Self::apply_edit_with_policy`] of `commands` that carry out `steps`; every edit goes
+    /// through here.
+    fn apply_edit_of_steps(
+        &mut self,
+        label: Message<StatusId>,
+        commands: Vec<mesh_model::ModelCommand>,
+        policy: crate::editing::relations::ConflictPolicy,
+        steps: Vec<crate::editing::steps::Step>,
+    ) -> bool {
         if self.is_busy() {
             return false;
         }
+        // With the tree on, an edit that is no step would be lost when they are done again.
+        if self.has_step_tree && steps.is_empty() {
+            self.notices.post(
+                Severity::Note,
+                Message::new(report::steps::NOT_IN_TREE).with_text("tool", label),
+            );
+            return false;
+        }
+        let limits = self.area_limits();
         let Some(document) = &self.document else {
             return false;
         };
-        let mut settled = match crate::editing::relations::settle(&document.model, commands, policy)
-        {
+        // Steps are carried out again just as they were worked out: nothing may be added.
+        let settled = if steps.is_empty() {
+            crate::editing::relations::settle_within(&document.model, commands, policy, limits)
+        } else {
+            Ok(crate::editing::relations::SettledEdit {
+                commands,
+                ..Default::default()
+            })
+        };
+        let mut settled = match settled {
             Ok(settled) => settled,
             Err(refusal) => {
                 let message = self.refusal_text(&label, &refusal);
@@ -596,11 +767,12 @@ impl ViewportApp {
         let Some(document) = &mut self.document else {
             return false;
         };
-        match self.history.execute(
+        match self.history.execute_steps(
             &mut document.model,
             &mut self.selection,
             label.clone(),
             std::mem::take(&mut settled.commands),
+            steps,
         ) {
             Ok(()) => {
                 self.refresh_after_model_change();
@@ -640,11 +812,23 @@ impl ViewportApp {
         selection_after: Selection,
         policy: crate::editing::relations::ConflictPolicy,
     ) -> bool {
+        self.with_selection_after(selection_after, |app| {
+            app.apply_edit_with_policy(label, commands, policy)
+        })
+    }
+
+    /// Runs `edit` with `selection_after` as the selection, bundled into its undo step; the
+    /// selection from before stays if the edit is not done.
+    pub(super) fn with_selection_after(
+        &mut self,
+        selection_after: Selection,
+        edit: impl FnOnce(&mut Self) -> bool,
+    ) -> bool {
         let before = self.selection.clone();
         self.history.note_selection(&self.selection);
         self.selection = selection_after;
         self.history.hold_selection(&self.selection);
-        if self.apply_edit_with_policy(label, commands, policy) {
+        if edit(self) {
             true
         } else {
             self.selection = before;
@@ -667,14 +851,27 @@ impl ViewportApp {
         let picked = |kind: ElementKind| -> Vec<Vec<mesh_model::VertexId>> {
             self.selection.explicit(kind).iter().cloned().collect()
         };
-        let deletion = commands_to_delete(
+        let mut deletion = commands_to_delete(
             &document.model,
             &picked(ElementKind::Point),
             &picked(ElementKind::Line),
             &picked(ElementKind::Face),
             &picked(ElementKind::Block),
         );
-        if deletion.is_empty() {
+        // The picked reference planes and axes go too, after the elements (their settings
+        // step is worked out on the model the element deletion leaves).
+        let n_references = self.selection.references().len();
+        if n_references > 0 {
+            let mut after = document.model.clone();
+            let _ = crate::editing::apply_to_scratch(&mut after, &deletion.commands);
+            deletion
+                .commands
+                .extend(crate::editing::references::command_to_remove_references(
+                    &after,
+                    self.selection.references(),
+                ));
+        }
+        if deletion.commands.is_empty() {
             self.notices.post(
                 Severity::Note,
                 Message::new(report::program::SELECT_TO_DELETE),
@@ -687,16 +884,26 @@ impl ViewportApp {
             (deletion.n_faces, report::count::FACES),
             (deletion.n_lines, report::count::EDGES),
             (deletion.n_points, report::count::POINTS),
+            (n_references, report::count::REFERENCES),
         ] {
             if n > 0 {
                 parts.push(Message::new(count_id).with("n", n));
             }
         }
-        if self.apply_edit_selecting(
-            Message::new(status::step::DELETE),
-            deletion.commands,
-            Selection::default(),
-        ) {
+        let is_done = if self.has_step_tree {
+            let Some(picked) = self.picked_parts() else {
+                return;
+            };
+            let references = self.picked_references();
+            self.take_step(StepAction::Delete { picked, references })
+        } else {
+            self.apply_edit_selecting(
+                Message::new(status::step::DELETE),
+                deletion.commands,
+                Selection::default(),
+            )
+        };
+        if is_done {
             self.notices.post(
                 Severity::Note,
                 Message::new(report::program::DELETED).with_text(
@@ -721,6 +928,7 @@ impl ViewportApp {
         };
         self.reports
             .replace_source(ReportSource::Check, check_reports(&document.model));
+        self.drop_reports_about_gone_elements();
         self.refresh_scene();
     }
 
@@ -798,11 +1006,11 @@ impl ViewportApp {
         let problem = self
             .session
             .update_keymap_settings(|stored| *stored = settings);
-        self.reports.extend(problem);
+        self.settle_save(report::program::SETTINGS_NOT_SAVED, problem);
         for clash in self.keymap.clashes() {
             let names: Vec<&str> = clash.actions.iter().map(|a| a.menu_item()).collect();
             let message = Message::new(report::program::KEY_CLASH)
-                .with("key", clash.chord.to_text())
+                .with("key", clash.chord.display_text())
                 .with_text(
                     "actions",
                     text_src::joined_names(&names, report::common::LIST_AND).expect("not empty"),
@@ -830,6 +1038,14 @@ impl ViewportApp {
     /// Whether a menu item does something right now.
     fn is_action_enabled(&self, action: InputAction) -> bool {
         match action {
+            InputAction::SetWorkPlane(WorkPlaneChoice::PickedPlane) => {
+                self.picked_reference_plane().is_some()
+            }
+            InputAction::SetWorkPlane(_) => self.document.is_some(),
+            InputAction::LookAtWorkPlane => self.placed_work_plane().is_some(),
+            InputAction::SnapToPlane | InputAction::LockToPlane => {
+                !self.selection.points().is_empty() && self.snap_target_plane().is_some()
+            }
             InputAction::ExportDictionary
             | InputAction::SelectAll
             | InputAction::InvertSelection
@@ -861,6 +1077,9 @@ impl ViewportApp {
             InputAction::TogglePivotEditing => {
                 self.is_transform_tool_active() && !self.selection.is_empty()
             }
+            InputAction::ToggleLocalFrame => {
+                self.is_transform_tool_active() && self.picks_local_frame().is_some()
+            }
             InputAction::FocusToolDialog => {
                 self.is_transform_tool_active() || self.is_assign_window_open()
             }
@@ -874,6 +1093,9 @@ impl ViewportApp {
             | InputAction::CreateFace
             | InputAction::CreateBlock
             | InputAction::ExtrudeFaces
+            | InputAction::RevolveFaces
+            | InputAction::ReferenceGeometry
+            | InputAction::Variables
             | InputAction::EditBlock
             | InputAction::Replicate(_)
             | InputAction::MergePoints
@@ -925,6 +1147,7 @@ impl ViewportApp {
             | InputAction::LockAxis(_)
             | InputAction::LockPlane(_)
             | InputAction::TogglePivotEditing
+            | InputAction::ToggleLocalFrame
             | InputAction::FocusToolDialog
             | InputAction::ToggleAssignPatch
             | InputAction::ToggleAssignRegion
@@ -946,6 +1169,12 @@ impl ViewportApp {
             InputAction::CreateFace => self.create_face(),
             InputAction::CreateBlock => self.create_block(),
             InputAction::ExtrudeFaces => self.extrude_faces(),
+            InputAction::RevolveFaces => self.open_revolve_window(),
+            InputAction::ReferenceGeometry => self.open_reference_window(),
+            InputAction::Variables => self.toggle_variables_window(),
+            InputAction::LookAtWorkPlane => self.look_at_work_plane(),
+            InputAction::SnapToPlane => self.snap_to_plane(false),
+            InputAction::LockToPlane => self.snap_to_plane(true),
             InputAction::EditBlock => {
                 self.open_block_window();
                 self.focus_element_editor();
@@ -1028,7 +1257,8 @@ impl ViewportApp {
             }
             InputAction::ResetView => {
                 let (pane, current) = self.active_end_camera();
-                let mut to = match pane.side_view() {
+                self.refresh_plane_views();
+                let mut to = match self.panes.side_view_of(pane) {
                     None => CameraState {
                         projection: current.projection,
                         ..CameraState::home_for(current.orbit_mode, current.up_axis)
@@ -1036,7 +1266,14 @@ impl ViewportApp {
                     Some(view) => {
                         let mut side = current;
                         side.projection = Projection::Orthographic;
-                        side.set_standard_view(view);
+                        match view {
+                            SideView::Standard(view) => side.set_standard_view(*view),
+                            SideView::Plane {
+                                right, up, back, ..
+                            } => {
+                                side.set_view_axes(*right, *up, *back);
+                            }
+                        }
                         side
                     }
                 };
@@ -1064,6 +1301,7 @@ impl ViewportApp {
                 self.move_camera(pane, to);
             }
             InputAction::ToggleQuadView => {
+                self.refresh_plane_views();
                 self.panes.toggle_quad(self.hovered_pane);
                 self.orbiting_pane = None;
                 self.orbit_pivot = None;
@@ -1102,7 +1340,7 @@ impl ViewportApp {
                     p.orbit_mode = orbit_setting_of(orbit_mode);
                     p.up_axis = up_axis_setting_of(up_axis);
                 });
-                self.reports.extend(problem);
+                self.settle_save(report::program::SETTINGS_NOT_SAVED, problem);
                 let hint = self.key_hint(ctx, InputAction::CycleOrbitMode);
                 self.notices.post(
                     Severity::Note,
@@ -1115,19 +1353,19 @@ impl ViewportApp {
                 let problem = self.session.update_viewport_preferences(|p| {
                     p.has_controls_on_right = !p.has_controls_on_right
                 });
-                self.reports.extend(problem);
+                self.settle_save(report::program::SETTINGS_NOT_SAVED, problem);
             }
             InputAction::ToggleSidePanel => {
                 let problem = self
                     .session
                     .update_viewport_preferences(|p| p.shows_side_panel = !p.shows_side_panel);
-                self.reports.extend(problem);
+                self.settle_save(report::program::SETTINGS_NOT_SAVED, problem);
             }
             InputAction::ToggleViewCube => {
                 let problem = self
                     .session
                     .update_viewport_preferences(|p| p.shows_view_cube = !p.shows_view_cube);
-                self.reports.extend(problem);
+                self.settle_save(report::program::SETTINGS_NOT_SAVED, problem);
             }
             InputAction::SetOrientationGizmo(gizmo) => {
                 let setting = match gizmo {
@@ -1137,24 +1375,25 @@ impl ViewportApp {
                 let problem = self
                     .session
                     .update_viewport_preferences(|p| p.orientation_gizmo = setting);
-                self.reports.extend(problem);
+                self.settle_save(report::program::SETTINGS_NOT_SAVED, problem);
             }
             InputAction::ToggleTransitions => {
                 let problem = self
                     .session
                     .update_viewport_preferences(|p| p.has_transitions = !p.has_transitions);
-                self.reports.extend(problem);
+                self.settle_save(report::program::SETTINGS_NOT_SAVED, problem);
             }
             InputAction::ToggleSideViewsFixed => {
                 let problem = self.session.update_viewport_preferences(|p| {
                     p.is_orthographic_orbit_locked = !p.is_orthographic_orbit_locked
                 });
-                self.reports.extend(problem);
+                self.settle_save(report::program::SETTINGS_NOT_SAVED, problem);
             }
             InputAction::SetDisplayMode(mode) => self.view_options.mode = mode,
             InputAction::ToggleOrigin => {
                 self.view_options.show_origin = !self.view_options.show_origin;
             }
+            InputAction::SetWorkPlane(choice) => self.set_work_plane(choice),
             InputAction::ToggleWorldAxes => {
                 self.view_options.show_world_axes = !self.view_options.show_world_axes;
             }
@@ -1249,6 +1488,8 @@ impl ViewportApp {
             InputAction::ToggleGeometry => self.view_options.show_geometry,
             InputAction::ShowGeometry => self.is_geometry_window_open,
             InputAction::ShowRelations => self.relations.window.is_some(),
+            InputAction::ExtrudeFaces => self.extrude_window.is_some(),
+            InputAction::RevolveFaces => self.revolve_window.is_some(),
             InputAction::LockAxis(axis) => {
                 self.effective_constraint() == crate::editing::TransformConstraint::Axis(axis)
             }
@@ -1256,12 +1497,14 @@ impl ViewportApp {
                 self.effective_constraint() == crate::editing::TransformConstraint::Plane(axis)
             }
             InputAction::TogglePivotEditing => self.transform.is_pivot_editing,
+            InputAction::ToggleLocalFrame => self.is_transform_local(),
             InputAction::SetSelectionFilter(filter) => self.selection_filter == filter,
             InputAction::SetDisplayMode(mode) => self.view_options.mode == mode,
             InputAction::ToggleInternalFaces => self.view_options.show_internal_faces,
             InputAction::ToggleDivisions => self.view_options.show_divisions,
             InputAction::ToggleOrigin => self.view_options.show_origin,
             InputAction::ToggleWorldAxes => self.view_options.show_world_axes,
+            InputAction::SetWorkPlane(choice) => self.is_work_plane(choice),
             InputAction::ToggleProjection => {
                 self.panes.camera(self.panes.active()).projection == Projection::Orthographic
             }
@@ -1324,6 +1567,8 @@ impl ViewportApp {
         let ctx = ui.ctx().clone();
         self.apply_theme(&ctx);
         self.apply_interface_scale(&ctx);
+        self.tab_select.update(&ctx);
+        self.save_dismissals_if_changed();
         let is_modal_open = self.file_dialog.is_some()
             || self.export_preview.is_some()
             || self.case_choice.is_some()
@@ -1338,6 +1583,11 @@ impl ViewportApp {
         self.maintain_pivot();
         self.relations.is_alt_held = ctx.input(|i| i.modifiers.alt);
         crate::ui::help::begin_frame(&ctx, &self.keymap);
+        self.work_out_variables();
+        crate::ui::number_field::provide(&ctx, self.field_variables());
+        for problem in crate::ui::number_field::take_refusals(&ctx) {
+            self.notices.post(Severity::Error, problem);
+        }
         let is_capturing_key = self.capture_key_for_binding(&ctx);
         let presses = if is_modal_open || is_capturing_key {
             Vec::new()
@@ -1429,9 +1679,18 @@ impl ViewportApp {
             .default_size(REPORTS_PANEL_HEIGHT)
             .show_collapsible(ui, &mut is_reports_open, |ui| {
                 crate::ui::help::panel_area(ui, text_src::help::reports::WINDOW);
-                clicked_report = self.reports_panel.show(ui, &self.reports);
+                let outcome = self.reports_panel.show(ui, &self.reports);
+                clicked_report = outcome.clicked;
+                if !outcome.dismissed.is_empty() {
+                    self.reports.dismiss(&outcome.dismissed);
+                    self.reports_panel.clear_selection();
+                }
+                if outcome.restores_dismissed {
+                    self.reports.restore_dismissed();
+                }
             });
         self.reports_panel.is_open = is_reports_open || is_counts_clicked;
+        self.show_step_tree(ui);
         let is_panel_shown = self.show_side_panel(ui);
         let viewport_rect = egui::CentralPanel::default()
             .show(ui, |ui| {
@@ -1466,11 +1725,7 @@ impl ViewportApp {
         if !is_panel_shown {
             self.show_subdivide_window(&ctx, None);
         }
-        self.show_geometry_window(&ctx);
-        self.show_template_window(&ctx);
-        self.show_reorder_window(&ctx);
         self.show_preferences_window(&ctx);
-        self.show_new_group_window(&ctx);
         self.show_history_window(&ctx);
         self.help_window.show(&ctx, &self.keymap);
         self.show_busy_banner(&ctx);

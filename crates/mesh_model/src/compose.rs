@@ -105,9 +105,9 @@ pub fn commands_to_add_closed_block(model: &mut BlockMeshModel, block: Block) ->
 /// stay and become Broken until the user redraws or replaces it.
 pub fn commands_to_remove_vertex(model: &BlockMeshModel, vertex: VertexId) -> Vec<ModelCommand> {
     let mut commands: Vec<ModelCommand> = model
-        .iter_lines()
-        .filter(|(_, l)| l.start == vertex || l.end == vertex)
-        .map(|(id, _)| ModelCommand::RemoveLine { id })
+        .lines_at(vertex)
+        .into_iter()
+        .map(|id| ModelCommand::RemoveLine { id })
         .collect();
     commands.push(ModelCommand::RemoveVertex { id: vertex });
     commands
@@ -127,10 +127,8 @@ pub fn commands_to_replace_vertex(
     let swap = |v: VertexId| if v == old { new } else { v };
     let mut commands = Vec::new();
     let mut taken_pairs: Vec<(VertexId, VertexId)> = Vec::new();
-    for (id, line) in model
-        .iter_lines()
-        .filter(|(_, l)| l.start == old || l.end == old)
-    {
+    let lines = model.lines_at(old).into_iter();
+    for (id, line) in lines.filter_map(|id| Some((id, model.line(id)?))) {
         let (start, end) = (swap(line.start), swap(line.end));
         let is_taken = taken_pairs
             .iter()
@@ -149,10 +147,8 @@ pub fn commands_to_replace_vertex(
             ));
         }
     }
-    for (id, face) in model
-        .iter_faces()
-        .filter(|(_, f)| f.vertices.contains(&old))
-    {
+    let faces = model.faces_at(old).into_iter();
+    for (id, face) in faces.filter_map(|id| Some((id, model.face(id)?))) {
         let mut vertices: Vec<VertexId> = face.vertices.iter().map(|v| swap(*v)).collect();
         vertices.dedup();
         if vertices.len() > 1 && vertices.first() == vertices.last() {
@@ -170,10 +166,8 @@ pub fn commands_to_replace_vertex(
             },
         ));
     }
-    for (id, block) in model
-        .iter_blocks()
-        .filter(|(_, b)| b.vertices.contains(&old))
-    {
+    let blocks = model.blocks_at(old).into_iter();
+    for (id, block) in blocks.filter_map(|id| Some((id, model.block(id)?))) {
         let mut replaced = block.clone();
         replaced.vertices = block.vertices.map(swap);
         commands.push(ModelCommand::set_block(id, replaced));

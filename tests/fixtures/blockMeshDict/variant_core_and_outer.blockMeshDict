@@ -1,0 +1,39 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     | Website:  https://openfoam.org
+    \\  /    A nd           | Version:  14
+     \\/     M anipulation  |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      blockMeshDict;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+// Variant: a core of 6 x 10 cells and an outer block on its 10-cell side. Mirroring the
+// outer block across the 45 degree plane through the axis (normal (1 -1 0)) joins the
+// copy to the core's 6-cell side: the case for resolving faces with different counts.
+units [mm];
+
+vertices
+(
+    (0 0 0) (17 0 0) (17 17 0) (0 17 0)
+    (0 0 40) (17 0 40) (17 17 40) (0 17 40)
+    (50 0 0) (50 17 0) (50 0 40) (50 17 40)
+);
+
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) core (6 10 8) simpleGrading (1 1 1)
+    hex (1 8 9 2 5 10 11 6) outer (8 10 8) simpleGrading (1 1 1)
+);
+
+boundary
+(
+);
+
+// ************************************************************************* //

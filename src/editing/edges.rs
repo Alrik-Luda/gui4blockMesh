@@ -22,7 +22,8 @@ pub struct EdgeUse {
 /// Every block that has the edge from `start` to `end` among its (not collapsed) edges.
 pub fn blocks_on_edge(model: &BlockMeshModel, start: VertexId, end: VertexId) -> Vec<EdgeUse> {
     let mut uses = Vec::new();
-    for (id, block) in model.iter_blocks() {
+    let blocks = model.blocks_at(start).into_iter();
+    for (id, block) in blocks.filter_map(|id| Some((id, model.block(id)?))) {
         for (index, [a, b]) in HEX_EDGE_CORNERS.iter().enumerate() {
             let (from, to) = (block.vertices[*a], block.vertices[*b]);
             if from == to {

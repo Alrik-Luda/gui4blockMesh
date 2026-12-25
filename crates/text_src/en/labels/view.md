@@ -52,3 +52,12 @@ X
 
 ## free
 Free
+
+## work_plane
+Work plane
+
+## show_in_pane
+Show in this pane
+
+## default_view
+Default ({view})

@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 
 use glam::{DQuat, DVec3};
 pub use mesh_model::Axis;
-use mesh_model::{BlockMeshModel, Line, LineShape, ModelCommand, VertexId};
+use mesh_model::{BlockMeshModel, Line, LineId, LineShape, ModelCommand, VertexId};
 use text_src::{Message, labels};
 
 /// Where a transform may go: freely in the view plane, along an axis, or in a plane
@@ -79,6 +79,26 @@ pub fn drag_point(
     view_forward: DVec3,
     constraint: TransformConstraint,
 ) -> Option<DVec3> {
+    drag_point_in(
+        ray_origin,
+        ray_direction,
+        pivot,
+        view_forward,
+        constraint,
+        glam::DMat3::IDENTITY,
+    )
+}
+
+/// [`drag_point`] with the lock's axis or plane taken in the frame `axes` (its columns
+/// are the local x, y and z): along local x for an X lock.
+pub fn drag_point_in(
+    ray_origin: DVec3,
+    ray_direction: DVec3,
+    pivot: DVec3,
+    view_forward: DVec3,
+    constraint: TransformConstraint,
+    axes: glam::DMat3,
+) -> Option<DVec3> {
     let on_plane = |normal: DVec3| {
         let along = ray_direction.dot(normal);
         (along.abs() > 1e-9)
@@ -86,9 +106,9 @@ pub fn drag_point(
     };
     match constraint {
         TransformConstraint::Free => on_plane(view_forward),
-        TransformConstraint::Plane(axis) => on_plane(axis.vector()),
+        TransformConstraint::Plane(axis) => on_plane(axes.col(axis.index())),
         TransformConstraint::Axis(axis) => {
-            let direction = axis.vector();
+            let direction = axes.col(axis.index());
             let cos = direction.dot(ray_direction);
             let denominator = 1.0 - cos * cos;
             if denominator < 1e-9 {
@@ -123,6 +143,17 @@ pub enum PointMap {
         /// Factors along x, y and z.
         factors: DVec3,
     },
+    /// Stretch away from `pivot` by `factors` along the three directions of a local frame
+    /// (the columns of `axes`, unit length and at right angles): a scale in local
+    /// coordinates.
+    ScaleAlong {
+        /// The point that stays put.
+        pivot: DVec3,
+        /// Factors along the frame's first, second and third direction.
+        factors: DVec3,
+        /// The frame's directions, as columns.
+        axes: glam::DMat3,
+    },
 }
 
 impl PointMap {
@@ -133,7 +164,10 @@ impl PointMap {
         match *self {
             PointMap::Translate(delta) => position + delta,
             PointMap::Rotate { pivot, axis, angle } => {
-                let mut turned = pivot + DQuat::from_axis_angle(axis, angle) * (position - pivot);
+                let turn = super::replicate::exact_linear(glam::DMat3::from_quat(
+                    DQuat::from_axis_angle(axis, angle),
+                ));
+                let mut turned = pivot + turn * (position - pivot);
                 for index in 0..3 {
                     if axis[index].abs() == 1.0 {
                         turned[index] = position[index];
@@ -146,6 +180,11 @@ impl PointMap {
                 position,
                 pivot + factors * (position - pivot),
             ),
+            PointMap::ScaleAlong {
+                pivot,
+                factors,
+                axes,
+            } => pivot + axes * (factors * (axes.transpose() * (position - pivot))),
         }
     }
 
@@ -155,7 +194,10 @@ impl PointMap {
         match *self {
             PointMap::Translate(_) => Some(direction),
             PointMap::Rotate { axis, angle, .. } => {
-                Some(DQuat::from_axis_angle(axis, angle) * direction)
+                let turn = super::replicate::exact_linear(glam::DMat3::from_quat(
+                    DQuat::from_axis_angle(axis, angle),
+                ));
+                Some(turn * direction)
             }
             PointMap::Scale { factors, .. } => {
                 if factors.cmpeq(DVec3::ZERO).any() {
@@ -163,13 +205,23 @@ impl PointMap {
                 }
                 (direction / factors).try_normalize()
             }
+            PointMap::ScaleAlong { factors, axes, .. } => {
+                if factors.cmpeq(DVec3::ZERO).any() {
+                    return None;
+                }
+                (axes * ((axes.transpose() * direction) / factors)).try_normalize()
+            }
         }
     }
 
     /// True if the map turns space inside out (a negative product of scale factors), which
     /// turns every block it takes whole inside out too.
     pub fn mirrors(&self) -> bool {
-        matches!(*self, PointMap::Scale { factors, .. } if factors.x * factors.y * factors.z < 0.0)
+        matches!(
+            *self,
+            PointMap::Scale { factors, .. } | PointMap::ScaleAlong { factors, .. }
+                if factors.x * factors.y * factors.z < 0.0
+        )
     }
 }
 
@@ -180,10 +232,41 @@ pub const MIN_SCALE_FACTOR: f64 = 1e-6;
 /// locked plane), or, free, the direction toward the viewer (`view_forward` reversed), so a
 /// free turn follows the cursor on screen.
 pub fn rotation_axis(constraint: TransformConstraint, view_forward: DVec3) -> DVec3 {
+    rotation_axis_in(constraint, view_forward, glam::DMat3::IDENTITY)
+}
+
+/// [`rotation_axis`] with the locked axis taken in the frame `axes` (columns: local x, y,
+/// z).
+pub fn rotation_axis_in(
+    constraint: TransformConstraint,
+    view_forward: DVec3,
+    axes: glam::DMat3,
+) -> DVec3 {
     match constraint {
-        TransformConstraint::Axis(axis) | TransformConstraint::Plane(axis) => axis.vector(),
+        TransformConstraint::Axis(axis) | TransformConstraint::Plane(axis) => {
+            axes.col(axis.index())
+        }
         TransformConstraint::Free => -view_forward,
     }
+}
+
+/// A local frame whose `up` axis (1 for y, 2 for z: the system's up axis) runs along
+/// `normal`, and whose x runs along `toward` as far as it can (else the plane's own
+/// direction from the world axes): columns local x, y, z, right-handed, unit length.
+/// `None` for a zero normal.
+pub fn local_frame(normal: DVec3, toward: Option<DVec3>, up: usize) -> Option<glam::DMat3> {
+    let n = normal.try_normalize()?;
+    let x = toward
+        .and_then(|t| (t - n * t.dot(n)).try_normalize())
+        .unwrap_or_else(|| mesh_model::plane_basis(n).0);
+    Some(match up {
+        // x, normal as y, then z = x × y.
+        1 => glam::DMat3::from_cols(x, n, x.cross(n)),
+        // x, y = z × x, normal as z.
+        2 => glam::DMat3::from_cols(x, n.cross(x), n),
+        // Normal as x: y from the hint, z = x × y.
+        _ => glam::DMat3::from_cols(n, x, n.cross(x)),
+    })
 }
 
 /// The change of a screen angle from `previous` to `now` (radians), taken the short way
@@ -309,7 +392,11 @@ pub fn commands_to_transform(
             Some(ModelCommand::set_vertex(*id, vertex))
         })
         .collect();
-    for (id, line) in model.iter_lines() {
+    let at_points: BTreeSet<LineId> = points.iter().flat_map(|id| model.lines_at(*id)).collect();
+    for (id, line) in at_points
+        .into_iter()
+        .filter_map(|id| Some((id, model.line(id)?)))
+    {
         let (starts_inside, ends_inside) =
             (points.contains(&line.start), points.contains(&line.end));
         if !starts_inside && !ends_inside {
@@ -641,5 +728,35 @@ mod tests {
         };
         assert_eq!(angle_deg, 90.0);
         assert!(close(axis, DVec3::new(0.0, -1.0, 0.0)));
+    }
+
+    #[test]
+    fn a_local_frame_puts_the_up_axis_on_the_normal_and_scales_along_it() {
+        let normal = DVec3::new(1.0, 1.0, 0.0).normalize();
+        let frame = local_frame(normal, Some(DVec3::Z), 1).unwrap();
+        assert!(
+            (frame.col(1) - normal).length() < 1e-12,
+            "y along the normal"
+        );
+        assert!(
+            (frame.col(0) - DVec3::Z).length() < 1e-12,
+            "x along the hint"
+        );
+        assert!((frame.col(0).cross(frame.col(1)) - frame.col(2)).length() < 1e-12);
+        let z_up = local_frame(normal, None, 2).unwrap();
+        assert!(
+            (z_up.col(2) - normal).length() < 1e-12,
+            "z along the normal with Z up"
+        );
+        let stretch = PointMap::ScaleAlong {
+            pivot: DVec3::ZERO,
+            factors: DVec3::new(1.0, 2.0, 1.0),
+            axes: frame,
+        };
+        assert!((stretch.apply(normal) - normal * 2.0).length() < 1e-12);
+        assert!(
+            (stretch.apply(DVec3::Z) - DVec3::Z).length() < 1e-12,
+            "across stays"
+        );
     }
 }

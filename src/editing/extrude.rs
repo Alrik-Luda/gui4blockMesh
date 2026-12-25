@@ -175,6 +175,23 @@ pub fn commands_to_extrude(
     toward_viewer: DVec3,
     default_cells: u32,
 ) -> Result<Extruded, Message<ReportId>> {
+    let no_known = BTreeMap::new();
+    commands_to_extrude_onto(model, faces, depth, toward_viewer, default_cells, &no_known)
+}
+
+/// [`commands_to_extrude`], the copy of each corner in `known` getting the id it has there
+/// (an extrusion done again); the others get new ones.
+///
+/// # Errors
+/// As [`commands_to_extrude`].
+pub fn commands_to_extrude_onto(
+    model: &BlockMeshModel,
+    faces: &[FaceId],
+    depth: f64,
+    toward_viewer: DVec3,
+    default_cells: u32,
+    known: &BTreeMap<VertexId, VertexId>,
+) -> Result<Extruded, Message<ReportId>> {
     let mut extruded = Extruded {
         depth,
         ..Extruded::default()
@@ -211,7 +228,7 @@ pub fn commands_to_extrude(
         let mean_cosine =
             normals.iter().map(|n| n.dot(direction)).sum::<f64>() / normals.len() as f64;
         let stretch = (1.0 / mean_cosine.max(1e-9)).min(MAX_CORNER_STRETCH);
-        let id = scratch.allocate_vertex_id();
+        let id = (known.get(corner).copied()).unwrap_or_else(|| scratch.allocate_vertex_id());
         let per_depth = direction * stretch;
         let command = ModelCommand::add_vertex(id, Vertex::at(at + per_depth * depth));
         apply_to(&mut scratch, std::slice::from_ref(&command))?;

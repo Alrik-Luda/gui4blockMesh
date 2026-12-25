@@ -90,6 +90,18 @@ Symmetric about an edge
 ## tangent
 Tangent
 
+## on_plane
+On a plane
+
+## distance
+Distance
+
+## distance_along
+Distance along {axis}
+
+## angle
+Angle
+
 ## points
 Points
 
@@ -168,3 +180,48 @@ Equal
 
 ## short_fixed
 Fixed
+
+## row_dimension
+Dimension
+
+## short_space
+in space
+
+## length_ratio
+Length ratio
+
+## fixed_area
+Fixed area
+
+## equal_area
+Equal area
+
+## area_ratio
+Area ratio
+
+## row_area
+Area
+
+## short_ratio
+Ratio
+
+## area_limits_note
+An area reshapes its face only within the limits under Preferences > Editing.
+
+## value_length
+length
+
+## value_radius
+radius
+
+## value_distance
+distance
+
+## value_angle
+angle
+
+## value_area
+area
+
+## value_ratio
+ratio

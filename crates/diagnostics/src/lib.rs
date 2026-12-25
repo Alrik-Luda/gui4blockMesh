@@ -26,7 +26,7 @@
 //! ```
 #![warn(missing_docs)]
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use mesh_model::ElementKey;
 use text_src::{LabelId, Message, ReportId, labels, report};
@@ -125,6 +125,17 @@ impl Report {
         self
     }
 
+    /// What identifies the report across checks and sessions, for dismissing it: its source,
+    /// its message in English with its values, and the element it is about.
+    pub fn dismissal_key(&self) -> String {
+        format!(
+            "{:?}|{}|{:?}",
+            self.source,
+            self.message.english(),
+            self.subject
+        )
+    }
+
     /// One line of plain English text, for log files and crash reports.
     pub fn to_line(&self) -> String {
         format!(
@@ -203,9 +214,17 @@ pub struct ReportGroup {
 }
 
 /// The reports shown to the user, in the order they were made.
+///
+/// Reports can be dismissed: they stay in the list but leave the counts and the groups the
+/// reports panel shows. A dismissal is kept by the report's key ([`Report::dismissal_key`]),
+/// so the same report made again (by the next check, or the next opening) stays dismissed;
+/// once a report is solved (its source runs again without making it) its dismissal is
+/// forgotten, so the problem shows again if it comes back.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReportList {
     reports: Vec<Report>,
+    /// The keys of the dismissed reports.
+    dismissed: BTreeSet<String>,
 }
 
 impl ReportList {
@@ -225,7 +244,8 @@ impl ReportList {
     }
 
     /// Replaces all reports of `source` by `reports`, keeping the others (for example new
-    /// check results after an export, while the import reports stay).
+    /// check results after an export, while the import reports stay). Dismissals of reports
+    /// of `source` that are no longer made are forgotten: those problems are solved.
     pub fn replace_source(
         &mut self,
         source: ReportSource,
@@ -233,6 +253,60 @@ impl ReportList {
     ) {
         self.reports.retain(|r| r.source != source);
         self.reports.extend(reports);
+        self.forget_solved(source);
+    }
+
+    /// Forgets the dismissals of reports of `source` that the list no longer holds.
+    pub fn forget_solved(&mut self, source: ReportSource) {
+        let prefix = format!("{source:?}|");
+        let current: BTreeSet<String> = self
+            .reports
+            .iter()
+            .filter(|r| r.source == source)
+            .map(Report::dismissal_key)
+            .collect();
+        self.dismissed
+            .retain(|key| !key.starts_with(&prefix) || current.contains(key));
+    }
+
+    /// Removes the reports `keep` turns down (reports that settled by themselves, such as
+    /// a failed save after a save that worked).
+    pub fn retain(&mut self, keep: impl FnMut(&Report) -> bool) {
+        self.reports.retain(keep);
+    }
+
+    /// Dismisses the reports at `indices`.
+    pub fn dismiss(&mut self, indices: &[usize]) {
+        for index in indices {
+            if let Some(report) = self.reports.get(*index) {
+                self.dismissed.insert(report.dismissal_key());
+            }
+        }
+    }
+
+    /// True if `report` is dismissed.
+    pub fn is_dismissed(&self, report: &Report) -> bool {
+        !self.dismissed.is_empty() && self.dismissed.contains(&report.dismissal_key())
+    }
+
+    /// How many reports of the list are dismissed.
+    pub fn n_dismissed(&self) -> usize {
+        self.reports.iter().filter(|r| self.is_dismissed(r)).count()
+    }
+
+    /// Brings every dismissed report back.
+    pub fn restore_dismissed(&mut self) {
+        self.dismissed.clear();
+    }
+
+    /// The keys of the dismissed reports, to keep with the project.
+    pub fn dismissed_keys(&self) -> Vec<String> {
+        self.dismissed.iter().cloned().collect()
+    }
+
+    /// Takes over dismissals kept with the project.
+    pub fn set_dismissed_keys(&mut self, keys: impl IntoIterator<Item = String>) {
+        self.dismissed = keys.into_iter().collect();
     }
 
     /// Removes every report.
@@ -263,7 +337,7 @@ impl ReportList {
     /// How many reports there are of each severity.
     pub fn counts(&self) -> SeverityCounts {
         let mut counts = SeverityCounts::default();
-        for report in &self.reports {
+        for report in self.reports.iter().filter(|r| !self.is_dismissed(r)) {
             match report.severity {
                 Severity::Error => counts.n_errors += 1,
                 Severity::Warning => counts.n_warnings += 1,
@@ -282,6 +356,9 @@ impl ReportList {
         let mut groups: Vec<(Severity, ReportSource, ReportGroup)> = Vec::new();
         let mut group_of: HashMap<(Severity, ReportSource, ReportId), usize> = HashMap::new();
         for (index, report) in self.reports.iter().enumerate() {
+            if self.is_dismissed(report) {
+                continue;
+            }
             let key = (report.severity, report.source, report.message.id());
             match group_of.get(&key) {
                 Some(position) => groups[*position].2.report_indices.push(index),
@@ -358,5 +435,38 @@ mod tests {
             (0, 2, 1)
         );
         assert_eq!(counts.summary_text(), "0 errors, 2 warnings, 1 note");
+    }
+}
+
+#[cfg(test)]
+mod dismissal_tests {
+    use super::*;
+    use text_src::report;
+
+    fn warning(text: &str) -> Report {
+        Report::new(
+            Severity::Warning,
+            ReportSource::Check,
+            Message::new(report::expressions::UNKNOWN_NAME).with("name", text),
+        )
+    }
+
+    #[test]
+    fn a_dismissed_report_leaves_the_counts_stays_dismissed_and_is_forgotten_once_solved() {
+        let mut reports = ReportList::new();
+        reports.replace_source(ReportSource::Check, [warning("a"), warning("b")]);
+        reports.dismiss(&[0]);
+        assert_eq!(reports.counts().n_warnings, 1);
+        assert_eq!(reports.n_dismissed(), 1);
+        // The next check makes it again: still dismissed.
+        reports.replace_source(ReportSource::Check, [warning("a"), warning("b")]);
+        assert_eq!(reports.counts().n_warnings, 1);
+        // Solved: the check no longer makes it, so its dismissal goes.
+        reports.replace_source(ReportSource::Check, [warning("b")]);
+        assert!(reports.dismissed_keys().is_empty());
+        // It comes back: shown again.
+        reports.replace_source(ReportSource::Check, [warning("a"), warning("b")]);
+        assert_eq!(reports.counts().n_warnings, 2);
+        assert_eq!(reports.groups()[0].report_indices.len(), 2);
     }
 }

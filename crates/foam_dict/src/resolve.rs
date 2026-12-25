@@ -18,7 +18,7 @@
 //!
 //! The latest definition of a keyword wins.
 
-use crate::calc::{ExprValue, evaluate};
+use crate::calc::{ExprValue, Numbers, evaluate};
 use crate::includes::{IncludeError, IncludeResolver};
 use crate::lexer::EVAL_DIRECTIVE;
 use crate::parser::parse;
@@ -313,8 +313,13 @@ impl Context<'_> {
                         expression.clone()
                     };
                     let expanded = self.expand_string(&prepared, true, scopes);
-                    match evaluate(&expanded) {
-                        Ok(result) => out.push(expression_value(result)),
+                    let numbers = if is_eval {
+                        Numbers::Decimal
+                    } else {
+                        Numbers::Cpp
+                    };
+                    match evaluate(&expanded, numbers) {
+                        Ok(result) => out.push(expression_value(result, numbers)),
                         Err(reason) => {
                             self.report(
                                 DiagnosticKind::CalcFailed,
@@ -336,7 +341,7 @@ impl Context<'_> {
                     );
                     match operand.as_slice() {
                         [Value::Int(i)] => out.push(Value::Int(-i)),
-                        [Value::Float(f)] => out.push(number_value(-f)),
+                        [Value::Float(f)] => out.push(Value::Float(-f)),
                         _ => {
                             self.report(
                                 DiagnosticKind::UnsupportedDirective,
@@ -476,7 +481,19 @@ impl Context<'_> {
                 Some(Found::Values(values))
                     if values.len() == 1 && text_of(&values[0]).is_some() =>
                 {
-                    out.push_str(&text_of(&values[0]).unwrap_or_default());
+                    let text = text_of(&values[0]).unwrap_or_default();
+                    // Another type than the value's own converts it, as OpenFOAM's lookup does.
+                    let kind: String = if is_typed {
+                        chars[i + 2..name_start - 1].iter().collect()
+                    } else {
+                        String::new()
+                    };
+                    match (kind.as_str(), &values[0]) {
+                        ("scalar", Value::Int(_)) | ("label", Value::Float(_)) => {
+                            out.push_str(&format!("{kind}({text})"));
+                        }
+                        _ => out.push_str(&text),
+                    }
                 }
                 Some(Found::Values(values))
                     if values.len() == 1 && vector_text(&values[0]).is_some() =>
@@ -624,8 +641,11 @@ fn unit_factor(unit: &Value) -> Option<f64> {
 
 /// An expression result as a dictionary value: a number, a list of three numbers, or the word
 /// `true` / `false`.
-fn expression_value(result: ExprValue) -> Value {
+fn expression_value(result: ExprValue, numbers: Numbers) -> Value {
     match result {
+        ExprValue::Whole(number) => Value::Int(number),
+        // OpenFOAM keeps a decimal result a decimal, also `3.0`: half of it is 1.5.
+        ExprValue::Scalar(number) if numbers == Numbers::Cpp => Value::Float(number),
         ExprValue::Scalar(number) => number_value(number),
         ExprValue::Vector(v) => Value::List(v.iter().map(|c| number_value(*c)).collect()),
         ExprValue::Bool(b) => Value::Word(if b { "true" } else { "false" }.to_string()),
@@ -646,7 +666,8 @@ fn vector_text(value: &Value) -> Option<String> {
     Some(format!("vector({x:?}, {y:?}, {z:?})"))
 }
 
-/// Integral results become `Int` (so they work as cell counts), others `Float`.
+/// The result of an `#eval`: a whole one becomes `Int` (so it works as a cell count), others
+/// `Float`.
 fn number_value(number: f64) -> Value {
     if number.fract() == 0.0 && number.abs() < 1.0e15 {
         Value::Int(number as i64)

@@ -21,21 +21,6 @@ constant/triSurface). They are shown and snapped to, never changed.
 ## geometry
 Geometry
 
-## triangulated_surface
-triangulated surface
-
-## plane
-plane
-
-## cylinder
-cylinder
-
-## sphere
-sphere
-
-## box
-box
-
 ## surface
 surface
 

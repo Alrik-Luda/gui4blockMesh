@@ -25,13 +25,14 @@ use super::tool_dialog::{DialogFocus, ToolDialog};
 use crate::editing::apply_to_scratch;
 use crate::editing::edge_shapes::commands_to_transform_selection;
 use crate::editing::merge::{Merge, commands_to_merge_coincident};
+use crate::editing::references::command_to_transform_references;
 use crate::editing::relations::{ConflictPolicy, commands_to_set_anchored, mark_anchored};
 use crate::editing::snap::{
     coarser_step, commands_to_move_onto_points, grid_step, is_multiple_of, round_to_step,
 };
 use crate::editing::{
-    Axis, PointMap, TransformConstraint, angle_step, drag_point, rotation_axis, scale_factors,
-    selection_pivot, turn_to_angle,
+    Axis, PointMap, TransformConstraint, angle_step, drag_point_in, rotation_axis_in,
+    scale_factors, selection_pivot, turn_to_angle,
 };
 use crate::input::shortcuts::InputAction;
 use crate::selection::{MouseTool, Selection};
@@ -57,9 +58,6 @@ const SNAP_RADIUS_PX: f32 = 12.0;
 const GRID_MIN_SPACING_PX: f64 = 14.0;
 /// Grid lines (or axis ticks) drawn on each side of the pivot.
 const GRID_HALF_COUNT: i32 = 16;
-/// Share of the model's size within which a point moved by a snap counts as landing on a
-/// point that stays (and takes its exact coordinates).
-pub(super) const SHARED_POSITION_TOLERANCE: f64 = 1e-9;
 /// The step a rotate drag snaps to with `Ctrl`, in degrees.
 const ROTATE_SNAP_DEG: f64 = 15.0;
 /// The step a scale drag snaps to with `Ctrl`.
@@ -143,6 +141,9 @@ pub(super) struct TransformSession {
     pub(super) drag: Option<TransformDrag>,
     /// The tool dialog.
     pub(super) dialog: ToolDialog,
+    /// True to work in the picks' local frame instead of world coordinates
+    /// ([`ViewportApp::transform_axes`]); kept when the tools are left, like the snapping.
+    pub(super) is_local: bool,
 }
 
 impl TransformSession {
@@ -154,10 +155,14 @@ impl TransformSession {
             snaps_to_points,
             snaps_to_grid,
             snaps_to_geometry,
+            goes_to_place,
             ..
         } = self.dialog;
+        let is_local = self.is_local;
         *self = Self::default();
+        self.is_local = is_local;
         self.dialog.is_absolute = is_absolute;
+        self.dialog.goes_to_place = goes_to_place;
         self.dialog.snaps_to_points = snaps_to_points;
         self.dialog.snaps_to_grid = snaps_to_grid;
         self.dialog.snaps_to_geometry = snaps_to_geometry;
@@ -230,6 +235,9 @@ impl ViewportApp {
     /// lock and the user's pivot forgotten.
     pub(super) fn leave_transform_tools(&mut self) {
         self.cancel_transform_drag();
+        if self.has_step_tree {
+            self.close_transform_step();
+        }
         self.transform.reset();
         self.mouse_tool = MouseTool::Select;
     }
@@ -271,6 +279,14 @@ impl ViewportApp {
             .control_points()
             .iter()
             .filter_map(|p| crate::editing::edge_shapes::control_point_position(model, p))
+            .chain(
+                model
+                    .settings()
+                    .references
+                    .iter()
+                    .filter(|r| self.selection.references().contains(&r.name))
+                    .map(|r| r.origin()),
+            )
             .collect();
         if control.is_empty() {
             return selection_pivot(model, self.selection.points());
@@ -287,7 +303,7 @@ impl ViewportApp {
 
     /// The selected points a transform takes along, and how many it leaves because they are
     /// projected onto geometry (they stay on it).
-    fn transformable_points(&self) -> (BTreeSet<VertexId>, usize) {
+    pub(super) fn transformable_points(&self) -> (BTreeSet<VertexId>, usize) {
         let Some(document) = &self.document else {
             return (BTreeSet::new(), 0);
         };
@@ -311,12 +327,14 @@ impl ViewportApp {
         let camera = self.panes.camera(pane);
         let at = screen_position(camera, rect, pivot)?;
         let basis = camera.compute_basis();
+        // The camera seen from the local frame: the gizmo then draws the frame's axes.
+        let to_local = self.transform_axes().transpose();
         Some(TransformGizmo::magnified(
             self.transform_operation(),
             at,
-            basis.right,
-            basis.up,
-            basis.forward,
+            to_local * basis.right,
+            to_local * basis.up,
+            to_local * basis.forward,
             self.gizmo_scale(),
         ))
     }
@@ -352,12 +370,13 @@ impl ViewportApp {
             rect_centre(rect),
             DEFAULT_FOCAL_LENGTH_PX,
         );
-        drag_point(
+        drag_point_in(
             origin,
             direction,
             pivot,
             camera.compute_basis().forward,
             constraint,
+            self.transform_axes(),
         )
     }
 
@@ -465,6 +484,7 @@ impl ViewportApp {
         let pivot = self.transform.drag.as_ref()?.pivot_at_start;
         let centre = self.pivot_on_screen(pane, rect, pivot)?;
         let forward = self.panes.camera(pane).compute_basis().forward;
+        let axes = self.transform_axes();
         let drag = self.transform.drag.as_mut()?;
         let offset = pointer - centre;
         if offset.length() > ROTATE_DEAD_ZONE_PX {
@@ -474,7 +494,7 @@ impl ViewportApp {
             }
             drag.last_screen_angle = Some(now);
         }
-        let axis = rotation_axis(drag.constraint, forward);
+        let axis = rotation_axis_in(drag.constraint, forward, axes);
         let mut angle = turn_to_angle(drag.turn, axis, forward);
         if is_snapping {
             angle = snapped(angle.to_degrees(), ROTATE_SNAP_DEG).to_radians();
@@ -503,9 +523,15 @@ impl ViewportApp {
         if is_snapping {
             factor = snapped(factor, SCALE_SNAP_STEP).max(SCALE_SNAP_STEP);
         }
-        Some(PointMap::Scale {
-            pivot,
-            factors: scale_factors(factor, constraint),
+        let factors = scale_factors(factor, constraint);
+        Some(if self.is_transform_local() {
+            PointMap::ScaleAlong {
+                pivot,
+                factors,
+                axes: self.transform_axes(),
+            }
+        } else {
+            PointMap::Scale { pivot, factors }
         })
     }
 
@@ -518,6 +544,7 @@ impl ViewportApp {
         let is_pivot_editing = self.transform.is_pivot_editing;
         let (points, _) = self.transformable_points();
         let policy = self.relation_policy();
+        let limits = self.area_limits();
         let Some(drag) = &mut self.transform.drag else {
             return;
         };
@@ -533,13 +560,21 @@ impl ViewportApp {
         };
         let was_refused = drag.preview.refusal.is_some();
         drag.preview.take_back(&mut document.model);
-        let commands = commands_to_transform_selection(
+        let mut commands = commands_to_transform_selection(
             &document.model,
             &points,
             self.selection.control_points(),
             &map,
         );
-        if drag.preview.show(&mut document.model, commands, policy) {
+        commands.extend(command_to_transform_references(
+            &document.model,
+            self.selection.references(),
+            &map,
+        ));
+        if drag
+            .preview
+            .show(&mut document.model, commands, policy, limits)
+        {
             drag.map = map;
         }
         let refusal = (!was_refused)
@@ -596,11 +631,15 @@ impl ViewportApp {
                 self.transform
                     .set_pivot(drag.pivot_at_start + delta, &self.selection);
             }
+            map if self.has_step_tree => self.under_policy(policy, |app| {
+                app.take_map(map, drag.snap, drag.constraint, placement);
+            }),
             PointMap::Translate(delta) => {
                 self.move_selection_by(delta, placement, policy);
             }
             PointMap::Rotate { angle: 0.0, .. } => {}
-            PointMap::Scale { factors, .. } if factors == DVec3::ONE => {}
+            PointMap::Scale { factors, .. } | PointMap::ScaleAlong { factors, .. }
+                if factors == DVec3::ONE => {}
             map => self.transform_selection(map, placement, policy),
         }
         if let Some(refusal) = &drag.preview.refusal {
@@ -641,18 +680,24 @@ impl ViewportApp {
         constraint: TransformConstraint,
     ) -> (DVec3, Option<SnapMark>) {
         let dialog = &self.transform.dialog;
-        let under_lock = |target: DVec3| match constraint {
-            TransformConstraint::Free => target,
-            TransformConstraint::Axis(axis) => {
-                let mut on_axis = pivot;
-                on_axis[axis.index()] = target[axis.index()];
-                on_axis
-            }
-            TransformConstraint::Plane(normal) => {
-                let mut in_plane = target;
-                in_plane[normal.index()] = pivot[normal.index()];
-                in_plane
-            }
+        let axes = self.transform_axes();
+        // Locks are taken in the frame's coordinates, counted from the pivot.
+        let under_lock = |target: DVec3| {
+            let local = axes.transpose() * (target - pivot);
+            let kept = match constraint {
+                TransformConstraint::Free => local,
+                TransformConstraint::Axis(axis) => {
+                    let mut on_axis = DVec3::ZERO;
+                    on_axis[axis.index()] = local[axis.index()];
+                    on_axis
+                }
+                TransformConstraint::Plane(normal) => {
+                    let mut in_plane = local;
+                    in_plane[normal.index()] = 0.0;
+                    in_plane
+                }
+            };
+            pivot + axes * kept
         };
         let include_hidden = self.view_options.mode == DisplayMode::XRay;
         if dialog.snaps_to_points {
@@ -679,6 +724,24 @@ impl ViewportApp {
         }
         if dialog.snaps_to_grid && constraint != TransformConstraint::Free {
             let step = self.grid_step_at(self.panes.camera(pane), pivot);
+            if axes != glam::DMat3::IDENTITY {
+                // In a local frame the grid is counted from the pivot along its axes.
+                let mut local = axes.transpose() * dragged;
+                for axis in Axis::ALL {
+                    let is_free_axis = match constraint {
+                        TransformConstraint::Axis(locked) => axis == locked,
+                        TransformConstraint::Plane(normal) => axis != normal,
+                        TransformConstraint::Free => false,
+                    };
+                    local[axis.index()] = if is_free_axis {
+                        round_to_step(local[axis.index()], step)
+                    } else {
+                        0.0
+                    };
+                }
+                let snapped = pivot + axes * local;
+                return (snapped - pivot, Some(SnapMark::Grid(snapped)));
+            }
             let mut snapped = pivot + dragged;
             for axis in Axis::ALL {
                 let is_free_axis = match constraint {
@@ -701,7 +764,7 @@ impl ViewportApp {
     }
 
     /// A note that `n_held` selected points stayed on the geometry they are projected onto.
-    fn note_held_points(&mut self, n_held: usize) {
+    pub(super) fn note_held_points(&mut self, n_held: usize) {
         if n_held > 0 {
             self.notices.post(
                 Severity::Note,
@@ -725,7 +788,11 @@ impl ViewportApp {
             return;
         };
         let commands = commands_to_set_anchored(&document.model, &points, true);
-        if !commands.is_empty() {
+        if self.has_step_tree {
+            if !commands.is_empty() {
+                self.take_anchors(points, true);
+            }
+        } else if !commands.is_empty() {
             self.apply_edit(Message::new(status::step::ANCHOR), commands);
         }
     }
@@ -757,13 +824,9 @@ impl ViewportApp {
         let merge = match &self.document {
             Some(document) if self.merges_coincident_points() => {
                 let mut scratch = document.model.clone();
-                let size = self
-                    .scene
-                    .bounds()
-                    .map_or(1.0, |(min, max)| (max - min).length().max(1e-6));
-                apply_to_scratch(&mut scratch, &commands).and_then(|()| {
-                    commands_to_merge_coincident(&scratch, points, size * SHARED_POSITION_TOLERANCE)
-                })
+                let tolerance = mesh_model::same_position_tolerance(&document.model);
+                apply_to_scratch(&mut scratch, &commands)
+                    .and_then(|()| commands_to_merge_coincident(&scratch, points, tolerance))
             }
             _ => Ok(Merge::default()),
         };
@@ -812,22 +875,18 @@ impl ViewportApp {
         placement: Placement,
         policy: ConflictPolicy,
     ) {
+        if self.has_step_tree {
+            let map = PointMap::Translate(delta);
+            return self.take_map(map, None, TransformConstraint::Free, placement);
+        }
         let (points, n_held) = self.transformable_points();
         let Some(document) = &self.document else {
             return;
         };
         let mut commands =
             if placement == Placement::Snapped && self.selection.control_points().is_empty() {
-                let size = self
-                    .scene
-                    .bounds()
-                    .map_or(1.0, |(min, max)| (max - min).length().max(1e-6));
-                commands_to_move_onto_points(
-                    &document.model,
-                    &points,
-                    delta,
-                    size * SHARED_POSITION_TOLERANCE,
-                )
+                let tolerance = mesh_model::same_position_tolerance(&document.model);
+                commands_to_move_onto_points(&document.model, &points, delta, tolerance)
             } else {
                 commands_to_transform_selection(
                     &document.model,
@@ -836,6 +895,11 @@ impl ViewportApp {
                     &PointMap::Translate(delta),
                 )
             };
+        commands.extend(command_to_transform_references(
+            &document.model,
+            self.selection.references(),
+            &PointMap::Translate(delta),
+        ));
         if commands.is_empty() {
             self.note_held_points(n_held);
             return;
@@ -846,12 +910,18 @@ impl ViewportApp {
             commands,
             &points,
             policy,
-        ) && let Some((pivot, _)) = &mut self.transform.pivot_override
-        {
-            *pivot += delta;
-            self.transform.pivot_override = Some((*pivot, self.selection.clone()));
+        ) {
+            self.carry_pivot(delta);
         }
         self.note_held_points(n_held);
+    }
+
+    /// Moves a pivot the user placed along with the picks, which moved by `delta`.
+    pub(super) fn carry_pivot(&mut self, delta: DVec3) {
+        if let Some((pivot, selection)) = &mut self.transform.pivot_override {
+            *pivot += delta;
+            *selection = self.selection.clone();
+        }
     }
 
     /// Rotates or scales the selected points by `map` as one undoable step ("Rotate
@@ -863,6 +933,9 @@ impl ViewportApp {
         placement: Placement,
         policy: ConflictPolicy,
     ) {
+        if self.has_step_tree {
+            return self.take_map(map, None, TransformConstraint::Free, placement);
+        }
         let (points, n_held) = self.transformable_points();
         let Some(document) = &self.document else {
             return;
@@ -873,10 +946,15 @@ impl ViewportApp {
             self.selection.control_points(),
             &map,
         );
+        commands.extend(command_to_transform_references(
+            &document.model,
+            self.selection.references(),
+            &map,
+        ));
         let label = Message::new(match map {
             PointMap::Translate(_) => status::step::MOVE_POINTS,
             PointMap::Rotate { .. } => status::step::ROTATE_POINTS,
-            PointMap::Scale { .. } => status::step::SCALE_POINTS,
+            PointMap::Scale { .. } | PointMap::ScaleAlong { .. } => status::step::SCALE_POINTS,
         });
         if !commands.is_empty() {
             self.anchor_if_placed(&mut commands, &points, placement);
@@ -915,6 +993,11 @@ impl ViewportApp {
             InputAction::TogglePivotEditing => {
                 if self.is_transform_tool_active() {
                     self.transform.is_pivot_editing = !self.transform.is_pivot_editing;
+                }
+            }
+            InputAction::ToggleLocalFrame => {
+                if self.is_transform_tool_active() {
+                    self.toggle_local_frame();
                 }
             }
             InputAction::FocusToolDialog => {
@@ -985,9 +1068,11 @@ impl ViewportApp {
             * 20.0;
         let basis = camera.compute_basis();
         let near = camera.near_plane();
+        let axes = self.transform_axes();
         let draw_axis = |axis: Axis, alpha: f32| {
-            let a = camera.world_to_view_in(&basis, pivot - axis.vector() * reach);
-            let b = camera.world_to_view_in(&basis, pivot + axis.vector() * reach);
+            let along = axes.col(axis.index());
+            let a = camera.world_to_view_in(&basis, pivot - along * reach);
+            let b = camera.world_to_view_in(&basis, pivot + along * reach);
             let Some((a, b)) = clip_segment_at_near_plane(a, b, near) else {
                 return;
             };

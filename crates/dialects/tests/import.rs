@@ -564,7 +564,7 @@ boundary (top { type wall; faces ((4 5 7 6)); });
 }
 
 #[test]
-fn macro_variables_are_evaluated_left_out_of_the_export_and_warned_about() {
+fn macro_variables_are_kept_and_written_back_where_they_are_used() {
     let text = r#"
 size 2; cells 4; mergeTolerance 1e-6;
 vertices ((0 0 0) ($size 0 0) ($size $size 0) (0 $size 0)
@@ -573,31 +573,39 @@ blocks (hex (0 1 2 3 4 5 6 7) ($cells $cells $cells) simpleGrading (1 1 1));
 "#;
     let output = import(text);
     assert!(output.has_parametric_expressions);
-    let warnings: Vec<String> = output
-        .issues
-        .iter()
-        .filter(|i| i.severity == Severity::Warning)
-        .map(|i| i.message.to_string())
-        .collect();
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(warnings[0].contains("plain numbers"), "{warnings:?}");
     assert!(
-        warnings[0].contains("Not written back: 2 variables (`size`, `cells`)"),
-        "{warnings:?}"
+        output
+            .issues
+            .iter()
+            .all(|i| i.severity != Severity::Warning),
+        "{:?}",
+        output.issues
     );
+    let names: Vec<&str> = output
+        .model
+        .settings()
+        .variables
+        .iter()
+        .map(|v| v.name.as_str())
+        .collect();
+    assert_eq!(names, ["size", "cells"]);
 
     let written = export(&output.model);
-    assert!(!written.contains("size"), "{written}");
-    assert!(!written.contains("cells 4"), "{written}");
-    assert!(written.contains("(4 4 4)"), "{written}");
-    assert!(
-        written.contains("mergeTolerance"),
-        "a key blockMesh reads stays: {written}"
+    for expected in [
+        "size 2;",
+        "cells 4;",
+        "($size $size 0)",
+        "($cells $cells $cells)",
+        "mergeTolerance",
+    ] {
+        assert!(written.contains(expected), "{expected}\n{written}");
+    }
+    let again = import(&written);
+    assert_eq!(
+        again.model.settings().variables,
+        output.model.settings().variables
     );
-
-    let plain = import(&written);
-    assert!(!plain.has_parametric_expressions);
-    assert!(plain.issues.iter().all(|i| i.severity != Severity::Warning));
+    assert_same_model(&output.model, &again.model);
 }
 
 #[test]
@@ -621,10 +629,8 @@ blocks (hex (0 1 2 3 4 5 6 7) (#eval{ 4*$length } 8 1) simpleGrading (1 1 1));
         .map(|i| i.message.to_string())
         .collect();
     assert_eq!(warnings.len(), 2, "{warnings:?}");
-    assert!(
-        warnings[0].contains("Not written back: 2 variables (`length`, `angle`)"),
-        "{warnings:?}"
-    );
+    // `length` and `angle` are kept as variables; what `#eval` computed is written as numbers.
+    assert!(!warnings[0].contains("Not written back"), "{warnings:?}");
     assert!(
         warnings[1].contains("Unknown functionEntry 'eval'"),
         "{warnings:?}"

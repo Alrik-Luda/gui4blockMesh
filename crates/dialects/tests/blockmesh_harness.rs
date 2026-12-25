@@ -1137,3 +1137,195 @@ fn faces_on_both_sides_of_an_unmerged_interface_compare_equal() {
         "{differences:?}"
     );
 }
+
+/// A box whose `L` and `H` drive points and cells through expressions that plain C++ gets
+/// wrong or refuses: whole numbers divided, `abs`, `pi`, `degToRad()`.
+fn box_by_expressions() -> mesh_model::BlockMeshModel {
+    use mesh_model::{Bound, ModelCommand, Variable};
+    let text = "vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1));
+        blocks (hex (0 1 2 3 4 5 6 7) (2 2 2) simpleGrading (1 1 1));";
+    let mut model = OpenFoam14
+        .read(text, &foam_dict::NoIncludes)
+        .expect("the box")
+        .model;
+    let variables = [
+        ("L", "2"),
+        // A whole number and a decimal one, and what is made of them.
+        ("n", "5"),
+        ("H", "L/4.0 + 1/3 + n/2"),
+        ("W", "mag(-0.75)*L + pi/10 + sin(30*degToRad()) + sqrt(n)"),
+        ("N", "int(L*2.4)/2 + n%3"),
+    ];
+    let pairs: Vec<(String, String)> = variables
+        .iter()
+        .map(|(n, e)| (n.to_string(), e.to_string()))
+        .collect();
+    let values = foam_dict::expressions::evaluate_variables(&pairs).expect("values");
+    let bound = |expression: &str| {
+        Some(Bound {
+            expression: expression.to_string(),
+            value: foam_dict::expressions::evaluate(expression, &values)
+                .expect("a value")
+                .value(),
+        })
+    };
+    let mut settings = model.settings().clone();
+    settings.variables = pairs
+        .iter()
+        .map(|(name, expression)| Variable {
+            name: name.clone(),
+            expression: expression.clone(),
+        })
+        .collect();
+    let points: Vec<_> = model.iter_vertices().map(|(id, _)| id).collect();
+    for (index, x, y, z) in [
+        (1, Some("L"), None, None),
+        (2, Some("L"), Some("H"), None),
+        (3, None, Some("H"), None),
+        (4, None, None, Some("W")),
+        (5, Some("L"), None, Some("W")),
+        (6, Some("L"), Some("H"), Some("W/2 + pow(L, 2)/3")),
+        (7, None, Some("H"), Some("W")),
+    ] {
+        settings
+            .point_expressions
+            .insert(points[index], [x, y, z].map(|e| e.and_then(bound)));
+    }
+    let block = model.iter_blocks().next().expect("the block").0;
+    settings
+        .cell_expressions
+        .insert(block, [bound("N*2"), bound("L + 0.5"), None]);
+    mesh_model::History::new()
+        .execute(
+            &mut model,
+            "expressions",
+            vec![ModelCommand::set_settings(settings)],
+        )
+        .expect("the settings fit");
+    model
+}
+
+/// What the export writes for variables means the same to OpenFOAM as to the GUI, also
+/// after a variable is changed in the file. OpenFOAM refuses to compile `#calc` for root, so
+/// the test skips there.
+#[test]
+fn written_expressions_mesh_as_the_gui_evaluates_them() {
+    let (Some(block_mesh), Some(check_mesh)) =
+        (find_on_path("blockMesh"), find_on_path("checkMesh"))
+    else {
+        eprintln!("skipped: no blockMesh on the PATH");
+        return;
+    };
+    let work = Path::new(env!("CARGO_TARGET_TMPDIR")).join("blockmesh_harness/expressions");
+    let _ = fs::remove_dir_all(&work);
+    let written = OpenFoam14
+        .write(&box_by_expressions(), &ExportOptions::default())
+        .expect("the export")
+        .text;
+    assert!(written.contains("\nL 2;\n"), "{written}");
+    for (name, value) in [("as-exported", "2"), ("changed", "3")] {
+        let text = written.replace("\nL 2;\n", &format!("\nL {value};\n"));
+        let case = work.join(name);
+        fs::create_dir_all(case.join("system")).unwrap();
+        fs::write(case.join("system/blockMeshDict"), &text).unwrap();
+        fs::write(case.join("system/controlDict"), CONTROL_DICT_TEXT).unwrap();
+        let run = mesh_case(&block_mesh, &check_mesh, &case);
+        let log = fs::read_to_string(case.join("log.blockMesh")).unwrap_or_default();
+        if log.contains("administrator rights") {
+            eprintln!("skipped: OpenFOAM does not compile #calc for root");
+            return;
+        }
+        let Some(mesh) = run.mesh else {
+            panic!("blockMesh failed for L = {value}:\n{log}");
+        };
+        // The GUI's own reading of the same file.
+        let read = OpenFoam14
+            .read(&text, &foam_dict::NoIncludes)
+            .expect("the file")
+            .model;
+        for (_, vertex) in read.iter_vertices() {
+            let p = vertex.world_position;
+            let nearest = mesh
+                .points
+                .iter()
+                .map(|q| glam::DVec3::from_array(*q).distance(p))
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                nearest < 1e-6,
+                "L = {value}: no mesh point at {p} ({nearest})"
+            );
+        }
+        let cells: u32 = read
+            .iter_blocks()
+            .map(|(_, block)| block.cells.iter().product::<u32>())
+            .sum();
+        assert_eq!(mesh.n_cells, cells as usize, "L = {value}");
+    }
+}
+
+/// A hand-written dictionary full of whole-number arithmetic: the GUI reads what blockMesh
+/// makes of it, and its export of it gives the same mesh again.
+#[test]
+fn whole_number_arithmetic_of_a_hand_written_file_is_read_as_openfoam_does() {
+    let (Some(block_mesh), Some(check_mesh)) =
+        (find_on_path("blockMesh"), find_on_path("checkMesh"))
+    else {
+        eprintln!("skipped: no blockMesh on the PATH");
+        return;
+    };
+    let text = "FoamFile { format ascii; class dictionary; object blockMeshDict; }
+n 7;
+nf 7.0;
+half #calc \"$n / 2\";
+halff #calc \"$nf / 2\";
+quarter #calc \"$halff / 2\";
+cast #calc \"$<scalar>{n}/2\";
+cells #calc \"$n % 4 + $n / 3\";
+vertices ((0 0 0) ($half 0 0) ($half $halff 0) (0 $halff 0)
+    (0 0 $quarter) ($cast 0 $quarter) ($cast #calc \"$n / 4 * 2.0\" $quarter) (0 1 $quarter));
+blocks (hex (0 1 2 3 4 5 6 7) ($cells #calc \"$n / 2\" 2) simpleGrading (1 1 1));
+boundary ();
+";
+    let read = |text: &str| {
+        OpenFoam14
+            .read(text, &foam_dict::NoIncludes)
+            .expect("the file")
+            .model
+    };
+    let model = read(text);
+    let cells = model.iter_blocks().next().expect("the block").1.cells;
+    assert_eq!(cells, [5, 3, 2]);
+    let at = |i: usize| model.iter_vertices().nth(i).unwrap().1.world_position;
+    assert_eq!(at(2), glam::DVec3::new(3.0, 3.5, 0.0));
+    assert_eq!(at(6), glam::DVec3::new(3.5, 2.0, 1.75));
+    let exported = OpenFoam14
+        .write(&model, &ExportOptions::default())
+        .expect("the export")
+        .text;
+    let work = Path::new(env!("CARGO_TARGET_TMPDIR")).join("blockmesh_harness/whole-numbers");
+    let _ = fs::remove_dir_all(&work);
+    for (name, text) in [("original", text), ("exported", exported.as_str())] {
+        let case = work.join(name);
+        fs::create_dir_all(case.join("system")).unwrap();
+        fs::write(case.join("system/blockMeshDict"), text).unwrap();
+        fs::write(case.join("system/controlDict"), CONTROL_DICT_TEXT).unwrap();
+        let run = mesh_case(&block_mesh, &check_mesh, &case);
+        let log = fs::read_to_string(case.join("log.blockMesh")).unwrap_or_default();
+        if log.contains("administrator rights") {
+            eprintln!("skipped: OpenFOAM does not compile #calc for root");
+            return;
+        }
+        let mesh = run
+            .mesh
+            .unwrap_or_else(|| panic!("blockMesh failed on the {name}:\n{log}\n{text}"));
+        assert_eq!(mesh.n_cells, 30, "{name}");
+        for i in 0..8 {
+            let nearest = mesh
+                .points
+                .iter()
+                .map(|q| glam::DVec3::from_array(*q).distance(at(i)))
+                .fold(f64::INFINITY, f64::min);
+            assert!(nearest < 1e-6, "{name}: no mesh point at {} ", at(i));
+        }
+    }
+}

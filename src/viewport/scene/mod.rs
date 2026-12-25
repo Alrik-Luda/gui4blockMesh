@@ -38,6 +38,7 @@ use mesh_model::{
 
 use self::depth::DepthBuffer;
 use self::divisions::{DivisionLine, division_lines};
+pub use self::draw::draw_ring;
 pub use self::faces::FaceRole;
 use self::faces::{FaceInfo, PatchSummary, SceneFace, build_face, face_infos, patches_in_order};
 use self::palette::{
@@ -336,6 +337,10 @@ struct LineRun {
 #[derive(Clone, Debug)]
 struct DrawnView {
     key: ViewKey,
+    /// Drawn with a coarser depth buffer, while the view moved.
+    is_coarse: bool,
+    /// When (egui seconds) the key last changed.
+    changed_at: f64,
     face_mesh: Option<Arc<egui::Mesh>>,
     depth: Option<DepthBuffer>,
     division_runs: Vec<Vec<egui::Pos2>>,
@@ -357,9 +362,12 @@ impl DrawnView {
         self.line_runs
             .iter()
             .flat_map(|run| {
-                run.points
-                    .windows(2)
-                    .map(move |pair| (distance_to_segment(pointer, pair[0], pair[1]), run.line))
+                run.points.windows(2).map(move |pair| {
+                    (
+                        crate::viewport::distance_to_segment(pointer, pair[0], pair[1]),
+                        run.line,
+                    )
+                })
             })
             .filter(|(distance, _)| *distance <= HOVER_DISTANCE_PX)
             .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -458,13 +466,104 @@ pub struct ModelScene {
     /// The view drawn last in each slot (one per viewport pane), reused while nothing it
     /// depends on changes.
     drawn: Vec<Option<DrawnView>>,
+    /// Seconds the last full-resolution drawing of a view took: above
+    /// `COARSE_ABOVE_S`, a moving view is drawn with a coarser depth buffer.
+    last_full_draw_s: Option<f64>,
     /// Points, lines and faces lying exactly on top of each other.
     stacks: Vec<SceneStack>,
     /// The region names, sorted; their position picks their colour.
     regions: Vec<String>,
+    /// What is neither drawn nor picked, though it is in the model.
+    hidden: HiddenElements,
+}
+
+/// Elements of the model that are hidden in the view.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HiddenElements {
+    /// The points.
+    pub points: HashSet<VertexId>,
+    /// The edges, by their sorted ends.
+    pub lines: HashSet<Vec<VertexId>>,
+    /// The faces, by their sorted corners.
+    pub faces: HashSet<Vec<VertexId>>,
+    /// The blocks, by their sorted corners.
+    pub blocks: HashSet<Vec<VertexId>>,
+}
+
+impl HiddenElements {
+    /// True if nothing is hidden.
+    fn is_empty(&self) -> bool {
+        self.points.is_empty()
+            && self.lines.is_empty()
+            && self.faces.is_empty()
+            && self.blocks.is_empty()
+    }
 }
 
 impl ModelScene {
+    /// Hides `hidden`: it is neither drawn nor picked. Its curves and positions stay known,
+    /// so what is built on it is drawn as before.
+    pub fn hide(&mut self, hidden: HiddenElements) {
+        if hidden.is_empty() && self.hidden.is_empty() {
+            return;
+        }
+        self.hidden = hidden;
+        // An edge none of whose faces shows stands free: it gets the halo of free edges.
+        let sides: HashSet<(VertexId, VertexId)> = (0..self.faces.len())
+            .filter(|index| !self.is_face_hidden(*index))
+            .flat_map(|index| {
+                let corners = &self.faces[index].corners;
+                let n = corners.len();
+                (0..n).map(move |i| ordered_pair(corners[i], corners[(i + 1) % n]))
+            })
+            .collect();
+        for line in &mut self.lines {
+            line.is_free = !sides.contains(&ordered_pair(line.ends.0, line.ends.1));
+        }
+        self.stacks = self.find_all_stacks();
+        self.drawn.clear();
+    }
+
+    /// True if point `index` is hidden.
+    fn is_point_hidden(&self, index: usize) -> bool {
+        self.hidden.points.contains(&self.points[index].id)
+    }
+
+    /// True if line `index` is hidden.
+    fn is_line_hidden(&self, index: usize) -> bool {
+        let (a, b) = self.lines[index].ends;
+        !self.hidden.lines.is_empty() && self.hidden.lines.contains(&face_key([a, b]))
+    }
+
+    /// True if face `index` is hidden.
+    fn is_face_hidden(&self, index: usize) -> bool {
+        !self.hidden.faces.is_empty()
+            && self
+                .hidden
+                .faces
+                .contains(&face_key(self.faces[index].corners.iter().copied()))
+    }
+
+    /// True if a pane's view is drawn with a coarse depth buffer, as while it moves; it is
+    /// drawn in full once the view has rested.
+    pub fn has_coarse_view(&self) -> bool {
+        self.drawn.iter().flatten().any(|drawn| drawn.is_coarse)
+    }
+
+    /// The sampled block edges, each as points in metres: for drawings of the model outside
+    /// the viewport, such as the template preview.
+    pub fn edge_polylines(&self) -> impl Iterator<Item = &[DVec3]> {
+        self.lines.iter().map(|line| line.points.as_slice())
+    }
+
+    /// The grid lines of the cell divisions, each as points in metres, with true for those
+    /// inside the mesh.
+    pub fn division_polylines(&self) -> impl Iterator<Item = (&[DVec3], bool)> {
+        self.divisions
+            .iter()
+            .map(|line| (line.points.as_slice(), line.is_internal))
+    }
+
     /// Samples every line, fills in every face and collects every point of `model`. What is
     /// projected onto geometry is drawn where it is written, lines as dashed stand-ins.
     pub fn from_model(model: &BlockMeshModel) -> Self {
@@ -636,35 +735,46 @@ impl ModelScene {
             |id: &VertexId| self.point_index.get(id).map(|i| self.points[*i].position);
         let mut stacks = find_stacks(
             ElementKind::Point,
-            self.points.iter().map(|p| StackCandidate {
-                key: vec![p.id],
-                positions: vec![p.position],
-                anchor: p.position,
-            }),
+            self.points
+                .iter()
+                .filter(|p| !self.hidden.points.contains(&p.id))
+                .map(|p| StackCandidate {
+                    key: vec![p.id],
+                    positions: vec![p.position],
+                    anchor: p.position,
+                }),
         );
         stacks.extend(find_stacks(
             ElementKind::Line,
-            self.lines.iter().filter_map(|line| {
-                let ends = [line.ends.0, line.ends.1];
-                Some(StackCandidate {
-                    key: face_key(ends),
-                    positions: ends.iter().map(position_of).collect::<Option<Vec<_>>>()?,
-                    anchor: line.points[line.points.len() / 2],
-                })
-            }),
+            self.lines
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !self.is_line_hidden(*i))
+                .filter_map(|(_, line)| {
+                    let ends = [line.ends.0, line.ends.1];
+                    Some(StackCandidate {
+                        key: face_key(ends),
+                        positions: ends.iter().map(position_of).collect::<Option<Vec<_>>>()?,
+                        anchor: line.points[line.points.len() / 2],
+                    })
+                }),
         ));
         stacks.extend(find_stacks(
             ElementKind::Face,
-            self.faces.iter().filter_map(|face| {
-                let key = face_key(face.corners.iter().copied());
-                let positions = key.iter().map(position_of).collect::<Option<Vec<_>>>()?;
-                let anchor = positions.iter().sum::<DVec3>() / positions.len().max(1) as f64;
-                Some(StackCandidate {
-                    key,
-                    positions,
-                    anchor,
-                })
-            }),
+            self.faces
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !self.is_face_hidden(*i))
+                .filter_map(|(_, face)| {
+                    let key = face_key(face.corners.iter().copied());
+                    let positions = key.iter().map(position_of).collect::<Option<Vec<_>>>()?;
+                    let anchor = positions.iter().sum::<DVec3>() / positions.len().max(1) as f64;
+                    Some(StackCandidate {
+                        key,
+                        positions,
+                        anchor,
+                    })
+                }),
         ));
         stacks
     }
@@ -716,6 +826,7 @@ impl ModelScene {
             self.points
                 .iter()
                 .enumerate()
+                .filter(|(index, _)| !self.is_point_hidden(*index))
                 .filter_map(|(index, p)| {
                     let s = camera.project_world_to_screen(
                         p.position,
@@ -750,6 +861,7 @@ impl ModelScene {
 
     /// The points blockMesh will move onto their geometry: each with where the dictionary
     /// has it and where it will be.
+    #[cfg(test)]
     pub fn moved_by_projection(&self) -> Vec<(VertexId, DVec3, DVec3)> {
         self.points
             .iter()
@@ -759,6 +871,7 @@ impl ModelScene {
 
     /// The points along the line between `a` and `b` as it is drawn, and whether it is a
     /// dashed stand-in for a projection that could not be shown; `None` if there is no line.
+    #[cfg(test)]
     pub fn line_between(&self, a: VertexId, b: VertexId) -> Option<(&[DVec3], bool)> {
         let line = &self.lines[*self.line_by_ends.get(&ordered_pair(a, b))?];
         Some((&line.points, line.is_stand_in))
@@ -879,19 +992,31 @@ impl ModelScene {
     }
 
     fn add_point(&self, highlight: &mut Highlight, id: VertexId) {
-        if let Some(index) = self.point_index.get(&id) {
+        if let Some(index) = self
+            .point_index
+            .get(&id)
+            .filter(|i| !self.is_point_hidden(**i))
+        {
             highlight.points.insert(*index);
         }
     }
 
     fn add_line(&self, highlight: &mut Highlight, id: LineId) {
-        if let Some(index) = self.line_index.get(&id) {
+        if let Some(index) = self
+            .line_index
+            .get(&id)
+            .filter(|i| !self.is_line_hidden(**i))
+        {
             highlight.lines.insert(*index);
         }
     }
 
     fn add_face(&self, highlight: &mut Highlight, id: FaceId) {
-        if let Some(index) = self.face_index.get(&id) {
+        if let Some(index) = self
+            .face_index
+            .get(&id)
+            .filter(|i| !self.is_face_hidden(**i))
+        {
             highlight.faces.insert(*index);
         }
     }
@@ -1035,22 +1160,26 @@ impl ModelScene {
         }
     }
 
-    /// Every element of `kind`, each as its sorted distinct points (as the selection keys
-    /// them).
+    /// Every element of `kind` that is not hidden, each as its sorted distinct points (as the
+    /// selection keys them).
     pub fn elements_of(&self, kind: ElementKind) -> Vec<Vec<VertexId>> {
         match kind {
-            ElementKind::Point => self.points.iter().map(|p| vec![p.id]).collect(),
-            ElementKind::Line => self
-                .lines
-                .iter()
+            ElementKind::Point => (self.points.iter())
+                .filter(|p| !self.hidden.points.contains(&p.id))
+                .map(|p| vec![p.id])
+                .collect(),
+            ElementKind::Line => (self.lines.iter())
                 .map(|l| face_key([l.ends.0, l.ends.1]))
+                .filter(|key| !self.hidden.lines.contains(key))
                 .collect(),
-            ElementKind::Face => self
-                .faces
-                .iter()
+            ElementKind::Face => (self.faces.iter())
                 .map(|f| face_key(f.corners.iter().copied()))
+                .filter(|key| !self.hidden.faces.contains(key))
                 .collect(),
-            ElementKind::Block => self.blocks.iter().map(|b| b.corners.clone()).collect(),
+            ElementKind::Block => (self.blocks.iter())
+                .map(|b| b.corners.clone())
+                .filter(|key| !self.hidden.blocks.contains(key))
+                .collect(),
         }
     }
 
@@ -1193,17 +1322,6 @@ impl ModelScene {
             FaceRole::Internal | FaceRole::Group(_) => INTERNAL_FACE_COLOUR,
         }
     }
-}
-
-/// Distance from `p` to the segment from `a` to `b`, in pixels.
-fn distance_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
-    let ab = b - a;
-    let length_squared = ab.length_sq();
-    if length_squared <= f32::EPSILON {
-        return p.distance(a);
-    }
-    let t = ((p - a).dot(ab) / length_squared).clamp(0.0, 1.0);
-    p.distance(a + ab * t)
 }
 
 /// Two point ids with the smaller first, as a key for the line between them.

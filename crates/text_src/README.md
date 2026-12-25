@@ -1,7 +1,9 @@
 # text_src
 
-_Last changed: 2026-12-01_
+_Last changed: 2026-12-24_
 
+> 2026-12-24: `needs:`, what a tool needs.
+> 2026-12-16: German (`de/`): every text but the crash report.
 > 2026-12-01: command and window entries, links to commands, the help helper in the code.
 > 2026-12-01: how to write help texts; the glossary.
 > 2026-12-01: help entries with values (`HelpMessage`), `all_keys`, the use checks.
@@ -12,7 +14,7 @@ folders; the build turns the English entries into id constants such as
 `report::create::BLOCK_EXISTS` and stops on any malformed entry.
 
 ```text
-en/
+en/   (de/ alike)
     help/     tip, hint and full documentation of every interaction
     labels/   menus, buttons, headings and other fixed text
     report/   reports and notices
@@ -28,6 +30,7 @@ This block exists already.
 ## remove_recent
 tip: Remove it from the recent list
 hint: Longer usage advice, shown when the pointer rests.
+needs: What a tool needs to do anything, now and as a step.
 
 The full documentation, the body of a help entry.
 
@@ -39,12 +42,14 @@ other: {n_faces} faces assigned to {patch_name}.
 
 - Text before the first `## name` describes the file. A line of `#` marks and a space is
   a heading; `#calc …` at the start of a line is text.
-- Fields (`tip`, `hint`, `count`, `one`, `other`) sit directly under the heading; an
+- Fields (`tip`, `hint`, `needs`, `count`, `one`, `other`) sit directly under the heading; an
   indented line continues a field.
 - Lines of a paragraph are joined by a space, paragraphs by a line break.
 - `{name}` is filled in with a value; `{{` and `}}` write a brace.
 - Help entries need a `tip:`. Other entries have a body, or `count:`, `one:` and `other:`.
-- Another language (`de/…`) may only translate English entries, with the same values.
+- Another language (`de/…`) may only translate English entries, with the same values. It
+  translates a file whole or leaves it out: a file it has shows no English, a file it lacks
+  shows in English. German has every file but `report/crash.md`, which is always English.
 
 Help texts with values are resolved with `HelpMessage`:
 
@@ -91,6 +96,8 @@ Every help entry can have three levels. Write each one for the reader at that mo
   first", not "This field sets…". A phrase has no full stop; whole sentences end with one.
 - **A hint** is written only when it adds something to the tip. It never repeats the tip.
   Good hints give a typical value, a limit, or what happens to the neighbours.
+- **`needs:`** says what a tool has to be given, then what its step in the step tree cannot do
+  without. The Help window shows it below the body, `tools.md` as a table.
 - **A body** is required for every window and command, and for each glossary entry. It
   starts with what the thing is for, then how it works, then what blockMesh does with it,
   then examples with numbers. A body never repeats the glossary; it links to it.

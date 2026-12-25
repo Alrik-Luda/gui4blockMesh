@@ -67,3 +67,15 @@ Edit face…
 
 ## edit_element
 Edit element…
+
+## reference_geometry
+Reference geometry…
+
+## snap_to_plane
+Snap to plane
+
+## lock_to_plane
+Lock to plane
+
+## variables
+Variables…

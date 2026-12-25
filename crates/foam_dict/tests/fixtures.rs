@@ -205,7 +205,7 @@ fn macro_fixture_resolves_to_plain_numbers() {
         2,
         "$posY spliced as a multi-grading list"
     );
-    assert_eq!(resolved.dict.find_values("h").unwrap(), [Value::Int(1)]);
+    assert_eq!(resolved.dict.find_values("h").unwrap(), [Value::Float(1.0)]);
 }
 
 #[test]

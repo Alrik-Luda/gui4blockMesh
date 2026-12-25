@@ -11,19 +11,23 @@
 //! then shows it), and Shift+click adds it to the picks or takes it out, as in the legend and
 //! the reports panel.
 
+use diagnostics::Severity;
 use glam::DVec3;
 use mesh_model::{BlockId, ElementKey, FaceId, LineId, ModelCommand, VertexId};
-use text_src::{LabelId, Message, labels, status};
+use text_src::{LabelId, Message, labels, report, status};
 
 use super::ViewportApp;
-use super::tool_dialog::{field_text, parse_field};
+use super::tool_dialog::field_text;
 use crate::editing::element_info::{
     Family, Subject, block_lengths, commands_to_place_block, commands_to_place_point,
     commands_to_set_block_length, family_of,
 };
 use crate::editing::patches::faces_of_keys;
+use crate::editing::steps::StepValue;
+use crate::editing::variables::commands_to_bind_coordinates;
 use crate::selection::{ElementKind, element_key};
 use crate::ui::help::HelpHover;
+use crate::ui::number_field::{FieldUnit, typed_number, typed_text};
 use crate::viewport::scene::legend::LegendEvent;
 use crate::viewport::scene::{block_label, face_label, line_label, point_label};
 
@@ -34,59 +38,33 @@ const FIELD_WIDTH: f32 = 72.0;
 /// The width of the column of field names, in points.
 const NAME_WIDTH: f32 = 96.0;
 
-/// A field being typed into: its key and its text so far.
-pub(super) type FieldEdit = Option<(String, String)>;
-
 /// An edit typed into the section.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Edit {
     /// Move a point to a position (metres).
     PointTo(VertexId, DVec3),
+    /// Give a point's coordinate on an axis by an expression of variables, or a number,
+    /// which ends a binding (in the dictionary's units).
+    BindCoordinate(VertexId, usize, String),
+    /// [`Self::BindCoordinate`] for several axes in one step.
+    BindCoordinates(VertexId, Vec<(usize, String)>),
     /// Move a block so its point 0 lands on a position (metres).
     BlockTo(BlockId, DVec3),
     /// Make a block this long along a direction (metres).
-    BlockLength(BlockId, usize, f64),
+    BlockLength(BlockId, usize, StepValue),
     /// Put a block into a region (`None`: the default region).
     Region(BlockId, Option<String>),
 }
 
 /// Something in the family lists, as the pointer meets it.
 #[derive(Clone, Debug, PartialEq)]
-enum Member {
+pub(super) enum Member {
     /// An element or a patch.
     Key(ElementKey),
     /// A region (`None`: the default region).
     Region(Option<String>),
-}
-
-/// A typed number field showing `value`: returns the typed value once the field is left or
-/// Enter is pressed, if it parses and differs. `key` tells the fields apart.
-fn number_field(ui: &mut egui::Ui, edit: &mut FieldEdit, key: &str, value: f64) -> Option<f64> {
-    number_field_sized(ui, edit, key, value, FIELD_WIDTH)
-}
-
-/// [`number_field`] at a given width.
-fn number_field_sized(
-    ui: &mut egui::Ui,
-    edit: &mut FieldEdit,
-    key: &str,
-    value: f64,
-    width: f32,
-) -> Option<f64> {
-    let mut text = match edit {
-        Some((k, text)) if k == key => text.clone(),
-        _ => field_text(value),
-    };
-    let response = ui.add(egui::TextEdit::singleline(&mut text).desired_width(width));
-    // Typing (or focusing) makes this the field being edited, holding its text.
-    if response.gained_focus() || response.changed() {
-        *edit = Some((key.to_string(), text.clone()));
-    }
-    if response.lost_focus() && edit.as_ref().is_some_and(|(k, _)| k == key) {
-        let typed = edit.take().and_then(|(_, text)| parse_field(&text));
-        return typed.filter(|v| (v - value).abs() > 1e-12 * value.abs().max(1e-12));
-    }
-    None
+    /// A reference plane or axis, by name.
+    Reference(String),
 }
 
 /// A row: its name in a fixed column, then what `add` draws.
@@ -108,7 +86,6 @@ fn row(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui)) {
 /// returning the new position (metres) once one is typed.
 fn position_fields(
     ui: &mut egui::Ui,
-    edit: &mut FieldEdit,
     key: &str,
     at: DVec3,
     factor: f64,
@@ -121,15 +98,16 @@ fn position_fields(
                 mesh_model::Axis::ALL[i],
             )),
         );
-        if let Some(value) = number_field_sized(
+        if let Some(input) = typed_number(
             ui,
-            edit,
             &format!("{key}.{axis}"),
             at[i] / factor,
+            None,
             POSITION_FIELD_WIDTH,
+            FieldUnit::Length,
         ) {
             let mut to = at;
-            to[i] = value * factor;
+            to[i] = input.value() * factor;
             typed = Some(to);
         }
     }
@@ -178,17 +156,11 @@ impl ViewportApp {
             return;
         }
         let subject = self.element_subject();
-        // Right after an extrusion its outer faces stay picked while the section shows the
-        // first new block, for its depth, until the picks change.
-        if self.extrusion_picks.as_ref() != Some(&self.selection) {
-            self.extrusion_picks = None;
+        let shown = subject.ok();
+        if shown != self.last_element_subject {
+            self.last_element_subject = shown;
+            self.inventory_reveal = shown;
         }
-        let extruded = self
-            .block_window
-            .as_ref()
-            .filter(|window| window.extrusion.is_some() && self.extrusion_picks.is_some())
-            .map(|window| Subject::Block(window.block));
-        let shown = extruded.or(subject.ok());
         self.sync_element_editor(shown);
         let is_focused = std::mem::take(&mut self.is_element_focused);
         let mut edits = Vec::new();
@@ -203,7 +175,10 @@ impl ViewportApp {
         .show(ui, |ui| match (shown, subject) {
             (Some(subject), _) => {
                 edits = self.show_element_fields(ui, subject);
-                self.show_element_editor(ui, subject);
+                // One place to type is enough: the open step has the same fields.
+                if self.is_editor_pending || !self.has_fields_of_editor() {
+                    self.show_element_editor(ui, subject);
+                }
                 let family = family_of(&self.document.as_ref().expect("open").model, subject);
                 let is_block = matches!(subject, Subject::Block(_));
                 (met, clicked) = self.show_family(ui, &family, is_block);
@@ -227,7 +202,10 @@ impl ViewportApp {
             header.header_response.scroll_to_me(Some(egui::Align::TOP));
         }
         ui.add_space(6.0);
-        self.meet_member(met);
+        // The Inventory section below is drawn after this one: its entry from the frame
+        // before counts too.
+        let from_inventory = self.inventory_met.take();
+        self.meet_member(met.or(from_inventory));
         if let Some(member) = clicked {
             let is_shift_held = ctx.input(|i| i.modifiers.shift);
             self.pick_member(member, is_shift_held);
@@ -240,8 +218,8 @@ impl ViewportApp {
     /// The name and measure fields of `subject`; the edits typed this frame.
     fn show_element_fields(&mut self, ui: &mut egui::Ui, subject: Subject) -> Vec<Edit> {
         let (factor, unit) = (self.metres_per_unit(), self.unit_label());
+        let expression_factor = self.expression_factor();
         let model = &self.document.as_ref().expect("open").model;
-        let edit = &mut self.element_edit;
         let mut edits = Vec::new();
         let at = |id: VertexId| {
             model
@@ -263,9 +241,39 @@ impl ViewportApp {
                 let name = model.vertex(id).and_then(|v| v.name.clone());
                 ui.label(egui::RichText::new(point_label(id, name.as_deref())).strong());
                 row(ui, label(labels::element::POSITION), |ui| {
-                    if let Some(to) = position_fields(ui, edit, "point", at(id), factor, &unit) {
-                        edits.push(Edit::PointTo(id, to));
+                    let bounds = model.settings().point_expressions.get(&id);
+                    // Each coordinate keeps an expression of variables (in the dictionary's
+                    // units, which the expressions use).
+                    let position = at(id);
+                    for (i, axis) in ["x", "y", "z"].into_iter().enumerate() {
+                        ui.label(egui::RichText::new(axis).color(
+                            crate::viewport::gizmos::axes::axis_colour(mesh_model::Axis::ALL[i]),
+                        ));
+                        let bound = bounds
+                            .and_then(|b| b[i].as_ref())
+                            .map(|b| b.expression.as_str());
+                        let Some(input) = typed_number(
+                            ui,
+                            &format!("point.{axis}"),
+                            position[i] / factor,
+                            bound,
+                            POSITION_FIELD_WIDTH,
+                            FieldUnit::Length,
+                        ) else {
+                            continue;
+                        };
+                        if let Some(expression) = input.expression() {
+                            edits.push(Edit::BindCoordinate(id, i, expression.to_string()));
+                        } else if bound.is_some() {
+                            let in_dictionary = input.value() * factor / expression_factor;
+                            edits.push(Edit::BindCoordinate(id, i, in_dictionary.to_string()));
+                        } else {
+                            let mut to = position;
+                            to[i] = input.value() * factor;
+                            edits.push(Edit::PointTo(id, to));
+                        }
                     }
+                    ui.label(egui::RichText::new(&unit).weak());
                 });
             }
             Subject::Line(id) => {
@@ -306,25 +314,16 @@ impl ViewportApp {
                 ui.label(egui::RichText::new(block_label(id, &block.vertices)).strong());
                 row(ui, label(labels::element::REGION), |ui| {
                     let current = block.zone.clone().unwrap_or_default();
-                    let is_mine = edit.as_ref().is_some_and(|(k, _)| k == "block.region");
-                    let mut text = match edit {
-                        Some((k, text)) if k == "block.region" => text.clone(),
-                        _ => current.clone(),
-                    };
-                    let response = ui.add(
-                        egui::TextEdit::singleline(&mut text)
-                            .desired_width(FIELD_WIDTH * 2.0)
-                            .hint_text(text_src::label(labels::legend::DEFAULT_REGION)),
+                    let (_, typed) = typed_text(
+                        ui,
+                        "block.region",
+                        &current,
+                        FIELD_WIDTH * 2.0,
+                        false,
+                        text_src::label(labels::legend::DEFAULT_REGION),
                     );
-                    if response.gained_focus() || response.changed() || is_mine {
-                        *edit = Some(("block.region".to_string(), text.clone()));
-                    }
-                    if response.lost_focus() {
-                        *edit = None;
-                        let typed = text.trim().to_string();
-                        if typed != current {
-                            edits.push(Edit::Region(id, (!typed.is_empty()).then_some(typed)));
-                        }
+                    if let Some(typed) = typed {
+                        edits.push(Edit::Region(id, (!typed.is_empty()).then_some(typed)));
                     }
                     egui::ComboBox::from_id_salt("element_region_pick")
                         .selected_text("")
@@ -353,7 +352,7 @@ impl ViewportApp {
                 });
                 row(ui, label(labels::element::POINT_0), |ui| {
                     let p0 = at(block.vertices[0]);
-                    if let Some(to) = position_fields(ui, edit, "block.at", p0, factor, &unit) {
+                    if let Some(to) = position_fields(ui, "block.at", p0, factor, &unit) {
                         edits.push(Edit::BlockTo(id, to));
                     }
                 });
@@ -368,8 +367,11 @@ impl ViewportApp {
                         |ui| {
                             let key = format!("block.length.{direction}");
                             let value = standing / factor;
-                            if let Some(length) = number_field(ui, edit, &key, value) {
-                                edits.push(Edit::BlockLength(id, direction, length * factor));
+                            if let Some(input) =
+                                typed_number(ui, &key, value, None, FIELD_WIDTH, FieldUnit::Length)
+                            {
+                                let length = super::step_moves::step_value(&input, factor);
+                                edits.push(Edit::BlockLength(id, direction, length));
                             }
                             ui.label(egui::RichText::new(&unit).weak());
                         },
@@ -564,16 +566,22 @@ impl ViewportApp {
         };
         match member {
             Some(member) => {
+                self.lit_reference = None;
                 self.highlight = match &member {
                     Member::Key(key) => self.scene.highlight_of(&document.model, key),
                     Member::Region(region) => self
                         .scene
                         .highlight_of_region(&document.model, region.as_deref()),
+                    Member::Reference(name) => {
+                        self.lit_reference = Some(name.clone());
+                        Default::default()
+                    }
                 };
                 self.is_element_lit = true;
             }
             None if self.is_element_lit => {
                 self.highlight = Default::default();
+                self.lit_reference = None;
                 self.is_element_lit = false;
             }
             None => {}
@@ -582,10 +590,17 @@ impl ViewportApp {
 
     /// Picks a member, as a click in the legend or the reports panel does: alone, or with
     /// Shift added to the picks or taken out.
-    fn pick_member(&mut self, member: Member, is_shift_held: bool) {
+    pub(super) fn pick_member(&mut self, member: Member, is_shift_held: bool) {
         match member {
             Member::Region(region) => {
                 self.handle_legend_event(LegendEvent::SelectRegion(region), is_shift_held);
+            }
+            Member::Reference(name) => {
+                if is_shift_held {
+                    self.selection.toggle_reference(&name);
+                } else {
+                    self.selection.replace_reference(&name);
+                }
             }
             Member::Key(key) => {
                 if let Some((kind, elements)) = self.scene.selection_of(&key) {
@@ -601,6 +616,9 @@ impl ViewportApp {
 
     /// Applies an edit typed into the section as one undo step.
     pub(super) fn apply_element_edit(&mut self, edit: Edit) {
+        if self.has_step_tree {
+            return self.take_element_edit(edit);
+        }
         let Some(document) = &self.document else {
             return;
         };
@@ -614,13 +632,34 @@ impl ViewportApp {
                 Message::new(status::step::MOVE_POINTS),
                 commands_to_place_point(model, id, to),
             ),
+            Edit::BindCoordinate(id, axis, expression) => {
+                return self
+                    .apply_element_edit(Edit::BindCoordinates(id, vec![(axis, expression)]));
+            }
+            Edit::BindCoordinates(id, coordinates) => {
+                let factor = self.expression_factor();
+                match commands_to_bind_coordinates(model, id, &coordinates, factor) {
+                    Ok(commands) => (Message::new(status::step::MOVE_POINTS), commands),
+                    Err(problem) => {
+                        self.notices.post(Severity::Error, problem);
+                        return;
+                    }
+                }
+            }
             Edit::BlockTo(id, to) => (
                 Message::new(status::step::MOVE_POINTS),
                 commands_to_place_block(model, id, to),
             ),
+            Edit::BlockLength(_, _, length) if length.value.is_nan() || length.value <= 0.0 => {
+                self.notices.post(
+                    Severity::Warning,
+                    Message::new(report::steps::LENGTH_NOT_POSITIVE),
+                );
+                return;
+            }
             Edit::BlockLength(id, direction, length) => (
-                Message::new(status::step::MOVE_POINTS),
-                commands_to_set_block_length(model, id, direction, length),
+                Message::new(status::step::SET_BLOCK_LENGTH),
+                commands_to_set_block_length(model, id, direction, length.value),
             ),
         };
         if !commands.is_empty() {
@@ -631,8 +670,10 @@ impl ViewportApp {
     /// Gives the shown element its editor: Edit block's for a block, Edit face's for a face,
     /// Edit edge's for an edge, none for a point or nothing. An editor with edits in it is
     /// pending; while it is untouched it is filled from the model again each frame, so an
-    /// undo or a change elsewhere shows. Another element drops what was pending.
+    /// undo or a change elsewhere shows. In a pending one the counts given by variables
+    /// follow them ([`Self::follow_variables_in_editors`]). Another element drops what was pending.
     fn sync_element_editor(&mut self, shown: Option<Subject>) {
+        self.follow_variables_in_editors();
         let Some(model) = self.document.as_ref().map(|d| &d.model) else {
             self.close_element_editors();
             return;
@@ -690,6 +731,41 @@ impl ViewportApp {
         }
     }
 
+    /// Works out the counts of the open editors that expressions give, so an edit waiting for
+    /// Apply has what the variables are now, not what they were when it was typed. One whose
+    /// expression no longer works (its variable is gone) stays as a plain number.
+    fn follow_variables_in_editors(&mut self) {
+        let block = self.block_window.as_mut().into_iter();
+        let block = block.flat_map(|w| w.counts.iter_mut().zip(&mut w.links));
+        let face = self.face_window.as_mut().into_iter();
+        let face = face.flat_map(|w| w.counts.iter_mut().zip(&mut w.links));
+        for (count, link) in block.chain(face) {
+            let Some(expression) = link else { continue };
+            match foam_dict::expressions::evaluate(expression, &self.variable_values.1) {
+                Ok(value) => {
+                    *count = value
+                        .value()
+                        .round()
+                        .clamp(1.0, f64::from(super::block_window::MAX_CELLS))
+                        as u32
+                }
+                Err(_) => *link = None,
+            }
+        }
+    }
+
+    /// Calls the variable `old` by its `new` name in the open editors.
+    pub(super) fn rename_in_editors(&mut self, old: &str, new: &str) {
+        let block = self.block_window.as_mut().into_iter();
+        let face = self.face_window.as_mut().into_iter();
+        let links = block
+            .flat_map(|w| w.links.iter_mut().chain(&mut w.opening_links))
+            .chain(face.flat_map(|w| w.links.iter_mut().chain(&mut w.opening_links)));
+        for expression in links.flatten() {
+            *expression = foam_dict::expressions::renamed(expression, old, new);
+        }
+    }
+
     /// Drops the Element section's editors and anything pending in them.
     pub(super) fn close_element_editors(&mut self) {
         self.block_window = None;
@@ -743,12 +819,15 @@ impl ViewportApp {
             return;
         };
         self.select_explicitly(kind, &[key]);
+        if self.has_fields_of_editor() {
+            self.step_tree.open = None;
+        }
         self.is_editor_pending = false;
         if !self.session.settings().viewport.shows_side_panel {
             let problem = self
                 .session
                 .update_viewport_preferences(|p| p.shows_side_panel = true);
-            self.reports.extend(problem);
+            self.settle_save(report::program::SETTINGS_NOT_SAVED, problem);
         }
         self.is_element_focused = true;
     }

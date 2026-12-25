@@ -1,10 +1,12 @@
 //! The user documentation generated from the help texts.
 //!
-//! Four pages of `docs/user` are written from `crates/text_src` by the tests here, the way
-//! `keys.md` is written from the keymap:
+//! Four pages per language are written from `crates/text_src` by the tests here, into the
+//! language's folder of `docs/user` (`docs/user/en`, `docs/user/de`), the way `keys.md` is
+//! written from the keymap:
 //!
 //! - `tools.md`: per section of [`SECTIONS`], the first paragraph of each window's body,
-//!   a table of the section's commands (label, keys, tip) and its pictures;
+//!   a table of the section's commands (label, keys, tip), what its tools need and its
+//!   pictures;
 //! - `reference.md`: the full body of every window and command, in the same order;
 //! - `glossary.md`: every glossary entry, by title;
 //! - `reports.md`: every report explanation, by family.
@@ -19,7 +21,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use text_src::{HelpId, HelpMessage, HelpPiece, LabelId, help, labels};
+use text_src::{HelpId, HelpMessage, HelpPiece, LabelId, Language, help, labels};
 
 use crate::input::keymap::Keymap;
 use crate::input::shortcuts::{MENU_ENTRIES, MenuEntry};
@@ -69,6 +71,8 @@ const SECTIONS: &[Section] = &[
             help::export::WINDOW,
             help::recovery::WINDOW,
             help::history::WINDOW,
+            help::step_tree::WINDOW,
+            help::step_tree::STEP,
         ],
         commands: &[
             "file.new_dictionary",
@@ -87,12 +91,18 @@ const SECTIONS: &[Section] = &[
             "files-export",
             "files-history",
             "files-recovery",
+            "step-tree",
+            "step-tree-opened",
         ],
     },
     Section {
         intro: None,
         heading: labels::user_docs::SECTION_VIEW,
-        windows: &[help::viewport::WINDOW, help::legend::WINDOW],
+        windows: &[
+            help::viewport::WINDOW,
+            help::view_gizmos::PANE_VIEW,
+            help::legend::WINDOW,
+        ],
         commands: &[
             "view.fit",
             "view.fit_all",
@@ -105,6 +115,7 @@ const SECTIONS: &[Section] = &[
             "view.left",
             "view.top",
             "view.bottom",
+            "view.work_plane_view",
             "view.turn_clockwise",
             "view.turn_counter_clockwise",
             "view.quad",
@@ -118,6 +129,11 @@ const SECTIONS: &[Section] = &[
             "display.divisions",
             "display.origin",
             "display.world_axes",
+            "view.work_plane_off",
+            "view.work_plane_xy",
+            "view.work_plane_yz",
+            "view.work_plane_zx",
+            "view.work_plane_picked",
             "display.colour_by_region",
             "window.fullscreen",
             "window.view_cube",
@@ -130,6 +146,7 @@ const SECTIONS: &[Section] = &[
         pictures: &[
             "view-opened",
             "view-quad",
+            "view-quad-plane",
             "view-skeleton",
             "view-xray",
             "view-divisions",
@@ -172,31 +189,50 @@ const SECTIONS: &[Section] = &[
             "transform.lock_yz",
             "transform.lock_xz",
             "transform.lock_xy",
+            "transform.local_coordinates",
             "transform.edit_pivot",
             "transform.dialog",
         ],
         pictures: &[
             "transform-move",
+            "transform-move-apply",
+            "transform-pivot",
             "transform-rotate-locked",
             "transform-scale",
             "transform-tool-dialog",
             "transform-snap",
+            "transform-local",
         ],
     },
     Section {
         intro: Some(labels::user_docs::INTRO_CREATING),
         heading: labels::user_docs::SECTION_CREATING,
-        windows: &[],
+        windows: &[
+            help::extrude::WINDOW,
+            help::revolve::WINDOW,
+            help::references::WINDOW,
+        ],
         commands: &[
             "create.vertex",
             "create.edge",
             "create.face",
             "create.block",
             "create.extrude",
+            "create.revolve",
+            "mesh.reference_geometry",
+            "mesh.snap_to_plane",
+            "mesh.lock_to_plane",
             "create.join_automatically",
             "edit.delete",
         ],
-        pictures: &["create-block", "create-extrude"],
+        pictures: &[
+            "create-block",
+            "create-extrude",
+            "create-revolve",
+            "reference-geometry",
+            "work-plane",
+            "work-plane-view",
+        ],
     },
     Section {
         intro: None,
@@ -245,14 +281,20 @@ const SECTIONS: &[Section] = &[
     Section {
         intro: None,
         heading: labels::user_docs::SECTION_RELATIONS,
-        windows: &[help::relations::WINDOW],
+        windows: &[help::relations::WINDOW, help::variables::WINDOW],
         commands: &[
             "mesh.relations",
+            "mesh.variables",
             "mesh.lock",
             "mesh.unlock",
             "display.relation_marks",
         ],
-        pictures: &["relations-window", "relations-refused"],
+        pictures: &[
+            "relations-window",
+            "relations-refused",
+            "dimensions",
+            "variables",
+        ],
     },
     Section {
         intro: None,
@@ -306,6 +348,7 @@ const SECTIONS: &[Section] = &[
         ],
         pictures: &[
             "tools-replicate-polar",
+            "tools-pattern-cells-differ",
             "tools-merge-points",
             "tools-subdivide",
             "tools-split",
@@ -331,9 +374,9 @@ const SECTIONS: &[Section] = &[
     Section {
         intro: None,
         heading: labels::user_docs::SECTION_SIDE_PANEL,
-        windows: &[help::side_panel::WINDOW],
+        windows: &[help::side_panel::WINDOW, help::inventory::WINDOW],
         commands: &["window.side_panel"],
-        pictures: &["element-point"],
+        pictures: &["element-point", "inventory-by-type", "inventory-tree"],
     },
     Section {
         intro: None,
@@ -421,10 +464,115 @@ const OPTIONS: &[(HelpId, &[(HelpId, Shown)])] = &[
     ),
     (
         help::tool_dialog::WINDOW,
+        &[
+            (
+                help::tool_dialog::PIVOT_TO_ORIGIN,
+                Shown::Label(labels::tool_dialog::PIVOT_TO_ORIGIN),
+            ),
+            (
+                help::tool_dialog::APPLY_TYPED,
+                Shown::Label(labels::common::APPLY),
+            ),
+            (
+                help::tool_dialog::LOCAL_COORDINATES,
+                Shown::Label(labels::tool_dialog::LOCAL_COORDINATES),
+            ),
+            (
+                help::tool_dialog::SNAP_TO_GEOMETRY,
+                Shown::Label(labels::tool_dialog::TO_GEOMETRY_SURFACES),
+            ),
+        ],
+    ),
+    (
+        help::inventory::WINDOW,
+        &[
+            (
+                help::inventory::BY_TYPE,
+                Shown::Label(labels::inventory::BY_TYPE),
+            ),
+            (
+                help::inventory::BY_HIERARCHY,
+                Shown::Label(labels::inventory::BY_HIERARCHY),
+            ),
+        ],
+    ),
+    (
+        help::references::WINDOW,
+        &[
+            (help::references::KIND, Shown::Title),
+            (
+                help::references::METHOD,
+                Shown::Label(labels::references::MADE_BY),
+            ),
+            (
+                help::references::FLIP,
+                Shown::Label(labels::references::FLIP),
+            ),
+            (
+                help::references::NAME,
+                Shown::Label(labels::references::NAME),
+            ),
+        ],
+    ),
+    (
+        help::export::WINDOW,
         &[(
-            help::tool_dialog::SNAP_TO_GEOMETRY,
-            Shown::Label(labels::tool_dialog::TO_GEOMETRY_SURFACES),
+            help::export::LEAVE_COMMENTS_OUT,
+            Shown::Label(labels::export::LEAVE_COMMENTS_OUT),
         )],
+    ),
+    (
+        help::step_tree::WINDOW,
+        &[
+            (
+                help::step_tree::AS_TREE,
+                Shown::Label(labels::step_tree::AS_TREE),
+            ),
+            (
+                help::step_tree::AS_LIST,
+                Shown::Label(labels::step_tree::AS_LIST),
+            ),
+            (
+                help::step_tree::OPENED_FILE,
+                Shown::Label(labels::step_tree::OPENED_FILE),
+            ),
+        ],
+    ),
+    (
+        help::step_tree::STEP,
+        &[
+            (
+                help::step_tree::BY_OR_TO,
+                Shown::Label(labels::step_tree::BY),
+            ),
+            (
+                help::step_tree::ANCHORED,
+                Shown::Label(labels::step_tree::ANCHORED),
+            ),
+        ],
+    ),
+    (
+        help::revolve::WINDOW,
+        &[
+            (
+                help::revolve::SEGMENTS,
+                Shown::Label(labels::revolve::SEGMENTS),
+            ),
+            (
+                help::revolve::CELLS_PER_SEGMENT,
+                Shown::Label(labels::revolve::CELLS_PER_SEGMENT),
+            ),
+        ],
+    ),
+    (
+        help::extrude::WINDOW,
+        &[
+            (help::extrude::DEPTH, Shown::Label(labels::extrude::DEPTH)),
+            (
+                help::extrude::CELLS_ALONG,
+                Shown::Label(labels::extrude::CELLS_ALONG),
+            ),
+        ],
     ),
     (
         help::edit_block::WINDOW,
@@ -472,10 +620,6 @@ const OPTIONS: &[(HelpId, &[(HelpId, Shown)])] = &[
             ),
             (help::edit_block::CELLS_BELONG_TO_DIRECTION, Shown::Title),
             (
-                help::edit_block::DEPTH,
-                Shown::Label(labels::edit_block::DEPTH),
-            ),
-            (
                 help::edit_block::REGION,
                 Shown::Label(labels::edit_block::REGION),
             ),
@@ -498,6 +642,20 @@ const OPTIONS: &[(HelpId, &[(HelpId, Shown)])] = &[
             (
                 help::edit_edge::EDIT_BLOCK,
                 Shown::Label(labels::edit_edge::EDIT_BLOCK),
+            ),
+        ],
+    ),
+    (
+        help::variables::WINDOW,
+        &[
+            (help::variables::NAME, Shown::Label(labels::variables::NAME)),
+            (
+                help::variables::EXPRESSION,
+                Shown::Label(labels::variables::EXPRESSION),
+            ),
+            (
+                help::variables::REMOVE,
+                Shown::Label(labels::common::REMOVE),
             ),
         ],
     ),
@@ -600,8 +758,32 @@ const OPTIONS: &[(HelpId, &[(HelpId, Shown)])] = &[
                 Shown::Label(labels::replicate::ONE_INSTANCE_APART),
             ),
             (
-                help::replicate::FULL_CIRCLE,
-                Shown::Label(labels::replicate::FULL_CIRCLE),
+                help::replicate::FULL_ROTATION,
+                Shown::Label(labels::replicate::FULL_ROTATION),
+            ),
+            (
+                help::replicate::ANGLE_BETWEEN,
+                Shown::Label(labels::replicate::ANGLE_BETWEEN_COPIES),
+            ),
+            (
+                help::replicate::ANGLE_TO_LAST,
+                Shown::Label(labels::replicate::ANGLE_TO_LAST_COPY),
+            ),
+            (
+                help::replicate::PICK_AXIS,
+                Shown::Label(labels::replicate::PICK_AXIS),
+            ),
+            (
+                help::replicate::ADAPT_COPY,
+                Shown::Label(labels::replicate::ADAPT_COPY),
+            ),
+            (
+                help::replicate::ADAPT_EXISTING,
+                Shown::Label(labels::replicate::ADAPT_EXISTING),
+            ),
+            (
+                help::replicate::THIN_WALL,
+                Shown::Label(labels::replicate::THIN_WALL),
             ),
         ],
     ),
@@ -656,6 +838,8 @@ const OPTIONS: &[(HelpId, &[(HelpId, Shown)])] = &[
         &[
             (help::reports::FILTER_SEVERITY, Shown::Title),
             (help::reports::SHOW_SUBJECT, Shown::Title),
+            (help::reports::DISMISS, Shown::Title),
+            (help::reports::SHOW_DISMISSED, Shown::Title),
             (help::reports::CLOSE_NOTICE, Shown::Title),
             (help::status_bar::SHOW_REPORTS, Shown::Title),
             (help::status_bar::UNITS, Shown::Title),
@@ -689,6 +873,14 @@ const OPTIONS: &[(HelpId, &[(HelpId, Shown)])] = &[
                 Shown::Label(labels::preferences::SIGNIFICANT_DIGITS),
             ),
             (
+                help::preferences::VARIABLES_ON_EXPORT,
+                Shown::Label(labels::preferences::VARIABLES_ON_EXPORT),
+            ),
+            (
+                help::preferences::COMMENTS_ON_EXPORT,
+                Shown::Label(labels::preferences::COMMENTS_ON_EXPORT),
+            ),
+            (
                 help::preferences::INTERFACE_SIZE,
                 Shown::Label(labels::preferences::INTERFACE_SIZE),
             ),
@@ -713,12 +905,24 @@ const OPTIONS: &[(HelpId, &[(HelpId, Shown)])] = &[
                 Shown::Label(labels::preferences::CHECK_WHILE_DRAGGING),
             ),
             (
+                help::preferences::TYPED_TOOL_VALUES,
+                Shown::Label(labels::preferences::TYPED_TOOL_VALUES),
+            ),
+            (
                 help::preferences::CELLS_OF_NEW_BLOCK,
                 Shown::Label(labels::preferences::CELLS_OF_NEW_BLOCK),
             ),
             (
                 help::preferences::RELATION_CONFLICTS,
                 Shown::Label(labels::preferences::EDITS_THAT_CONFLICT_WITH_RELATIONS),
+            ),
+            (
+                help::preferences::FACE_ASPECT_RATIO_LIMIT,
+                Shown::Label(labels::preferences::FACE_ASPECT_RATIO_LIMIT),
+            ),
+            (
+                help::preferences::FACE_CORNER_ANGLE_LIMIT,
+                Shown::Label(labels::preferences::FACE_CORNER_ANGLE_LIMIT),
             ),
             (
                 help::key_bindings::RESET_ALL,
@@ -740,7 +944,14 @@ const OPTIONS: &[(HelpId, &[(HelpId, Shown)])] = &[
 /// Help entries without a body that are not options of a window: marks drawn in the view,
 /// reasons a control is disabled, and texts that need values to read.
 const NOT_OPTIONS: &[HelpId] = &[
+    // A checkbox whose text counts the variables; the window's text describes it.
+    help::export::EVALUATE_EXPRESSIONS,
+    // The tip of a field given by an expression; the Variables window's text describes it.
+    help::variables::BOUND_FIELD,
+    // A kind of the opened file's steps, named after what the file has.
+    help::step_tree::OPENED_KIND,
     help::common::LATER,
+    help::side_panel::CLOSE,
     help::edit_block::STEEP_GRADING,
     help::edit_block::SEGMENT_NO_CELLS,
     help::patch_editor::WORK_OUT_DISABLED,
@@ -755,6 +966,7 @@ const NOT_OPTIONS: &[HelpId] = &[
     help::relations::MARK_RELATION_FOLLOWS_FREEDOM,
     help::relations::MARK_LOCK,
     help::relations::MARK_LOCK_IN_PLACE,
+    help::relations::DIMENSION_VALUE,
     help::view_gizmos::LOOK_FROM,
 ];
 
@@ -775,7 +987,7 @@ impl Page {
     /// Every generated page.
     const ALL: [Page; 4] = [Page::Tools, Page::Reference, Page::Glossary, Page::Reports];
 
-    /// Its file name in `docs/user`.
+    /// Its file name in a language folder of `docs/user`.
     fn file_name(self) -> &'static str {
         match self {
             Page::Tools => "tools.md",
@@ -785,15 +997,25 @@ impl Page {
         }
     }
 
-    /// Its text, as generated now.
-    fn text(self) -> String {
+    /// Its text in `lang`, as generated now.
+    fn text(self, lang: Language) -> String {
         match self {
-            Page::Tools => tools_page(),
-            Page::Reference => reference_page(),
-            Page::Glossary => glossary_page(),
-            Page::Reports => reports_page(),
+            Page::Tools => tools_page(lang),
+            Page::Reference => reference_page(lang),
+            Page::Glossary => glossary_page(lang),
+            Page::Reports => reports_page(lang),
         }
     }
+}
+
+/// Where a piece of text goes: the page, which decides how links are written, and the
+/// language it is written in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Here {
+    /// The page.
+    page: Page,
+    /// The language of the page.
+    lang: Language,
 }
 
 /// The path of `file` in the user docs.
@@ -801,6 +1023,18 @@ fn user_docs_path(file: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(USER_DOCS)
         .join(file)
+}
+
+/// The path of `file` among the pages in `lang`, which live in a folder named by its code
+/// (`docs/user/en`, `docs/user/de`).
+fn language_path(file: &str, lang: Language) -> PathBuf {
+    user_docs_path(lang.code()).join(file)
+}
+
+/// The pictures as a page links them, from its language folder: every language shows the
+/// English pictures until it has screenshots of its own.
+fn images_link() -> String {
+    format!("../{IMAGES}")
 }
 
 /// The menu entry of the command with id `id` (`view.fit`).
@@ -822,12 +1056,12 @@ fn anchor_of(id: HelpId) -> String {
 
 /// The body of `id` with no values filled in, if it has one. The texts hold one paragraph
 /// (or list item) per line.
-fn body_of(id: HelpId) -> Option<String> {
-    HelpMessage::new(id).full()
+fn body_of(id: HelpId, lang: Language) -> Option<String> {
+    HelpMessage::new(id).full_in(lang)
 }
 
 /// A body as markdown on `here`: its paragraphs separated by blank lines.
-fn body_markdown(body: &str, here: Page) -> String {
+fn body_markdown(body: &str, here: Here) -> String {
     body.lines()
         .filter(|line| !line.trim().is_empty())
         .map(|line| markdown(line, here))
@@ -842,7 +1076,7 @@ fn page_of(id: HelpId) -> Option<Page> {
         Some(Page::Glossary)
     } else if key.starts_with("help.report.") {
         Some(Page::Reports)
-    } else if key.starts_with("help.command.") || body_of(id).is_some() {
+    } else if key.starts_with("help.command.") || body_of(id, Language::English).is_some() {
         Some(Page::Reference)
     } else {
         None
@@ -851,9 +1085,9 @@ fn page_of(id: HelpId) -> Option<Page> {
 
 /// A markdown link from `here` to the entry `id`, shown as `words`; the words alone where
 /// no page shows the entry.
-fn link_to(id: HelpId, words: &str, here: Page) -> String {
+fn link_to(id: HelpId, words: &str, here: Here) -> String {
     match page_of(id) {
-        Some(page) if page == here => format!("[{words}](#{})", anchor_of(id)),
+        Some(page) if page == here.page => format!("[{words}](#{})", anchor_of(id)),
         Some(page) => format!("[{words}]({}#{})", page.file_name(), anchor_of(id)),
         None => words.to_string(),
     }
@@ -869,11 +1103,11 @@ fn keys_text(entry: &MenuEntry) -> String {
 }
 
 /// The words of a command link without words: its label, linked, and its first key.
-fn command_link(id: HelpId, here: Page) -> String {
+fn command_link(id: HelpId, here: Here) -> String {
     let Some(entry) = MenuEntry::of_help(id) else {
-        return text_src::tip(id).to_string();
+        return text_src::tip_in(id, here.lang).to_string();
     };
-    let label = text_src::label(entry.menu_path.1);
+    let label = text_src::label_in(entry.menu_path.1, here.lang);
     let first_key = Keymap::default()
         .keys_of(entry.action)
         .next()
@@ -886,7 +1120,7 @@ fn command_link(id: HelpId, here: Page) -> String {
 }
 
 /// A hint or body as markdown on `here`: links as markdown links.
-fn markdown(text: &str, here: Page) -> String {
+fn markdown(text: &str, here: Here) -> String {
     text_src::help_pieces(text)
         .into_iter()
         .map(|piece| match piece {
@@ -909,58 +1143,70 @@ fn anchor_line(id: HelpId) -> String {
 }
 
 /// The heading of a window entry: its title.
-fn window_title(id: HelpId) -> &'static str {
-    text_src::title(id).unwrap_or_else(|| panic!("the window `{}` has no title", id.key()))
+fn window_title(id: HelpId, lang: Language) -> &'static str {
+    text_src::title_in(id, lang).unwrap_or_else(|| panic!("the window `{}` has no title", id.key()))
 }
 
 /// The start of every generated page: title, version, the note that it is generated, and
 /// its introduction.
-fn page_start(title: LabelId, intro: LabelId) -> String {
+fn page_start(title: LabelId, intro: LabelId, lang: Language) -> String {
     format!(
-        "# {title}\n\n_Generated for gui4blockMesh {version}_\n\n\
+        "# {title}\n\n_{generated_for} {version}_\n\n\
          <!-- Generated from the help texts by a test (src/user_docs.rs); do not edit by hand.\n\
          Rewrite with `GUI4BLOCKMESH_UPDATE_DOCS=1 cargo test -p gui4blockmesh user_docs`. -->\n\n\
          {intro}\n",
-        title = text_src::label(title),
+        title = text_src::label_in(title, lang),
+        generated_for = text_src::label_in(labels::user_docs::GENERATED_FOR, lang),
         version = env!("CARGO_PKG_VERSION"),
-        intro = text_src::label(intro),
+        intro = text_src::label_in(intro, lang),
     )
 }
 
 /// `tools.md`: per section, the opening of each window's body, the commands as a table, and
 /// the pictures.
-fn tools_page() -> String {
-    let here = Page::Tools;
+fn tools_page(lang: Language) -> String {
+    let here = Here {
+        page: Page::Tools,
+        lang,
+    };
     let mut text = page_start(
         labels::user_docs::TOOLS_TITLE,
         labels::user_docs::TOOLS_INTRO,
+        lang,
     );
     for section in SECTIONS {
-        text.push_str(&format!("\n## {}\n", text_src::label(section.heading)));
+        text.push_str(&format!(
+            "\n## {}\n",
+            text_src::label_in(section.heading, lang)
+        ));
         if let Some(intro) = section.intro {
-            text.push_str(&format!("\n{}\n", text_src::label(intro)));
+            text.push_str(&format!("\n{}\n", text_src::label_in(intro, lang)));
         }
         for &window in section.windows {
-            let body = body_of(window).expect("a window in the outline has a body");
+            let body = body_of(window, lang).expect("a window in the outline has a body");
             let opening = body.lines().next().unwrap_or_default();
             text.push_str(&format!(
                 "\n### {}\n\n{} {}\n",
-                window_title(window),
+                window_title(window, lang),
                 markdown(opening, here),
-                link_to(window, text_src::label(labels::user_docs::MORE), here),
+                link_to(
+                    window,
+                    text_src::label_in(labels::user_docs::MORE, lang),
+                    here
+                ),
             ));
             text.push_str(&options_list(window, here));
         }
         if !section.commands.is_empty() {
             text.push_str(&format!(
                 "\n### {}\n",
-                text_src::label(labels::user_docs::COMMANDS)
+                text_src::label_in(labels::user_docs::COMMANDS, lang)
             ));
             text.push_str(&format!(
                 "\n| {} | {} | {} |\n|---|---|---|\n",
-                text_src::label(labels::user_docs::COMMAND),
-                text_src::label(labels::user_docs::KEYS),
-                text_src::label(labels::user_docs::DOES),
+                text_src::label_in(labels::user_docs::COMMAND, lang),
+                text_src::label_in(labels::user_docs::KEYS, lang),
+                text_src::label_in(labels::user_docs::DOES, lang),
             ));
             for &command in section.commands {
                 let entry = command_entry(command);
@@ -968,45 +1214,86 @@ fn tools_page() -> String {
                 let keys = keys_text(entry);
                 text.push_str(&format!(
                     "| {} | {} | {} |\n",
-                    link_to(id, &menu_name(entry), here).replace('|', "\\|"),
+                    link_to(id, &menu_name(entry, lang), here).replace('|', "\\|"),
                     if keys.is_empty() {
                         "–".to_string()
                     } else {
                         keys
                     },
-                    text_src::tip(id).replace('|', "\\|"),
+                    text_src::tip_in(id, lang).replace('|', "\\|"),
                 ));
             }
         }
+        text.push_str(&needs_table(section, here));
         for &picture in section.pictures {
             text.push_str(&format!(
-                "\n![{}]({IMAGES}/tools/{picture}.png)\n",
-                caption_of(picture)
+                "\n![{}]({}/tools/{picture}.png)\n",
+                caption_of(picture, lang),
+                images_link(),
             ));
         }
     }
     text
 }
 
+/// What each tool of `section` needs, as a table under a subheading; nothing if none says so.
+fn needs_table(section: &Section, here: Here) -> String {
+    let lang = here.lang;
+    let windows = (section.windows.iter()).map(|id| (*id, window_title(*id, lang).to_string()));
+    let commands = section.commands.iter().map(|command| {
+        let entry = command_entry(command);
+        (entry.help_id(), menu_name(entry, lang))
+    });
+    let rows: Vec<String> = (windows.chain(commands))
+        .filter_map(|(id, name)| {
+            let needs = markdown(text_src::needs_in(id, lang)?, here).replace('|', "\\|");
+            Some(format!("| {} | {needs} |\n", link_to(id, &name, here)))
+        })
+        .collect();
+    if rows.is_empty() {
+        return String::new();
+    }
+    let label = |id: LabelId| text_src::label_in(id, lang);
+    format!(
+        "\n### {}\n\n| {} | {} |\n|---|---|\n{}",
+        label(labels::user_docs::NEEDS_HEADING),
+        label(labels::user_docs::TOOL),
+        label(labels::user_docs::NEEDS),
+        rows.concat()
+    )
+}
+
+/// The needs of `id` as a paragraph of the reference, or nothing.
+fn needs_paragraph(id: HelpId, here: Here) -> String {
+    text_src::needs_in(id, here.lang).map_or_else(String::new, |needs| {
+        let name = text_src::label_in(labels::user_docs::NEEDS, here.lang);
+        format!("\n**{name}:** {}\n", markdown(needs, here))
+    })
+}
+
 /// The options of `window` as an indented list under a subheading, or nothing if it has none:
 /// each control by its name, its tip, and its hint below it.
-fn options_list(window: HelpId, here: Page) -> String {
+fn options_list(window: HelpId, here: Here) -> String {
+    let lang = here.lang;
     let Some((_, options)) = OPTIONS.iter().find(|(id, _)| *id == window) else {
         return String::new();
     };
-    let mut text = format!("\n#### {}\n\n", text_src::label(labels::user_docs::OPTIONS));
+    let mut text = format!(
+        "\n#### {}\n\n",
+        text_src::label_in(labels::user_docs::OPTIONS, lang)
+    );
     for &(option, shown) in *options {
         let name = match shown {
-            Shown::Label(label) => text_src::label(label),
-            Shown::Title => text_src::title(option)
+            Shown::Label(label) => text_src::label_in(label, lang),
+            Shown::Title => text_src::title_in(option, lang)
                 .unwrap_or_else(|| panic!("the option `{}` has no title", option.key())),
         };
         let name = name.trim_end_matches(':').trim();
         text.push_str(&format!(
             "- **{name}**: {}\n",
-            markdown(text_src::tip(option), here)
+            markdown(text_src::tip_in(option, lang), here)
         ));
-        if let Some(hint) = text_src::hint(option) {
+        if let Some(hint) = text_src::hint_in(option, lang) {
             text.push_str(&format!("\n  {}\n\n", markdown(hint, here)));
         }
     }
@@ -1015,48 +1302,56 @@ fn options_list(window: HelpId, here: Page) -> String {
 
 /// The name of a command as its menu shows it: the submenu first, and "keys only" for a
 /// command with no menu item.
-fn menu_name(entry: &MenuEntry) -> String {
+fn menu_name(entry: &MenuEntry, lang: Language) -> String {
     let mut name = match entry.submenu {
         Some(submenu) => format!(
             "{} > {}",
-            text_src::label(submenu),
-            text_src::label(entry.menu_path.1)
+            text_src::label_in(submenu, lang),
+            text_src::label_in(entry.menu_path.1, lang)
         ),
-        None => text_src::label(entry.menu_path.1).to_string(),
+        None => text_src::label_in(entry.menu_path.1, lang).to_string(),
     };
     if !entry.is_listed {
         name.push_str(&format!(
             " ({})",
-            text_src::label(labels::user_docs::KEYS_ONLY)
+            text_src::label_in(labels::user_docs::KEYS_ONLY, lang)
         ));
     }
     name
 }
 
 /// The caption of `picture`, from `labels::user_docs`.
-fn caption_of(picture: &str) -> &'static str {
+fn caption_of(picture: &str, lang: Language) -> &'static str {
     let key = format!("{CAPTIONS}.{}", picture.replace('-', "_"));
     let id = LabelId::from_key(&key).unwrap_or_else(|| panic!("no caption `{key}`"));
-    text_src::label(id)
+    text_src::label_in(id, lang)
 }
 
 /// `reference.md`: every window and command in full, in the order of the sections.
-fn reference_page() -> String {
-    let here = Page::Reference;
+fn reference_page(lang: Language) -> String {
+    let here = Here {
+        page: Page::Reference,
+        lang,
+    };
     let mut text = page_start(
         labels::user_docs::REFERENCE_TITLE,
         labels::user_docs::REFERENCE_INTRO,
+        lang,
     );
     for section in SECTIONS {
-        text.push_str(&format!("\n## {}\n", text_src::label(section.heading)));
+        text.push_str(&format!(
+            "\n## {}\n",
+            text_src::label_in(section.heading, lang)
+        ));
         for &window in section.windows {
             text.push_str(&format!(
                 "\n{}### {}\n\n_{}_\n\n{}\n",
                 anchor_line(window),
-                window_title(window),
-                text_src::tip(window),
-                body_markdown(&body_of(window).expect("a body"), here),
+                window_title(window, lang),
+                text_src::tip_in(window, lang),
+                body_markdown(&body_of(window, lang).expect("a body"), here),
             ));
+            text.push_str(&needs_paragraph(window, here));
         }
         for &command in section.commands {
             let entry = command_entry(command);
@@ -1064,59 +1359,68 @@ fn reference_page() -> String {
             let keys = keys_text(entry);
             let menu = format!(
                 "{}: {} > {}",
-                text_src::label(labels::user_docs::MENU_LINE),
-                text_src::label(entry.menu_path.0),
-                menu_name(entry),
+                text_src::label_in(labels::user_docs::MENU_LINE, lang),
+                text_src::label_in(entry.menu_path.0, lang),
+                menu_name(entry, lang),
             );
             let place = if keys.is_empty() {
                 menu
             } else {
                 format!(
                     "{menu} · {}: {keys}",
-                    text_src::label(labels::user_docs::KEYS)
+                    text_src::label_in(labels::user_docs::KEYS, lang)
                 )
             };
             text.push_str(&format!(
                 "\n{}### {}\n\n_{}_ \\\n{place}\n\n{}\n",
                 anchor_line(id),
-                text_src::label(entry.menu_path.1),
-                text_src::tip(id),
-                body_markdown(&body_of(id).expect("every command has a body"), here),
+                text_src::label_in(entry.menu_path.1, lang),
+                text_src::tip_in(id, lang),
+                body_markdown(&body_of(id, lang).expect("every command has a body"), here),
             ));
+            text.push_str(&needs_paragraph(id, here));
         }
     }
     text
 }
 
 /// `glossary.md`: every glossary entry, alphabetically by title.
-fn glossary_page() -> String {
-    let here = Page::Glossary;
+fn glossary_page(lang: Language) -> String {
+    let here = Here {
+        page: Page::Glossary,
+        lang,
+    };
     let mut text = page_start(
         labels::user_docs::GLOSSARY_TITLE,
         labels::user_docs::GLOSSARY_INTRO,
+        lang,
     );
     let mut terms: Vec<(&str, HelpId)> = HelpId::all_in("help.glossary")
         .into_iter()
-        .map(|id| (text_src::title(id).expect("a glossary title"), id))
+        .map(|id| (text_src::title_in(id, lang).expect("a glossary title"), id))
         .collect();
     terms.sort_by_key(|(title, _)| title.to_lowercase());
     for (title, id) in terms {
         text.push_str(&format!(
             "\n{}## {title}\n\n_{}_\n\n{}\n",
             anchor_line(id),
-            text_src::tip(id),
-            body_markdown(&body_of(id).expect("a glossary body"), here),
+            text_src::tip_in(id, lang),
+            body_markdown(&body_of(id, lang).expect("a glossary body"), here),
         ));
     }
     text
 }
 
 /// `reports.md`: every report explanation, by family in the order of the Help window.
-fn reports_page() -> String {
-    let here = Page::Reports;
+fn reports_page(lang: Language) -> String {
+    let here = Here {
+        page: Page::Reports,
+        lang,
+    };
     let mut text = page_start(
         labels::user_docs::REPORTS_TITLE,
         labels::user_docs::REPORTS_INTRO,
+        lang,
     );
     let explanations = HelpId::all_in("help.report");
     let mut families: Vec<&str> = explanations.iter().map(|id| report_family(*id)).collect();
@@ -1124,19 +1428,19 @@ fn reports_page() -> String {
     for family in families {
         text.push_str(&format!(
             "\n## {}\n",
-            text_src::label(report_family_label(family))
+            text_src::label_in(report_family_label(family), lang)
         ));
         for &id in explanations
             .iter()
             .filter(|id| report_family(**id) == family)
         {
-            let Some(body) = body_of(id) else {
+            let Some(body) = body_of(id, lang) else {
                 continue;
             };
             text.push_str(&format!(
                 "\n{}### {}\n\n{}\n",
                 anchor_line(id),
-                HelpMessage::new(id).tip(),
+                HelpMessage::new(id).tip_in(lang),
                 body_markdown(&body, here),
             ));
         }
@@ -1146,23 +1450,24 @@ fn reports_page() -> String {
 
 /// Every page of the user docs with its text: the generated ones as generated now (so the
 /// checks don't depend on the order the tests run in), the others as on disk.
-fn every_page() -> Vec<(String, String)> {
+fn every_page(lang: Language) -> Vec<(String, String)> {
     let mut pages = Vec::new();
-    for entry in std::fs::read_dir(user_docs_path("")).unwrap().flatten() {
+    let folder = language_path("", lang);
+    for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
         let path = entry.path();
         if !path.extension().is_some_and(|e| e == "md") {
             continue;
         }
         let file = entry.file_name().to_string_lossy().to_string();
         let text = match Page::ALL.iter().find(|page| page.file_name() == file) {
-            Some(page) => page.text(),
+            Some(page) => page.text(lang),
             None => std::fs::read_to_string(&path).unwrap(),
         };
         pages.push((file, text));
     }
     for page in Page::ALL {
         if !pages.iter().any(|(file, _)| file == page.file_name()) {
-            pages.push((page.file_name().to_string(), page.text()));
+            pages.push((page.file_name().to_string(), page.text(lang)));
         }
     }
     pages
@@ -1199,6 +1504,19 @@ fn slug_of(heading: &str) -> String {
         .collect()
 }
 
+/// Every markdown page `text` links to without an anchor and not on the web
+/// (`[…](keys.md)`, `[…](../workflows.md)`), as written.
+fn linked_files(text: &str) -> Vec<String> {
+    text.split("](")
+        .skip(1)
+        .filter_map(|rest| rest.split(')').next())
+        .filter(|target| {
+            target.ends_with(".md") && !target.contains('#') && !target.starts_with("http")
+        })
+        .map(str::to_string)
+        .collect()
+}
+
 /// The `(file, anchor)` of every link in `text` to another page of the user docs with an
 /// anchor (`[…](tools.md#the-view)`); `file` is empty for a link within the page.
 fn anchored_links(text: &str) -> Vec<(String, String)> {
@@ -1220,6 +1538,32 @@ fn anchored_links(text: &str) -> Vec<(String, String)> {
     links
 }
 
+/// Every tool says what it needs, in every language.
+#[test]
+fn every_tool_says_what_it_needs() {
+    // Switches and ways to a window that say nothing of their own.
+    const NO_TOOLS: [&str; 3] = [
+        "help.command.create.join_automatically",
+        "help.command.mesh.edit_element",
+        "help.command.mesh.relations",
+    ];
+    for key in text_src::all_keys() {
+        let Some(id) = HelpId::from_key(key) else {
+            continue;
+        };
+        let is_tool = (key.starts_with("help.command.create.")
+            || key.starts_with("help.command.mesh."))
+            && !NO_TOOLS.contains(&key);
+        let needs = text_src::needs_in(id, Language::English);
+        assert!(
+            needs.is_some() || !is_tool,
+            "`{key}` does not say what it needs"
+        );
+        let in_german = text_src::needs_in(id, Language::German);
+        assert_eq!(needs.is_some(), in_german.is_some(), "`{key}` in German");
+    }
+}
+
 #[test]
 fn the_outline_covers_every_window_and_command_once() {
     let mut commands = BTreeSet::new();
@@ -1230,8 +1574,12 @@ fn the_outline_covers_every_window_and_command_once() {
             assert!(commands.insert(command), "`{command}` is listed twice");
         }
         for &window in section.windows {
-            assert!(body_of(window).is_some(), "`{}` has no body", window.key());
-            window_title(window);
+            assert!(
+                body_of(window, Language::English).is_some(),
+                "`{}` has no body",
+                window.key()
+            );
+            window_title(window, Language::English);
             assert!(
                 windows.insert(window.key()),
                 "`{}` is listed twice",
@@ -1254,7 +1602,9 @@ fn the_outline_covers_every_window_and_command_once() {
                 && !key.starts_with("help.glossary.")
                 && !key.starts_with("help.report.")
         })
-        .filter(|key| HelpId::from_key(key).and_then(body_of).is_some())
+        .filter(|key| {
+            HelpId::from_key(key).is_some_and(|id| body_of(id, Language::English).is_some())
+        })
         .collect();
     for key in windows_with_bodies {
         assert!(
@@ -1286,7 +1636,7 @@ fn every_option_is_listed_under_one_window() {
             assert!(!option.takes_values(), "`{}` needs values", option.key());
             if let Shown::Title = shown {
                 assert!(
-                    text_src::title(option).is_some(),
+                    text_src::title_in(option, Language::English).is_some(),
                     "the option `{}` needs a title",
                     option.key()
                 );
@@ -1301,7 +1651,7 @@ fn every_option_is_listed_under_one_window() {
             && !key.starts_with("help.command.")
             && !key.starts_with("help.glossary.")
             && !key.starts_with("help.report.")
-            && HelpId::from_key(key).is_some_and(|id| body_of(id).is_none());
+            && HelpId::from_key(key).is_some_and(|id| body_of(id, Language::English).is_none());
         assert!(
             !is_control || listed.contains(key),
             "`{key}` is neither an option of a window in OPTIONS nor in NOT_OPTIONS \
@@ -1313,20 +1663,25 @@ fn every_option_is_listed_under_one_window() {
 #[test]
 fn every_picture_is_used_and_every_picture_used_exists() {
     let mut used = BTreeSet::new();
-    for (file, text) in every_page() {
-        for piece in text.split(&format!("]({IMAGES}/")).skip(1) {
-            let name = piece.split(')').next().unwrap_or_default();
-            assert!(
-                user_docs_path(IMAGES).join(name).exists(),
-                "{file} shows {name}, which does not exist"
-            );
-            used.insert(name.to_string());
+    for lang in Language::ALL {
+        for (file, text) in every_page(lang) {
+            for piece in text.split(&format!("]({}/", images_link())).skip(1) {
+                let name = piece.split(')').next().unwrap_or_default();
+                assert!(
+                    user_docs_path(IMAGES).join(name).exists(),
+                    "{file} ({}) shows {name}, which does not exist",
+                    lang.code()
+                );
+                used.insert(name.to_string());
+            }
         }
     }
     let mut captioned = BTreeSet::new();
     for section in SECTIONS {
         for picture in section.pictures {
-            caption_of(picture);
+            for lang in Language::ALL {
+                caption_of(picture, lang);
+            }
             captioned.insert(format!("{CAPTIONS}.{}", picture.replace('-', "_")));
         }
     }
@@ -1356,26 +1711,46 @@ fn every_picture_is_used_and_every_picture_used_exists() {
 #[test]
 fn the_generated_user_docs_are_current() {
     let is_updating = std::env::var(UPDATE_VARIABLE).as_deref() == Ok("1");
-    for page in Page::ALL {
-        let path = user_docs_path(page.file_name());
-        let expected = page.text();
-        if is_updating {
-            std::fs::write(&path, &expected).unwrap();
+    for lang in Language::ALL {
+        for page in Page::ALL {
+            let path = language_path(page.file_name(), lang);
+            let expected = page.text(lang);
+            if is_updating {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, &expected).unwrap();
+            }
+            let written = std::fs::read_to_string(&path).unwrap_or_default();
+            assert!(
+                written == expected,
+                "{} is out of date; rewrite it with \
+                 {UPDATE_VARIABLE}=1 cargo test -p gui4blockmesh user_docs",
+                path.display()
+            );
         }
-        let written = std::fs::read_to_string(&path).unwrap_or_default();
-        assert!(
-            written == expected,
-            "docs/user/{} is out of date; rewrite it with \
-             {UPDATE_VARIABLE}=1 cargo test -p gui4blockmesh user_docs",
-            page.file_name()
-        );
     }
 }
 
 #[test]
 fn links_between_the_user_docs_reach_an_anchor() {
-    let pages = every_page();
+    for lang in Language::ALL {
+        links_reach_an_anchor_in(lang);
+    }
+}
+
+/// Checks the links between the pages in `lang`, as
+/// [`links_between_the_user_docs_reach_an_anchor`]; also that every link to a page without
+/// an anchor (`[…](../workflows.md)`) reaches a file.
+fn links_reach_an_anchor_in(lang: Language) {
+    let pages = every_page(lang);
+    let folder = language_path("", lang);
     for (source, text) in &pages {
+        for file in linked_files(text) {
+            assert!(
+                folder.join(&file).exists(),
+                "{}/{source} links to {file}, which does not exist",
+                lang.code()
+            );
+        }
         for (file, anchor) in anchored_links(text) {
             let target = if file.is_empty() {
                 Some(text)

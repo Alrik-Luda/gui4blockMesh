@@ -6,7 +6,7 @@
 //! Couples kept as written (between regions, with patch fields) are counted, not edited.
 
 use crate::ui::help::HelpHover;
-use mesh_model::{CoupleTransform, NonConformalCouple};
+use mesh_model::{BlockMeshModel, CoupleTransform, NonConformalCouple};
 
 use super::ViewportApp;
 use super::patch_types::{
@@ -14,13 +14,22 @@ use super::patch_types::{
 };
 use crate::editing::patches::{commands_to_set_couple, couple_problem, free_couple_name};
 use diagnostics::Severity;
-use text_src::{Message, help, labels, report, status};
+use text_src::{Message, ReportId, help, labels, report, status};
+
+use crate::editing::step_marks::Mark;
 
 /// The Non-conformal couples window's state.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct CouplesWindow {
     /// The couple shown in the fields: its place in the list, or `None` for a new one.
     pub(super) editing: Option<usize>,
+    /// Its fields.
+    pub(super) fields: CoupleFields,
+}
+
+/// The fields of a couple.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct CoupleFields {
     /// The name being typed.
     pub(super) name: String,
     /// The owner side's original patch.
@@ -29,6 +38,90 @@ pub(super) struct CouplesWindow {
     pub(super) neighbour: String,
     /// The transform from the neighbour to the owner.
     pub(super) transform: TransformFields,
+}
+
+impl CoupleFields {
+    /// The fields of `couple`, lengths in units of `factor` metres.
+    pub(super) fn of(couple: &NonConformalCouple, factor: f64) -> Self {
+        Self {
+            name: couple.name.clone(),
+            owner: couple.owner_patch.clone(),
+            neighbour: couple.neighbour_patch.clone(),
+            transform: TransformFields::of(&couple.transform, factor, true),
+        }
+    }
+
+    /// The couple in the fields.
+    ///
+    /// # Errors
+    /// A transform that cannot be read.
+    pub(super) fn value(&self) -> Result<NonConformalCouple, Message<ReportId>> {
+        Ok(NonConformalCouple {
+            name: self.name.trim().to_string(),
+            owner_patch: self.owner.clone(),
+            neighbour_patch: self.neighbour.clone(),
+            transform: self.transform.value()?,
+        })
+    }
+
+    /// Draws them, `names` being the patches of the mesh; true once "Work out from the
+    /// geometry" is clicked.
+    pub(super) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        salt: &str,
+        names: &[String],
+        unit: &str,
+    ) -> bool {
+        ui.horizontal(|ui| {
+            ui.label(text_src::label(labels::common::NAME));
+            ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(FIELD_WIDTH))
+                .help(help::couples::NAME);
+        });
+        for (label, value, side) in [
+            (labels::couples::OWNER, &mut self.owner, "owner"),
+            (labels::couples::NEIGHBOUR, &mut self.neighbour, "neighbour"),
+        ] {
+            ui.horizontal(|ui| {
+                ui.label(text_src::label(label));
+                let shown = if value.is_empty() {
+                    text_src::label(labels::couples::PICK_PATCH).to_string()
+                } else {
+                    value.clone()
+                };
+                egui::ComboBox::from_id_salt((salt, side))
+                    .selected_text(shown)
+                    .width(FIELD_WIDTH)
+                    .show_ui(ui, |ui| {
+                        for name in names {
+                            ui.selectable_value(value, name.clone(), name);
+                        }
+                    });
+            });
+        }
+        self.transform
+            .show(ui, salt, &TRANSFORMS_NONE_BY_DEFAULT, unit);
+        work_out_button(ui, !self.owner.is_empty() && !self.neighbour.is_empty())
+    }
+
+    /// Sets the transform that carries the neighbour onto the owner, as OpenFOAM 14 finds it
+    /// from their faces; what to say if it cannot be found.
+    pub(super) fn work_out(&mut self, model: &BlockMeshModel) -> Option<Message<ReportId>> {
+        let start = self.transform.value().unwrap_or_default();
+        let sides = model.patch(&self.owner).zip(model.patch(&self.neighbour));
+        let found = sides.and_then(|(owner, neighbour)| {
+            dialects::openfoam14::coupled_checks::worked_out_transform(
+                model, owner, neighbour, &start,
+            )
+        });
+        match found {
+            Some(transform) => {
+                self.transform.set(&transform, true);
+                None
+            }
+            None => Some(Message::new(report::patches::BOTH_PATCHES_NEED_FACES)),
+        }
+    }
 }
 
 /// What was clicked in the window.
@@ -58,24 +151,21 @@ impl ViewportApp {
         let found = index.and_then(|i| {
             model.and_then(|m| m.settings().non_conformal.couples.get(i).map(|c| (i, c)))
         });
-        match found {
-            Some((i, couple)) => CouplesWindow {
-                editing: Some(i),
-                name: couple.name.clone(),
-                owner: couple.owner_patch.clone(),
-                neighbour: couple.neighbour_patch.clone(),
-                transform: TransformFields::of(&couple.transform, factor, true),
-            },
-            None => CouplesWindow {
-                editing: None,
+        let couple = match found {
+            Some((_, couple)) => couple.clone(),
+            None => NonConformalCouple {
                 name: model.map_or_else(
                     || "interface".to_string(),
                     |m| free_couple_name(m, "interface"),
                 ),
-                owner: String::new(),
-                neighbour: String::new(),
-                transform: TransformFields::of(&CoupleTransform::Automatic, factor, true),
+                owner_patch: String::new(),
+                neighbour_patch: String::new(),
+                transform: CoupleTransform::Automatic,
             },
+        };
+        CouplesWindow {
+            editing: found.map(|(i, _)| i),
+            fields: CoupleFields::of(&couple, factor),
         }
     }
 
@@ -89,8 +179,6 @@ impl ViewportApp {
         let setup = &document.model.settings().non_conformal;
         let mut choice = None;
         let mut is_open = true;
-        let mut is_close_clicked = false;
-        let is_docked = dock.is_some();
         super::side_panel::dialog_frame(
             ctx,
             dock,
@@ -162,45 +250,7 @@ impl ViewportApp {
                     })
                     .strong(),
                 );
-                ui.horizontal(|ui| {
-                    ui.label(text_src::label(labels::common::NAME));
-                    ui.add(egui::TextEdit::singleline(&mut window.name).desired_width(FIELD_WIDTH))
-                        .help(help::couples::NAME);
-                });
-                for (label, value, salt) in [
-                    (
-                        text_src::label(labels::couples::OWNER),
-                        &mut window.owner,
-                        "couple_owner",
-                    ),
-                    (
-                        text_src::label(labels::couples::NEIGHBOUR),
-                        &mut window.neighbour,
-                        "couple_neighbour",
-                    ),
-                ] {
-                    ui.horizontal(|ui| {
-                        ui.label(label);
-                        let shown = if value.is_empty() {
-                            text_src::label(labels::couples::PICK_PATCH).to_string()
-                        } else {
-                            value.clone()
-                        };
-                        egui::ComboBox::from_id_salt(salt)
-                            .selected_text(shown)
-                            .width(FIELD_WIDTH)
-                            .show_ui(ui, |ui| {
-                                for name in &names {
-                                    ui.selectable_value(value, name.clone(), name);
-                                }
-                            });
-                    });
-                }
-                window
-                    .transform
-                    .show(ui, "couple", &TRANSFORMS_NONE_BY_DEFAULT, &unit);
-                let can_work_out = !window.owner.is_empty() && !window.neighbour.is_empty();
-                if work_out_button(ui, can_work_out) {
+                if window.fields.show(ui, "couple", &names, &unit) {
                     choice = Some(CouplesChoice::WorkOut);
                 }
                 ui.horizontal(|ui| {
@@ -220,13 +270,9 @@ impl ViewportApp {
                         choice = Some(CouplesChoice::New);
                     }
                 });
-                // Docked dialogs have no close button in their title.
-                if is_docked {
-                    is_close_clicked = ui.button(text_src::label(labels::common::CLOSE)).clicked();
-                }
             },
         );
-        if !is_open || is_close_clicked {
+        if !is_open {
             self.couples_window = None;
             return;
         }
@@ -247,18 +293,12 @@ impl ViewportApp {
         let (Some(window), Some(document)) = (&self.couples_window, &self.document) else {
             return;
         };
-        let transform = match window.transform.value() {
-            Ok(transform) => transform,
+        let couple = match window.fields.value() {
+            Ok(couple) => couple,
             Err(problem) => {
                 self.notices.post(Severity::Warning, problem);
                 return;
             }
-        };
-        let couple = NonConformalCouple {
-            name: window.name.trim().to_string(),
-            owner_patch: window.owner.clone(),
-            neighbour_patch: window.neighbour.clone(),
-            transform,
         };
         let index = window.editing;
         if let Some(problem) = couple_problem(&document.model, &couple, index) {
@@ -271,12 +311,23 @@ impl ViewportApp {
             None => status::step::ADD_COUPLE,
         })
         .with("name", &couple.name);
-        if self.apply_edit(label, commands) {
+        let is_done = if self.has_step_tree {
+            let own = index.and_then(|i| document.model.settings().non_conformal.couples.get(i));
+            let mark = Mark::Couple {
+                couple: own.map(|own| own.name.clone()),
+                to: couple.clone(),
+            };
+            self.take_mark(label, mark)
+        } else {
+            self.apply_edit(label, commands)
+        };
+        if is_done {
             let n_couples = self
                 .document
                 .as_ref()
                 .map_or(0, |d| d.model.settings().non_conformal.couples.len());
             let shown = index.unwrap_or(n_couples.saturating_sub(1));
+            self.step_tree.open = None;
             self.couples_window = Some(self.couples_window_for(Some(shown)));
             self.notices.post(
                 Severity::Note,
@@ -302,10 +353,14 @@ impl ViewportApp {
             .map(|c| c.name.clone())
             .unwrap_or_default();
         let commands = commands_to_set_couple(&document.model, Some(index), None);
-        if self.apply_edit(
-            Message::new(status::step::REMOVE_COUPLE).with("name", &name),
-            commands,
-        ) {
+        let label = Message::new(status::step::REMOVE_COUPLE).with("name", &name);
+        let is_done = if self.has_step_tree {
+            self.take_mark(label, Mark::RemoveCouple(name))
+        } else {
+            self.apply_edit(label, commands)
+        };
+        if is_done {
+            self.step_tree.open = None;
             self.couples_window = Some(self.couples_window_for(Some(0)));
         }
     }
@@ -316,22 +371,8 @@ impl ViewportApp {
         let (Some(window), Some(document)) = (&mut self.couples_window, &self.document) else {
             return;
         };
-        let model = &document.model;
-        let start = window.transform.value().unwrap_or_default();
-        let found = match (model.patch(&window.owner), model.patch(&window.neighbour)) {
-            (Some(owner), Some(neighbour)) => {
-                dialects::openfoam14::coupled_checks::worked_out_transform(
-                    model, owner, neighbour, &start,
-                )
-            }
-            _ => None,
-        };
-        match found {
-            Some(transform) => window.transform.set(&transform, true),
-            None => self.notices.post(
-                Severity::Note,
-                Message::new(report::patches::BOTH_PATCHES_NEED_FACES),
-            ),
+        if let Some(problem) = window.fields.work_out(&document.model) {
+            self.notices.post(Severity::Note, problem);
         }
     }
 }

@@ -28,7 +28,7 @@ use super::patches::PairKind;
 use super::subdivide::{
     BlockCut, EdgeCut, SubdivisionPlan, commands_for_plan, edge_samples, length_shares, pair,
 };
-use super::{apply_to_scratch, free_patch_name};
+use super::{NewPoint, apply_to_scratch, free_patch_name};
 use crate::selection::element_key;
 use text_src::{Message, ReportId, report};
 
@@ -154,6 +154,9 @@ pub fn plan_split(
 pub struct Split {
     /// The commands, as one undo step.
     pub commands: Vec<ModelCommand>,
+    /// The new points: the cuts, each from the ends of its edge, and the twins on the far
+    /// side, each from its point.
+    pub origins: Vec<NewPoint>,
     /// Blocks cut by the plane.
     pub n_cut: usize,
     /// Faces in each patch of the pair.
@@ -191,11 +194,13 @@ pub fn commands_to_split(
     }
     let mut scratch = model.clone();
     let mut commands = Vec::new();
+    let mut origins = Vec::new();
     let n_cut = plan.blocks.len();
     if n_cut > 0 {
         let cut = commands_for_plan(model, &plan)?;
         apply_to_scratch(&mut scratch, &cut.commands)?;
         commands.extend(cut.commands);
+        origins = cut.origins;
         let renest = commands_to_renest(model, &scratch, &plan, &cut.new_points);
         apply_to_scratch(&mut scratch, &renest)?;
         commands.extend(renest);
@@ -253,6 +258,11 @@ pub fn commands_to_split(
             },
         ));
         twin_of.insert(*v, id);
+        origins.push(NewPoint {
+            id,
+            from: vec![*v],
+            index: 0,
+        });
     }
     let twin = |v: VertexId| twin_of.get(&v).copied().unwrap_or(v);
     // The far blocks that touch a twinned point go, with their faces that touch one (out of
@@ -408,6 +418,7 @@ pub fn commands_to_split(
     }
     Ok(Split {
         commands,
+        origins,
         n_cut,
         n_faces,
         patches: [near_name, far_name],
@@ -623,15 +634,9 @@ pub fn block_outlines(model: &BlockMeshModel, blocks: &[BlockId]) -> Vec<Vec<Ver
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dialects::Dialect;
     use mesh_model::PatchType;
 
-    fn model_of(text: &str) -> BlockMeshModel {
-        dialects::openfoam14::OpenFoam14
-            .read(text, &foam_dict::NoIncludes)
-            .unwrap()
-            .model
-    }
+    use crate::test_support::model_of;
 
     fn assert_sound(model: &BlockMeshModel) {
         let problems: Vec<String> = crate::project::check_reports(model)

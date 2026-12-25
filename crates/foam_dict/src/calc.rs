@@ -11,15 +11,34 @@
 //!   in [`call_function`]. A leading `std::` or `Foam::` on a name is ignored.
 //!
 //! `^` is the cross product, as in OpenFOAM, never exponentiation (use `pow`).
+//!
+//! **Whole numbers.** `#calc` text is C++, so with [`Numbers::Cpp`] a number without a decimal
+//! point is an integer: `3 / 2` is 1, and what the functions make of integers is what
+//! OpenFOAM 14's own overloads do (`max` and `pow` keep them, `floor` gives a decimal,
+//! `abs` is C's and cuts the decimals off). The table in the tests was taken from
+//! OpenFOAM 14 itself. openfoam.com's `#eval` knows decimals only ([`Numbers::Decimal`]).
+
+use std::collections::BTreeMap;
 
 use text_src::{Message, ReportId, report};
 /// Maximum nesting of parentheses and function calls.
 const MAX_DEPTH: usize = 64;
 
+/// Which numbers an expression is worked out with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Numbers {
+    /// As C++ does, for `#calc`: a number without a decimal point is an integer.
+    Cpp,
+    /// Decimals only, for `#eval`.
+    Decimal,
+}
+
 /// The value of an expression.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ExprValue {
-    /// A number.
+    /// A whole number (a C++ integer).
+    Whole(i64),
+    /// A decimal number.
     Scalar(f64),
     /// Three numbers, from `vector(x, y, z)` or a point variable.
     Vector([f64; 3]),
@@ -28,9 +47,19 @@ pub(crate) enum ExprValue {
 }
 
 impl ExprValue {
+    /// The value as a C++ integer: a whole number or a boolean.
+    fn whole(self) -> Option<i64> {
+        match self {
+            Self::Whole(i) => Some(i),
+            Self::Bool(b) => Some(i64::from(b)),
+            _ => None,
+        }
+    }
+
     /// The value as a number; `true` and `false` count as 1 and 0.
     fn scalar(self, what: &str) -> Result<f64, Message<ReportId>> {
         match self {
+            Self::Whole(i) => Ok(i as f64),
             Self::Scalar(s) => Ok(s),
             Self::Bool(b) => Ok(if b { 1.0 } else { 0.0 }),
             Self::Vector(_) => {
@@ -43,6 +72,7 @@ impl ExprValue {
     fn truth(self) -> Result<bool, Message<ReportId>> {
         match self {
             Self::Bool(b) => Ok(b),
+            Self::Whole(i) => Ok(i != 0),
             Self::Scalar(s) => Ok(s != 0.0),
             Self::Vector(_) => Err(Message::new(report::import::calc::VECTOR_CONDITION)),
         }
@@ -53,20 +83,54 @@ impl ExprValue {
         match self {
             Self::Scalar(s) => s.is_finite(),
             Self::Vector(v) => v.iter().all(|c| c.is_finite()),
-            Self::Bool(_) => true,
+            Self::Whole(_) | Self::Bool(_) => true,
         }
     }
 }
 
-/// Evaluates `expression` to a finite scalar, vector or boolean.
+/// `value` as a whole number, if it fits OpenFOAM's 32-bit `label`; C++ would go on with a
+/// wrong number without a word.
+fn whole(value: Option<i64>) -> Result<ExprValue, Message<ReportId>> {
+    value
+        .filter(|v| i32::try_from(*v).is_ok())
+        .map(ExprValue::Whole)
+        .ok_or_else(|| Message::new(report::import::calc::WHOLE_TOO_LARGE))
+}
+
+/// What an expression gave.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Evaluated {
+    /// Its value.
+    pub(crate) value: ExprValue,
+    /// Where (from and to, in characters) an argument is an integer OpenFOAM's function does
+    /// not take: `sqrt(3)` does not compile there, `sqrt(scalar(3))` does.
+    pub(crate) needs_scalar: Vec<(usize, usize)>,
+}
+
+/// Evaluates `expression`, without variables, to a finite number, vector or boolean.
 ///
 /// # Errors
 /// Returns a message for syntax errors, unknown names, wrong argument counts or types, and
 /// non-finite results.
-pub(crate) fn evaluate(expression: &str) -> Result<ExprValue, Message<ReportId>> {
+pub(crate) fn evaluate(expression: &str, numbers: Numbers) -> Result<ExprValue, Message<ReportId>> {
+    evaluate_with(expression, &BTreeMap::new(), numbers).map(|e| e.value)
+}
+
+/// [`evaluate`] with `variables`, by name.
+///
+/// # Errors
+/// As [`evaluate`].
+pub(crate) fn evaluate_with(
+    expression: &str,
+    variables: &BTreeMap<String, ExprValue>,
+    numbers: Numbers,
+) -> Result<Evaluated, Message<ReportId>> {
     let mut parser = ExprParser {
         chars: expression.chars().collect(),
         position: 0,
+        variables,
+        numbers,
+        needs_scalar: Vec::new(),
     };
     let value = parser.parse_conditional(0)?;
     parser.skip_whitespace();
@@ -75,14 +139,22 @@ pub(crate) fn evaluate(expression: &str) -> Result<ExprValue, Message<ReportId>>
             .with("found", parser.chars[parser.position]));
     }
     if value.is_finite() {
-        Ok(value)
+        Ok(Evaluated {
+            value,
+            needs_scalar: parser.needs_scalar,
+        })
     } else {
         Err(Message::new(report::import::calc::NOT_FINITE))
     }
 }
 
-/// Applies `+ - * / % & ^` to two values.
-fn apply_binary(op: &str, lhs: ExprValue, rhs: ExprValue) -> Result<ExprValue, Message<ReportId>> {
+/// Applies `+ - * / % & ^` to two values; two whole numbers give a whole number.
+fn apply_binary(
+    op: &str,
+    lhs: ExprValue,
+    rhs: ExprValue,
+    numbers: Numbers,
+) -> Result<ExprValue, Message<ReportId>> {
     use ExprValue::{Scalar, Vector};
     let componentwise = |a: [f64; 3], b: [f64; 3], f: fn(f64, f64) -> f64| {
         Vector([f(a[0], b[0]), f(a[1], b[1]), f(a[2], b[2])])
@@ -117,6 +189,26 @@ fn apply_binary(op: &str, lhs: ExprValue, rhs: ExprValue) -> Result<ExprValue, M
             Err(Message::new(report::import::calc::VECTOR_OPERANDS).with("op", op))
         }
         _ => {
+            if numbers == Numbers::Cpp {
+                match (lhs.whole(), rhs.whole()) {
+                    (Some(_), Some(0)) if matches!(op, "/" | "%") => {
+                        return Err(Message::new(report::import::calc::DIVISION_BY_ZERO));
+                    }
+                    (Some(a), Some(b)) => {
+                        return whole(match op {
+                            "+" => a.checked_add(b),
+                            "-" => a.checked_sub(b),
+                            "*" => a.checked_mul(b),
+                            "/" => a.checked_div(b),
+                            _ => a.checked_rem(b),
+                        });
+                    }
+                    _ if op == "%" => {
+                        return Err(Message::new(report::import::calc::REMAINDER_OF_DECIMALS));
+                    }
+                    _ => {}
+                }
+            }
             let (a, b) = (lhs.scalar(op)?, rhs.scalar(op)?);
             match op {
                 "+" => Ok(Scalar(a + b)),
@@ -152,12 +244,16 @@ fn compare(op: &str, lhs: ExprValue, rhs: ExprValue) -> Result<ExprValue, Messag
     }))
 }
 
-struct ExprParser {
+struct ExprParser<'a> {
     chars: Vec<char>,
     position: usize,
+    variables: &'a BTreeMap<String, ExprValue>,
+    numbers: Numbers,
+    /// See [`Evaluated::needs_scalar`].
+    needs_scalar: Vec<(usize, usize)>,
 }
 
-impl ExprParser {
+impl ExprParser<'_> {
     fn skip_whitespace(&mut self) {
         while self
             .chars
@@ -194,11 +290,18 @@ impl ExprParser {
         let if_true = self.parse_conditional(depth + 1)?;
         self.expect(':')?;
         let if_false = self.parse_conditional(depth + 1)?;
-        Ok(if condition.truth()? {
+        let chosen = if condition.truth()? {
             if_true
         } else {
             if_false
-        })
+        };
+        // Both sides of `? :` have one type: with a decimal on either, it is a decimal.
+        match (if_true, if_false) {
+            (ExprValue::Scalar(_), _) | (_, ExprValue::Scalar(_)) => {
+                chosen.scalar("`? :`").map(ExprValue::Scalar)
+            }
+            _ => Ok(chosen),
+        }
     }
 
     fn parse_or(&mut self, depth: usize) -> Result<ExprValue, Message<ReportId>> {
@@ -241,7 +344,7 @@ impl ExprParser {
         let mut value = self.parse_product(depth)?;
         while let Some(op) = self.take_operator(&["+", "-"]) {
             let rhs = self.parse_product(depth)?;
-            value = apply_binary(op, value, rhs)?;
+            value = apply_binary(op, value, rhs, self.numbers)?;
         }
         Ok(value)
     }
@@ -260,7 +363,7 @@ impl ExprParser {
                 break;
             };
             let rhs = self.parse_unary(depth)?;
-            value = apply_binary(op, value, rhs)?;
+            value = apply_binary(op, value, rhs, self.numbers)?;
         }
         Ok(value)
     }
@@ -274,7 +377,10 @@ impl ExprParser {
                 self.position += 1;
                 match self.parse_unary(depth + 1)? {
                     ExprValue::Vector(v) => Ok(ExprValue::Vector(v.map(|c| -c))),
-                    other => Ok(ExprValue::Scalar(-other.scalar("`-`")?)),
+                    other => match other.whole() {
+                        Some(i) if self.numbers == Numbers::Cpp => whole(i.checked_neg()),
+                        _ => Ok(ExprValue::Scalar(-other.scalar("`-`")?)),
+                    },
                 }
             }
             Some('+') => {
@@ -376,6 +482,9 @@ impl ExprParser {
             }
         }
         let text: String = self.chars[start..self.position].iter().collect();
+        if self.numbers == Numbers::Cpp && text.bytes().all(|b| b.is_ascii_digit()) {
+            return whole(text.parse().ok());
+        }
         text.parse::<f64>()
             .map(ExprValue::Scalar)
             .map_err(|_| Message::new(report::import::calc::INVALID_NUMBER).with("text", text))
@@ -391,6 +500,7 @@ impl ExprParser {
             self.position += 1;
         }
         let raw: String = self.chars[start..self.position].iter().collect();
+        let is_std = raw.starts_with("std::");
         let name = raw
             .strip_prefix("std::")
             .or_else(|| raw.strip_prefix("Foam::"))
@@ -398,9 +508,13 @@ impl ExprParser {
         if self.peek() == Some('(') {
             self.position += 1;
             let mut args = Vec::new();
+            let mut first_argument = (self.position, self.position);
             if self.peek() != Some(')') {
                 loop {
                     args.push(self.parse_conditional(depth + 1)?);
+                    if args.len() == 1 {
+                        first_argument.1 = self.position;
+                    }
                     if self.peek() == Some(',') {
                         self.position += 1;
                     } else {
@@ -409,7 +523,22 @@ impl ExprParser {
                 }
             }
             self.expect(')')?;
-            call_function(name, &args)
+            if self.numbers == Numbers::Decimal {
+                return call_function(name, &args);
+            }
+            if !is_std
+                && DECIMAL_FUNCTIONS.contains(&name)
+                && args.iter().all(|a| a.whole().is_some())
+                && !args.is_empty()
+            {
+                self.needs_scalar.push(first_argument);
+            }
+            match call_with_whole_numbers(name, is_std, &args)? {
+                Some(value) => Ok(value),
+                None => call_function(name, &args),
+            }
+        } else if let Some(value) = self.variables.get(&raw) {
+            Ok(*value)
         } else {
             match name {
                 "pi" | "M_PI" | "constant::mathematical::pi" | "mathematical::pi" => {
@@ -426,11 +555,69 @@ impl ExprParser {
     }
 }
 
-/// Calls a supported function:
+/// The functions OpenFOAM has for its number types but not for integers: `sqrt(3)` is an
+/// "ambiguous call" there.
+pub(crate) const DECIMAL_FUNCTIONS: [&str; 18] = [
+    "sqrt", "sqr", "cbrt", "exp", "log", "log10", "sin", "cos", "tan", "asin", "acos", "atan",
+    "sinh", "cosh", "tanh", "magSqr", "atan2", "hypot",
+];
+
+/// Calls a function where C++ tells whole numbers from decimals; `None` for all the others,
+/// which give a decimal whatever they get.
+fn call_with_whole_numbers(
+    name: &str,
+    is_std: bool,
+    args: &[ExprValue],
+) -> Result<Option<ExprValue>, Message<ReportId>> {
+    use ExprValue::{Scalar, Vector, Whole};
+    let sign_of = |v: f64| if v < 0.0 { -1 } else { 1 };
+    let cut = |a: ExprValue| -> Result<ExprValue, Message<ReportId>> {
+        let value = a.scalar(&format!("`{name}`"))?.trunc();
+        whole((value.abs() < i64::MAX as f64).then_some(value as i64))
+    };
+    let result = match (name, args) {
+        (_, [Vector(_), ..] | [_, Vector(_)]) => None,
+        // C's `abs`: the decimals are cut off. `std::abs` keeps them.
+        ("abs", [a]) if !is_std || a.whole().is_some() => match cut(*a)? {
+            Whole(i) => Some(Whole(i.abs())),
+            _ => None,
+        },
+        ("label" | "int", [a]) => Some(cut(*a)?),
+        ("sign", [a]) => Some(Whole(sign_of(a.scalar("`sign`")?))),
+        ("mag" | "posPart" | "negPart", [a]) => a.whole().map(|i| {
+            Whole(match name {
+                "mag" => i.abs(),
+                "posPart" => i.max(0),
+                _ => i.min(0),
+            })
+        }),
+        ("min" | "max", [a, b]) => match (a.whole(), b.whole()) {
+            (Some(a), Some(b)) => Some(Whole(if name == "min" { a.min(b) } else { a.max(b) })),
+            (None, None) => None,
+            _ if is_std => {
+                return Err(Message::new(report::import::calc::MIXED_NUMBERS).with("name", name));
+            }
+            _ => None,
+        },
+        ("pow", [a, b]) if !is_std => match (a.whole(), b.whole()) {
+            // OpenFOAM's own loop: a negative power gives 1.
+            (Some(a), Some(b)) => {
+                let power = u32::try_from(b.max(0)).ok().and_then(|b| a.checked_pow(b));
+                Some(whole(power)?)
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    debug_assert!(!matches!(result, Some(Scalar(_))));
+    Ok(result)
+}
+
+/// Calls a supported function on numbers, giving decimals:
 ///
 /// * no argument: `pi()`, and `degToRad()` / `radToDeg()` (the conversion factors);
 /// * one number: `sqrt sqr cbrt exp log log10 sin cos tan asin acos atan sinh cosh tanh fabs
-///   abs floor ceil round sign posPart negPart degToRad radToDeg`, and the casts `scalar(x)` and
+///   abs floor ceil round trunc sign posPart negPart degToRad radToDeg`, and the casts `scalar(x)` and
 ///   `label(x)`;
 /// * a number or a vector: `mag magSqr`; a vector: `normalised` (also `hat`);
 /// * two numbers: `pow atan2 fmod hypot min max`; three numbers: `vector`.
@@ -500,19 +687,27 @@ fn call_function(name: &str, args: &[ExprValue]) -> Result<ExprValue, Message<Re
         ("min", _) => two(f64::min),
         ("max", _) => two(f64::max),
         ("scalar" | "double" | "float", _) => one(|a| a),
-        ("label" | "int", _) => one(f64::trunc),
+        ("label" | "int" | "trunc", _) => one(f64::trunc),
         _ => Err(Message::new(report::import::calc::UNKNOWN_FUNCTION).with("name", name)),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ExprValue, evaluate};
+    use super::{ExprValue, Numbers, evaluate_with};
+    use std::collections::BTreeMap;
+    use text_src::{Message, ReportId};
+
+    /// An expression as `#calc` works it out.
+    fn evaluate(expression: &str) -> Result<ExprValue, Message<ReportId>> {
+        super::evaluate(expression, Numbers::Cpp)
+    }
 
     /// The scalar an expression evaluates to.
     fn number(expression: &str) -> f64 {
         match evaluate(expression) {
             Ok(ExprValue::Scalar(s)) => s,
+            Ok(ExprValue::Whole(i)) => i as f64,
             other => panic!("`{expression}` gave {other:?}"),
         }
     }
@@ -526,7 +721,7 @@ mod tests {
         assert!(close(number("1 + 2 * 3"), 7.0));
         assert!(close(number("(1 + 2) * 3"), 9.0));
         assert!(close(number("-2 * -3"), 6.0));
-        assert!(close(number("10 / 4 - 0.5"), 2.0));
+        assert!(close(number("10 / 4.0 - 0.5"), 2.0));
         assert!(close(number("7 % 3 + 1"), 2.0));
     }
 
@@ -600,5 +795,202 @@ mod tests {
         assert!(evaluate("vector(1, 2, 3) ? 1 : 0").is_err());
         assert!(evaluate(&format!("{}1{}", "(".repeat(500), ")".repeat(500))).is_err());
         assert!(evaluate(&"-".repeat(500)).is_err());
+    }
+
+    /// What OpenFOAM 14 gives for these, with `n 3; m 2; L 3.0; x 3.5;`: whole (`W`),
+    /// decimal (`D`) or boolean (`B`), and the value. Taken from its own compiler and
+    /// libraries with 32-bit labels; not made by this evaluator.
+    #[allow(clippy::approx_constant)] // As OpenFOAM printed them.
+    const OPENFOAM: &[(&str, char, f64)] = {
+        const W: char = 'W';
+        const D: char = 'D';
+        const B: char = 'B';
+        &[
+            ("n", W, 3.0),
+            ("L", D, 3.0),
+            ("x", D, 3.5),
+            ("n / 2", W, 1.0),
+            ("L / 2", D, 1.5),
+            ("x / 2", D, 1.75),
+            ("-n / 2", W, -1.0),
+            ("-7 / 2", W, -3.0),
+            ("n % 2", W, 1.0),
+            ("-n % 2", W, -1.0),
+            ("n / m", W, 1.0),
+            ("n / L", D, 1.0),
+            ("n + 1.0", D, 4.0),
+            ("n * 1", W, 3.0),
+            ("1/3", W, 0.0),
+            ("1/3*x", D, 0.0),
+            ("x*1/3", D, 1.16666666666667),
+            ("2.", D, 2.0),
+            ("2.0", D, 2.0),
+            ("1e3", D, 1000.0),
+            ("sqrt(x)", D, 1.87082869338697),
+            ("sqr(x)", D, 12.25),
+            ("cbrt(x)", D, 1.51829448593783),
+            ("sin(x)", D, -0.35078322768962),
+            ("abs(n)", W, 3.0),
+            ("abs(-3)", W, 3.0),
+            ("abs(x)", W, 3.0),
+            ("abs(-0.75)", W, 0.0),
+            ("fabs(n)", D, 3.0),
+            ("fabs(x)", D, 3.5),
+            ("mag(n)", W, 3.0),
+            ("mag(-3)", W, 3.0),
+            ("mag(x)", D, 3.5),
+            ("magSqr(x)", D, 12.25),
+            ("sign(n)", W, 1.0),
+            ("sign(-3)", W, -1.0),
+            ("sign(-3.5)", W, -1.0),
+            ("posPart(x)", D, 3.5),
+            ("negPart(x)", D, 0.0),
+            ("posPart(n)", W, 3.0),
+            ("floor(n)", D, 3.0),
+            ("floor(x)", D, 3.0),
+            ("ceil(n)", D, 3.0),
+            ("ceil(x)", D, 4.0),
+            ("round(n)", D, 3.0),
+            ("round(x)", D, 4.0),
+            ("trunc(n)", D, 3.0),
+            ("trunc(x)", D, 3.0),
+            ("degToRad(n)", D, 0.0523598775598299),
+            ("degToRad(30)", D, 0.523598775598299),
+            ("degToRad(30.0)", D, 0.523598775598299),
+            ("radToDeg(1)", D, 57.2957795130823),
+            ("radToDeg(1.0)", D, 57.2957795130823),
+            ("pow(n, 2)", W, 9.0),
+            ("pow(n, 2.0)", D, 9.0),
+            ("pow(x, 2)", D, 12.25),
+            ("pow(x, 2.0)", D, 12.25),
+            ("pow(n, 0.5)", D, 1.73205080756888),
+            ("atan2(x, 2)", D, 1.05165021254837),
+            ("atan2(1.0, 2.0)", D, 0.463647609000806),
+            ("fmod(5, 3)", D, 2.0),
+            ("fmod(x, 2)", D, 1.5),
+            ("hypot(3.0, 4.0)", D, 5.0),
+            ("min(n, 2)", W, 2.0),
+            ("min(n, 2.0)", D, 2.0),
+            ("min(x, 2.0)", D, 2.0),
+            ("max(n, 2)", W, 3.0),
+            ("max(n, 2.5)", D, 3.0),
+            ("max(n, 4.5)", D, 4.5),
+            ("max(2.5, n)", D, 3.0),
+            ("std::max(n, 2)", W, 3.0),
+            ("scalar(n)", D, 3.0),
+            ("scalar(n)/2", D, 1.5),
+            ("double(n)/2", D, 1.5),
+            ("float(n)/2", D, 1.5),
+            ("label(x)", W, 3.0),
+            ("label(x)/2", W, 1.0),
+            ("int(x)", W, 3.0),
+            ("int(x)/2", W, 1.0),
+            ("n > 2 ? 3 : 1", W, 3.0),
+            ("n > 2 ? 3 : 1.5", D, 3.0),
+            ("(n > 2 ? 3 : 1.5) / 2", D, 1.5),
+            ("(n > 2 ? 3 : 1) / 2", W, 1.0),
+            ("n > 2", B, 1.0),
+            ("n == 3.0", B, 1.0),
+            ("(n > 2) + 1", W, 2.0),
+            ("(n > 2) / 2", W, 0.0),
+            ("!n", B, 0.0),
+            ("!x", B, 0.0),
+            ("n && x", B, 1.0),
+            ("-(n > 2)", W, -1.0),
+            ("true", B, 1.0),
+            ("true + 1", W, 2.0),
+            ("true ? n : x", D, 3.0),
+            ("M_PI", D, 3.14159265358979),
+            ("M_E", D, 2.71828182845905),
+            ("round(x)/2", D, 2.0),
+            ("floor(x)/2", D, 1.5),
+            ("label(round(x))", W, 4.0),
+            ("label(3.7)", W, 3.0),
+            ("label(-3.7)", W, -3.0),
+            ("int(-3.7)/2", W, -1.0),
+            ("label(n > 2)", W, 1.0),
+            ("scalar(1)/2", D, 0.5),
+            ("scalar(1/2)", D, 0.0),
+            ("pow(2, 3)", W, 8.0),
+            ("pow(2, 3)/3", W, 2.0),
+            ("pow(2, -1)", W, 1.0),
+            ("sqr(2.0)", D, 4.0),
+            ("sqr(scalar(n))", D, 9.0),
+            ("n > 2 && x < 4", B, 1.0),
+            ("3.7e0", D, 3.7),
+            (".5", D, 0.5),
+            ("5/2*2.0", D, 4.0),
+            ("2.0*5/2", D, 5.0),
+            ("2.0*(5/2)", D, 4.0),
+            ("+n", W, 3.0),
+            ("- -n", W, 3.0),
+            ("std::sqrt(n)", D, 1.73205080756888),
+            ("std::pow(n, 2)", D, 9.0),
+            ("std::abs(-3)", W, 3.0),
+            ("std::abs(-3.5)", D, 3.5),
+            ("std::floor(n)", D, 3.0),
+            ("std::sin(1)", D, 0.841470984807897),
+            ("max(x, n)/2", D, 1.75),
+        ]
+    };
+
+    /// The variables of [`OPENFOAM`].
+    fn table_variables() -> BTreeMap<String, ExprValue> {
+        BTreeMap::from([
+            ("n".to_string(), ExprValue::Whole(3)),
+            ("m".to_string(), ExprValue::Whole(2)),
+            ("L".to_string(), ExprValue::Scalar(3.0)),
+            ("x".to_string(), ExprValue::Scalar(3.5)),
+        ])
+    }
+
+    #[test]
+    fn whole_and_decimal_numbers_are_openfoams() {
+        for (expression, kind, value) in OPENFOAM {
+            let ours = evaluate_with(expression, &table_variables(), Numbers::Cpp)
+                .unwrap_or_else(|e| panic!("`{expression}`: {}", e.resolve()))
+                .value;
+            let ours_kind = match ours {
+                ExprValue::Whole(_) => 'W',
+                ExprValue::Scalar(_) => 'D',
+                ExprValue::Bool(_) => 'B',
+                ExprValue::Vector(_) => 'V',
+            };
+            let number = ours.scalar("").unwrap();
+            assert_eq!(ours_kind, *kind, "`{expression}` gives {ours:?}");
+            assert!(
+                (number - value).abs() <= 1e-12 * value.abs().max(1.0),
+                "`{expression}` gives {ours:?}, not {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_openfoam_refuses_is_refused_or_marked() {
+        let read = |e: &str| evaluate_with(e, &table_variables(), Numbers::Cpp);
+        for refused in [
+            "x % 2",
+            "std::max(n, 2.0)",
+            "100000*100000",
+            "2147483647 + 1",
+            "n/0",
+        ] {
+            assert!(read(refused).is_err(), "{refused}");
+        }
+        // It has no `sqrt` for integers: the place for a cast comes back.
+        assert_eq!(read("sqrt(n) + 1").unwrap().needs_scalar, [(5, 6)]);
+        assert!(
+            read("sqrt(x) + std::sqrt(n)")
+                .unwrap()
+                .needs_scalar
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn eval_knows_decimals_only() {
+        let number = |e: &str| super::evaluate(e, Numbers::Decimal).unwrap();
+        assert_eq!(number("3 / 2"), ExprValue::Scalar(1.5));
+        assert_eq!(number("3.5 % 2"), ExprValue::Scalar(1.5));
     }
 }

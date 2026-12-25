@@ -16,7 +16,7 @@
 
 use super::KeyChord;
 use crate::editing::Axis;
-use crate::input::shortcuts::InputAction;
+use crate::input::shortcuts::{InputAction, WorkPlaneChoice};
 use crate::selection::{BoxMode, ElementKind, SelectionFilter};
 use crate::viewport::camera::{RollDirection, StandardView};
 use crate::viewport::gizmos::OrientationGizmo;
@@ -122,6 +122,11 @@ pub const GUI4BLOCKMESH_KEYS: &[PresetRow] = &[
     (InputAction::ToggleDivisions, &[chord(NONE, Key::F4)]),
     (InputAction::ToggleOrigin, &[]),
     (InputAction::ToggleWorldAxes, &[]),
+    (InputAction::SetWorkPlane(WorkPlaneChoice::Off), &[]),
+    (InputAction::SetWorkPlane(WorkPlaneChoice::World(2)), &[]),
+    (InputAction::SetWorkPlane(WorkPlaneChoice::World(0)), &[]),
+    (InputAction::SetWorkPlane(WorkPlaneChoice::World(1)), &[]),
+    (InputAction::SetWorkPlane(WorkPlaneChoice::PickedPlane), &[]),
     (InputAction::ToggleRegionColours, &[chord(NONE, Key::F3)]),
     (InputAction::ToggleGeometry, &[chord(ALT, Key::G)]),
     (InputAction::ShowGeometry, &[]),
@@ -149,6 +154,7 @@ pub const GUI4BLOCKMESH_KEYS: &[PresetRow] = &[
     (InputAction::LockPlane(Axis::Y), &[chord(SHIFT, Key::Y)]),
     (InputAction::LockPlane(Axis::Z), &[chord(SHIFT, Key::Z)]),
     (InputAction::TogglePivotEditing, &[chord(NONE, Key::P)]),
+    (InputAction::ToggleLocalFrame, &[chord(NONE, Key::L)]),
     (InputAction::FocusToolDialog, &[chord(NONE, Key::Tab)]),
     // `P` is the patch tool everywhere, and the pivot inside the transform tools while
     // something is selected.
@@ -163,6 +169,12 @@ pub const GUI4BLOCKMESH_KEYS: &[PresetRow] = &[
     (InputAction::CreateFace, &[chord(ALT, Key::F)]),
     (InputAction::CreateBlock, &[chord(ALT, Key::B)]),
     (InputAction::ExtrudeFaces, &[chord(NONE, Key::E)]),
+    (InputAction::RevolveFaces, &[chord(SHIFT, Key::E)]),
+    (InputAction::ReferenceGeometry, &[]),
+    (InputAction::Variables, &[]),
+    (InputAction::LookAtWorkPlane, &[]),
+    (InputAction::SnapToPlane, &[]),
+    (InputAction::LockToPlane, &[]),
     (InputAction::EditBlock, &[]),
     (InputAction::EditEdge, &[]),
     (InputAction::EditFace, &[]),

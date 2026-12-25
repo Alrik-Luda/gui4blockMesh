@@ -14,7 +14,7 @@ use dialects::openfoam14::surface_spec;
 use foam_io::{GeometryFileLocation, find_geometry_file};
 use geometry::{
     GeometryEntry, GeometryShape, SpecProblem, Surface, SurfaceFormat, SurfaceSpec,
-    read_surface_file,
+    read_surface_bytes, readable_extension,
 };
 
 use super::short_path;
@@ -309,7 +309,13 @@ fn load_entry(
             return GeometryState::Failed(problem);
         }
     };
-    let file = match read_surface_file(&path) {
+    // The file is read here; `geometry` only turns bytes into a surface.
+    let read = readable_extension(&path).and_then(|extension| {
+        let bytes =
+            std::fs::read(&path).map_err(|e| geometry::SurfaceFileError::Io(e.to_string()))?;
+        read_surface_bytes(&extension, &bytes)
+    });
+    let file = match read {
         Ok(file) => file,
         Err(error) => {
             let problem = Message::new(report::geometry::FILE_UNREADABLE)

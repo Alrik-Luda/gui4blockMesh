@@ -41,6 +41,9 @@ pub struct CreateFrame {
     pub point: DVec3,
     /// The length of new edges and sides, in metres.
     pub size: f64,
+    /// The work plane's right, up and toward-the-viewer directions, when one is set: new
+    /// squares, boxes and free edges line up with it instead of the world axes.
+    pub plane_axes: Option<[DVec3; 3]>,
 }
 
 impl CreateFrame {
@@ -61,6 +64,9 @@ impl CreateFrame {
     /// one, toward the viewer: what new squares, boxes and free edges line up with, so they
     /// come out axis-aligned (in a 2D view exactly along the view's axes).
     pub fn world_axes(&self) -> [DVec3; 3] {
+        if let Some(axes) = self.plane_axes {
+            return axes;
+        }
         let nearest = |direction: DVec3, taken: Option<usize>| -> (usize, DVec3) {
             [DVec3::X, DVec3::Y, DVec3::Z]
                 .into_iter()
@@ -479,6 +485,7 @@ mod tests {
             cursor_ray: cursor.map(|(x, y)| (DVec3::new(x, y, 10.0), -DVec3::Z)),
             point: DVec3::ZERO,
             size: 1.0,
+            plane_axes: None,
         }
     }
 

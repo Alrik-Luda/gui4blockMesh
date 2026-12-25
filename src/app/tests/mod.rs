@@ -23,17 +23,33 @@ mod files;
 mod geometry;
 mod help;
 mod history;
+mod inventory;
+mod local_frame;
 mod patches;
+mod perf;
 mod preferences;
+mod references;
 mod relations;
 mod replicate;
+mod reports;
+mod revolve;
 mod rotate_scale;
 mod selection;
 mod split;
+mod step_adjustments;
+mod step_builds;
+mod step_marks;
+mod step_moves;
+mod step_opened;
+mod step_relations;
+mod step_tree;
+mod step_variables;
 mod subdivide;
 mod templates;
 mod transform;
+mod variables;
 mod views;
+mod work_plane;
 
 /// Draws one 1280 × 720 frame with these input events, without any window or GPU. With no
 /// renderer to upload the font textures to, egui is told that they were dropped.

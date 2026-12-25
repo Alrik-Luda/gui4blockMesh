@@ -27,6 +27,8 @@ Opens or closes the [[help::preferences::WINDOW|Preferences window]].
 
 ## delete
 tip: Delete the picked elements, and what can't exist without them
+needs: Something picked. The step goes on with the picks that are left, and with all pieces
+  of one that was cut earlier.
 
 Deletes the picked elements, and everything that can't exist without them: a point takes
 its edges, the faces through it and the blocks on it; an edge takes the faces and blocks it

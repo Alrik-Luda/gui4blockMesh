@@ -1,4 +1,4 @@
-//! The Edit face window: one face's patch, and the cell counts and grading
+//! The face editor: one face's patch, and the cell counts and grading
 //! of its two directions.
 //!
 //! The patch row assigns the one face through the same code as Assign patch
@@ -12,11 +12,13 @@ use crate::ui::help::HelpHover;
 use mesh_model::{BlockId, FaceId, HEX_EDGE_CORNERS, HEX_FACE_CORNERS, ModelCommand, VertexId};
 
 use super::ViewportApp;
-use super::block_window::{CountField, DirectionGrading, grading_ui};
+use super::block_window::{CountField, DirectionGrading, changed_count, grading_ui};
 use crate::editing::blocks::block_changes;
 use crate::editing::patches::{
     PatchTarget, commands_to_assign, commands_to_unassign, default_patch_name, faces_of_keys,
 };
+use crate::editing::steps::StepValue;
+use crate::editing::variables::{cell_links, command_to_link_cells};
 use crate::selection::ElementKind;
 use diagnostics::Severity;
 use text_src::{Message, ReportId, labels, report, status};
@@ -33,7 +35,7 @@ pub(super) struct FaceSide {
     pub(super) edges: [usize; 2],
 }
 
-/// The Edit face window: the face, its patch and its two directions as edited.
+/// The face editor: the face, its patch and its two directions as edited.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct FaceWindow {
     /// The face.
@@ -50,6 +52,10 @@ pub(super) struct FaceWindow {
     pub(super) counts: [u32; 2],
     /// The counts when the editor opened.
     opening_counts: [u32; 2],
+    /// The expressions of variables that give the counts, as edited.
+    pub(super) links: [Option<String>; 2],
+    /// Those when the editor opened.
+    pub(super) opening_links: [Option<String>; 2],
     /// Their grading as edited.
     pub(super) gradings: [DirectionGrading; 2],
     /// Their grading when the window opened.
@@ -59,11 +65,32 @@ pub(super) struct FaceWindow {
 }
 
 impl FaceWindow {
+    /// Its patch (`None`: the default patch), if it was changed.
+    pub(super) fn changed_patch(&self) -> Option<Option<String>> {
+        (self.patch != self.opening_patch && !self.is_internal).then(|| self.patch.clone())
+    }
+
+    /// The count of its direction `k` with its expression, if it was changed.
+    pub(super) fn changed_count(&self, k: usize) -> Option<StepValue> {
+        changed_count(
+            (self.counts[k], &self.links[k]),
+            (self.opening_counts[k], &self.opening_links[k]),
+        )
+    }
+
+    /// The grading of its direction `k`, if it was changed.
+    pub(super) fn changed_grading(&self, k: usize) -> Option<mesh_model::GradingEntry> {
+        (self.gradings[k] != self.opening_gradings[k])
+            .then(|| self.gradings[k].entry())
+            .flatten()
+    }
+
     /// True while nothing is edited: patch, counts and gradings as the editor opened with
     /// them.
     pub(super) fn is_untouched(&self) -> bool {
         self.patch == self.opening_patch
             && self.counts == self.opening_counts
+            && self.links == self.opening_links
             && self.gradings == self.opening_gradings
     }
 
@@ -75,7 +102,7 @@ impl FaceWindow {
 }
 
 impl ViewportApp {
-    /// Mesh > Edit face…: opens the Edit face window on the one face selected (picked, or
+    /// Mesh > Edit face…: opens the face editor on the one face selected (picked, or
     /// else implied by its corners); a note if there is not exactly one.
     pub(super) fn open_face_window(&mut self) {
         if self.document.is_none() {
@@ -177,6 +204,10 @@ impl ViewportApp {
                 [DirectionGrading::Ratio(1.0), DirectionGrading::Ratio(1.0)],
             ),
         };
+        let links = side.as_ref().map_or([None, None], |side| {
+            let links = cell_links(model, side.block);
+            side.directions.map(|d| links[d].clone())
+        });
         self.block_window = None;
         self.edge_window = None;
         self.face_window = Some(FaceWindow {
@@ -186,6 +217,8 @@ impl ViewportApp {
             patch,
             side,
             opening_counts: counts,
+            opening_links: links.clone(),
+            links,
             counts,
             opening_gradings: gradings.clone(),
             gradings,
@@ -193,7 +226,7 @@ impl ViewportApp {
         });
     }
 
-    /// The commands of the Edit face window: the patch change of its face and the block
+    /// The commands of the face editor: the patch change of its face and the block
     /// changes of its two directions. An error when linked directions disagree.
     pub(super) fn face_window_commands(
         &self,
@@ -220,12 +253,15 @@ impl ViewportApp {
             };
             let mut counts = block.cells;
             let mut gradings = [None, None, None];
+            let mut links = cell_links(model, side.block);
             for (k, direction) in side.directions.iter().enumerate() {
                 counts[*direction] = window.counts[k];
-                if window.gradings[k] != window.opening_gradings[k] {
-                    gradings[*direction] = window.gradings[k].entry();
+                if window.links[k] != window.opening_links[k] {
+                    links[*direction].clone_from(&window.links[k]);
                 }
+                gradings[*direction] = window.changed_grading(k);
             }
+            commands.extend(command_to_link_cells(model, side.block, &links, counts));
             for (id, changed) in block_changes(model, side.block, counts, &gradings)? {
                 if model.block(id) != Some(&changed) {
                     commands.push(ModelCommand::set_block(id, changed));
@@ -287,21 +323,27 @@ impl ViewportApp {
                             .with("name", &default)
                             .resolve()
                     });
-                    egui::ComboBox::from_id_salt("edit_face_patch")
-                        .selected_text(shown)
-                        .width(150.0)
-                        .show_ui(ui, |ui| {
-                            for name in &names {
-                                ui.selectable_value(&mut window.patch, Some(name.clone()), name);
-                            }
-                            ui.selectable_value(
-                                &mut window.patch,
-                                None,
-                                Message::new(labels::edit_face::DEFAULT_PATCH)
-                                    .with("name", &default)
-                                    .resolve(),
-                            );
-                        });
+                    ui.scope(|ui| {
+                        egui::ComboBox::from_id_salt("edit_face_patch")
+                            .selected_text(shown)
+                            .width(150.0)
+                            .show_ui(ui, |ui| {
+                                for name in &names {
+                                    ui.selectable_value(
+                                        &mut window.patch,
+                                        Some(name.clone()),
+                                        name,
+                                    );
+                                }
+                                ui.selectable_value(
+                                    &mut window.patch,
+                                    None,
+                                    Message::new(labels::edit_face::DEFAULT_PATCH)
+                                        .with("name", &default)
+                                        .resolve(),
+                                );
+                            });
+                    });
                 }
             });
             ui.add_space(4.0);
@@ -313,7 +355,7 @@ impl ViewportApp {
                             ui,
                             ("edit_face", k),
                             &format!("x{}", direction + 1),
-                            CountField::Editable(&mut window.counts[k]),
+                            CountField::Editable(&mut window.counts[k], &mut window.links[k]),
                             &mut window.gradings[k],
                             &mut window.wall_cells[k],
                             length,
@@ -364,7 +406,7 @@ impl ViewportApp {
         }
     }
 
-    /// Applies the Edit face window as one undo step ("Edit face"); the window closes. A
+    /// Applies the face editor as one undo step ("Edit face"); the window closes. A
     /// conflict leaves it open with a warning.
     pub(super) fn apply_face_window(&mut self) {
         let Some(window) = self.face_window.clone() else {
@@ -381,7 +423,12 @@ impl ViewportApp {
         if commands.is_empty() {
             return;
         }
-        if self.apply_edit(Message::new(status::step::EDIT_FACE), commands) {
+        let is_done = if self.has_step_tree {
+            self.take_face_window(&window)
+        } else {
+            self.apply_edit(Message::new(status::step::EDIT_FACE), commands)
+        };
+        if is_done {
             let patch = match &window.patch {
                 Some(name) => Message::new(report::common::AS_GIVEN).with("text", name),
                 None => Message::new(report::common::DEFAULT_PATCH),

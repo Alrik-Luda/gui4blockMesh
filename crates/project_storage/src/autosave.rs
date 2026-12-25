@@ -18,6 +18,10 @@ pub struct AutosaveFile {
     pub saved_unix_seconds: u64,
     /// The whole model, including change flags, so unexported work comes back as unexported.
     pub model: BlockMeshModel,
+    /// The steps the model was made with, as the comment lines a dictionary holds them in;
+    /// empty without any (and in files from before there were steps).
+    #[serde(default)]
+    pub steps: String,
 }
 
 impl Versioned for AutosaveFile {
@@ -25,6 +29,13 @@ impl Versioned for AutosaveFile {
 }
 
 impl AutosaveFile {
+    /// True if the dictionary on disk (its fingerprint `current`, `None` if there is no
+    /// file) is no longer the one this autosave started from, so restoring it would
+    /// overwrite changes made outside the GUI.
+    pub fn is_dict_changed_since(&self, current: Option<&str>) -> bool {
+        self.base_fingerprint.as_deref() != current
+    }
+
     /// Bundles a model for saving.
     pub fn new(
         model: BlockMeshModel,
@@ -38,21 +49,7 @@ impl AutosaveFile {
             base_fingerprint,
             saved_unix_seconds,
             model,
+            steps: String::new(),
         }
     }
-}
-
-/// What to tell the user at startup about a leftover autosave.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RecoveryOffer {
-    /// There is no autosave.
-    Nothing,
-    /// An autosave exists: offer to restore it.
-    Available {
-        /// When it was written.
-        saved_unix_seconds: u64,
-        /// True if the dictionary on disk is no longer the one the autosave started from,
-        /// so restoring would overwrite changes made outside the GUI.
-        dict_changed_since: bool,
-    },
 }

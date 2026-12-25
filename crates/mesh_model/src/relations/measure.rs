@@ -4,7 +4,7 @@
 //! A residual is a number that is zero exactly when (part of) a relation holds. Every
 //! residual here is dimensionless, so one tolerance serves them all: directions compare
 //! unit vectors (a residual is the sine or cosine of an angle), lengths are divided by the
-//! model's size ([`model_scale`]). A relation gives a fixed number of rows
+//! model's size ([`crate::model_scale`]). A relation gives a fixed number of rows
 //! ([`row_count`]) whatever the positions, which the solver's Jacobian relies on; where the
 //! geometry cannot be measured at all (an arc squashed onto a line), the rows read 1, a
 //! loud "not met" that no solver step can talk its way out of.
@@ -18,17 +18,20 @@
 //! circle). Held lengths also let an edge shrink to nothing to "point every way at once",
 //! which the solver notices and answers with a second try on true unit vectors.
 
+use crate::model_scale;
 use std::borrow::Cow;
 
 use glam::DVec3;
 
-use super::{MET_TOLERANCE, Relation, RelationKind};
+use super::{AreaLimits, MET_TOLERANCE, Relation, RelationKind};
 use crate::curve::{
     ArcGeometry, arc_geometry, end_direction, end_handle, handle_points, interior_points,
+    sample_line_shape_evenly,
 };
 use crate::element::LineShape;
 use crate::ids::{LineId, VertexId};
 use crate::model::BlockMeshModel;
+use crate::surface::{CoonsPatch, Polyline};
 use text_src::{Message, ReportId, report};
 
 /// Where a measurement reads positions: the model itself, or the solver's trial positions
@@ -96,23 +99,6 @@ impl ShapeClass {
     }
 }
 
-/// The size of the model: the diagonal of the box around its points (1 for a model of one
-/// point or none). Lengths in residuals are shares of it, so a millimetre model and a
-/// kilometre model are solved to the same relative precision.
-pub fn model_scale(model: &BlockMeshModel) -> f64 {
-    let mut points = model.iter_vertices().map(|(_, v)| v.world_position);
-    let Some(first) = points.next() else {
-        return 1.0;
-    };
-    let (min, max) = points.fold((first, first), |(min, max), p| (min.min(p), max.max(p)));
-    let diagonal = (max - min).length();
-    if diagonal > 0.0 && diagonal.is_finite() {
-        diagonal
-    } else {
-        1.0
-    }
-}
-
 /// How many residual rows `relation` gives on `model`: fixed by its kind, how many elements
 /// it has and, for a curve in a plane, how many handles it has (a solve moves
 /// handles but never adds or drops one).
@@ -132,6 +118,12 @@ pub fn row_count(relation: &Relation, model: &BlockMeshModel) -> usize {
         RelationKind::Midpoint | RelationKind::Coincident => 3,
         // On one line (3), and the way round: through the point or, flipped, back (1).
         RelationKind::Tangent => 4,
+        // Each point's distance from the plane.
+        RelationKind::OnPlane => relation.points.len(),
+        RelationKind::Distance | RelationKind::DistanceAlong(_) | RelationKind::Angle => 1,
+        RelationKind::LengthRatio => more,
+        RelationKind::FixedArea | RelationKind::AreaRatio => 1,
+        RelationKind::EqualArea => (relation.points.len() / 4).saturating_sub(1),
         // A pair of points: 4 rows; a pair of edges: both ends and the middles.
         RelationKind::SymmetricAboutPlane(_) | RelationKind::SymmetricAboutEdge => {
             if relation.points.is_empty() { 12 } else { 4 }
@@ -195,6 +187,253 @@ fn edge_arc(at: &impl Positions, id: LineId) -> Option<ArcGeometry> {
     arc_geometry(start, end, &shape)
 }
 
+/// The pieces per quarter circle or spline segment of a face's outline in the coarser of the
+/// two area evaluations ([`face_area`]); the finer takes twice as many.
+const OUTLINE_SAMPLES: usize = 32;
+/// The cells per side of the surface grid that measures a face's bulge in the coarser
+/// evaluation; the finer takes twice as many. Flat faces have none, so it can be coarse.
+const BULGE_GRID: usize = 16;
+
+/// The length of an edge along its course: the chord of a straight edge, the arc length of
+/// an arc (with its rise, for a helix); `None` for other shapes, which the length ratio does
+/// not take.
+pub fn edge_length(at: &impl Positions, id: LineId) -> Option<f64> {
+    let (start, end, shape) = at.edge(id)?;
+    match shape.as_ref() {
+        LineShape::Straight => Some(start.distance(end)),
+        LineShape::ArcThroughPoint(_) | LineShape::ArcAngleAxis { .. } => {
+            let arc = arc_geometry(start, end, &shape)?;
+            Some((arc.radius * arc.angle_rad).hypot(arc.rise))
+        }
+        _ => None,
+    }
+}
+
+/// The side of a face from corner `a` to corner `b`: its edge sampled the way blockMesh
+/// evaluates it, the straight line if no edge joins them, or the corner alone for a
+/// collapsed side.
+fn face_side(at: &impl Positions, a: VertexId, b: VertexId, samples: usize) -> Option<Polyline> {
+    let (pa, pb) = (at.point(a)?, at.point(b)?);
+    if a == b {
+        return Some(Polyline::new(vec![pa]));
+    }
+    let Some(id) = at.model().find_line_between(a, b) else {
+        return Some(Polyline::new(vec![pa, pb]));
+    };
+    let (start, end, shape) = at.edge(id)?;
+    let mut points = sample_line_shape_evenly(start, end, &shape, samples);
+    if at.model().line(id)?.start != a {
+        points.reverse();
+    }
+    Some(Polyline::new(points))
+}
+
+/// The surface blockMesh spans between the four sides of the face with `corners` (in loop
+/// order; a collapsed face repeats a corner).
+fn face_patch(at: &impl Positions, corners: &[VertexId], samples: usize) -> Option<CoonsPatch> {
+    let [c0, c1, c2, c3] = corners[..] else {
+        return None;
+    };
+    CoonsPatch::new(
+        face_side(at, c0, c1, samples)?,
+        face_side(at, c1, c2, samples)?,
+        face_side(at, c3, c2, samples)?,
+        face_side(at, c0, c3, samples)?,
+    )
+}
+
+/// The vector area of the closed loop through `points` (half the sum of the cross products
+/// of neighbours): its length is the area of a flat loop, and of the loop's shadow on its
+/// best plane otherwise.
+fn loop_vector_area(points: &[DVec3]) -> DVec3 {
+    let n = points.len();
+    0.5 * (0..n)
+        .map(|i| points[i].cross(points[(i + 1) % n]))
+        .sum::<DVec3>()
+}
+
+/// The outline of the face with `corners`: its sides one after the other, each corner once.
+fn face_outline(at: &impl Positions, corners: &[VertexId], samples: usize) -> Option<Vec<DVec3>> {
+    let mut outline = Vec::new();
+    for i in 0..corners.len() {
+        let side = face_side(at, corners[i], corners[(i + 1) % corners.len()], samples)?;
+        let points = side.points();
+        outline.extend_from_slice(&points[..points.len().saturating_sub(1).max(1)]);
+    }
+    outline.dedup();
+    Some(outline)
+}
+
+/// How much more the surface of `patch` is than its outline's shadow, on an `n` × `n` grid
+/// (each cell as two triangles): zero for a flat face, the bulge of a twisted one.
+fn patch_bulge(patch: &CoonsPatch, n: usize) -> f64 {
+    let step = 1.0 / n as f64;
+    let rows: Vec<Vec<DVec3>> = (0..=n)
+        .map(|j| {
+            (0..=n)
+                .map(|i| patch.point(i as f64 * step, j as f64 * step))
+                .collect()
+        })
+        .collect();
+    let mut surface = 0.0;
+    for j in 0..n {
+        for i in 0..n {
+            let (a, b) = (rows[j][i], rows[j][i + 1]);
+            let (c, d) = (rows[j + 1][i + 1], rows[j + 1][i]);
+            surface += 0.5 * ((b - a).cross(c - a).length() + (c - a).cross(d - a).length());
+        }
+    }
+    let mut border: Vec<DVec3> = rows[0].clone();
+    border.extend((1..=n).map(|j| rows[j][n]));
+    border.extend(rows[n][..n].iter().rev());
+    border.extend((1..n).rev().map(|j| rows[j][0]));
+    surface - loop_vector_area(&border).length()
+}
+
+/// The geometric area of the face with `corners` (in loop order; a collapsed face repeats a
+/// corner): the surface blockMesh spans between its edges, not the cells the mesh will have.
+/// It is the area inside the face's outline (its edges evaluated as blockMesh does), plus
+/// the bulge of a face that is not flat (on the Coons patch between the edges). Each part is
+/// worked out twice, the second time with every piece halved, and the two combined
+/// (Richardson extrapolation): exact for a flat face with straight edges, within about 1e-8
+/// for an arc side.
+pub fn face_area(at: &impl Positions, corners: &[VertexId]) -> Option<f64> {
+    let extrapolated = |coarse: f64, fine: f64| fine + (fine - coarse) / 3.0;
+    let outline = |samples| -> Option<f64> {
+        Some(loop_vector_area(&face_outline(at, corners, samples)?).length())
+    };
+    let bulge =
+        |samples| -> Option<f64> { Some(patch_bulge(&face_patch(at, corners, samples)?, samples)) };
+    let flat = extrapolated(outline(OUTLINE_SAMPLES)?, outline(2 * OUTLINE_SAMPLES)?);
+    let extra = extrapolated(bulge(BULGE_GRID)?, bulge(2 * BULGE_GRID)?);
+    Some(flat + extra)
+}
+
+/// How far the face with `corners` is from a square, as the area relations limit it: its
+/// aspect ratio (the mean length of one pair of opposite sides over the other's, the larger
+/// on top) and its smallest corner angle in degrees (a collapsed corner left out). Sides are
+/// measured as chords.
+pub fn face_shape(at: &impl Positions, corners: &[VertexId]) -> Option<(f64, f64)> {
+    let [c0, c1, c2, c3] = corners[..] else {
+        return None;
+    };
+    let p = [at.point(c0)?, at.point(c1)?, at.point(c2)?, at.point(c3)?];
+    let across_u = 0.5 * (p[0].distance(p[1]) + p[3].distance(p[2]));
+    let across_v = 0.5 * (p[0].distance(p[3]) + p[1].distance(p[2]));
+    let (long, short) = (across_u.max(across_v), across_u.min(across_v));
+    let aspect = if short > 0.0 {
+        long / short
+    } else {
+        f64::INFINITY
+    };
+    let mut smallest = 180.0_f64;
+    for i in 0..4 {
+        let corner = p[i];
+        let (before, after) = (p[(i + 3) % 4], p[(i + 1) % 4]);
+        let (to_before, to_after) = (before - corner, after - corner);
+        if to_before.length() == 0.0 || to_after.length() == 0.0 {
+            continue;
+        }
+        smallest = smallest.min(to_before.angle_between(to_after).to_degrees());
+    }
+    Some((aspect, smallest))
+}
+
+/// Why an area relation may not hold its faces as `after` has them: a face stretched past
+/// `limits.max_aspect_ratio` or pinched under `limits.min_corner_angle_deg` that is
+/// worse off than in `before` (a face drawn past a limit may stay so, or get better).
+/// `None` for the other kinds, and when every face is within bounds.
+pub fn face_limit_problem(
+    relation: &Relation,
+    before: &impl Positions,
+    after: &impl Positions,
+    limits: AreaLimits,
+) -> Option<Message<ReportId>> {
+    if !relation.kind.takes_faces() {
+        return None;
+    }
+    // A shape must get worse by more than rounding to count.
+    const WORSE_BY: f64 = 1e-9;
+    relation.points.chunks_exact(4).find_map(|corners| {
+        let (aspect, angle) = face_shape(after, corners)?;
+        let (aspect_was, angle_was) = face_shape(before, corners).unwrap_or((1.0, 90.0));
+        if aspect > limits.max_aspect_ratio && aspect > aspect_was * (1.0 + WORSE_BY) {
+            return Some(
+                Message::new(report::relations::FACE_TOO_STRETCHED)
+                    .with("face", face_text(corners))
+                    .with("ratio", text_src::numbers::significant(aspect, 3))
+                    .with(
+                        "limit",
+                        text_src::numbers::significant(limits.max_aspect_ratio, 3),
+                    ),
+            );
+        }
+        if angle < limits.min_corner_angle_deg && angle < angle_was - WORSE_BY {
+            return Some(
+                Message::new(report::relations::FACE_TOO_PINCHED)
+                    .with("face", face_text(corners))
+                    .with("angle", text_src::numbers::significant(angle, 3))
+                    .with(
+                        "limit",
+                        text_src::numbers::significant(limits.min_corner_angle_deg, 3),
+                    ),
+            );
+        }
+        None
+    })
+}
+
+/// A face's corners as the messages name it: `(1 2 3 4)`.
+fn face_text(corners: &[VertexId]) -> String {
+    crate::ids::point_list(corners)
+}
+
+/// Why the faces of an area relation cannot have it, if they cannot: a face with fewer
+/// than three corners, a face named twice, or a side projected onto geometry.
+fn face_problem(relation: &Relation, model: &BlockMeshModel) -> Option<Message<ReportId>> {
+    if relation.points.len() % 4 != 0 {
+        return Some(
+            Message::new(report::relations::KIND_TAKES)
+                .with("relation", relation.kind.label())
+                .with_text("picks", relation.kind.takes()),
+        );
+    }
+    let mut seen: Vec<Vec<VertexId>> = Vec::new();
+    for corners in relation.points.chunks(4) {
+        let mut distinct = corners.to_vec();
+        distinct.sort();
+        distinct.dedup();
+        if distinct.len() < 3 {
+            return Some(
+                Message::new(report::relations::FACE_NOT_CLOSED).with("face", face_text(corners)),
+            );
+        }
+        if seen.contains(&distinct) {
+            return Some(Message::new(report::relations::FACE_NAMED_TWICE));
+        }
+        seen.push(distinct);
+        for i in 0..4 {
+            let (a, b) = (corners[i], corners[(i + 1) % 4]);
+            let is_projected = model
+                .find_line_between(a, b)
+                .and_then(|id| model.line(id))
+                .is_some_and(|line| {
+                    matches!(
+                        line.shape,
+                        LineShape::Project(_) | LineShape::ProjectCurve(_)
+                    )
+                });
+            if is_projected {
+                return Some(
+                    Message::new(report::relations::FACE_PROJECTED)
+                        .with("face", face_text(corners)),
+                );
+            }
+        }
+    }
+    None
+}
+
 /// Appends the residuals of `relation` with positions from `at` and lengths divided by
 /// `scale`: [`row_count`] rows, each zero when its part of the relation holds.
 pub fn push_residuals(relation: &Relation, at: &impl Positions, scale: f64, out: &mut Vec<f64>) {
@@ -224,6 +463,31 @@ pub fn worst_residual(relation: &Relation, at: &impl Positions, scale: f64) -> f
 /// True if `relation` holds in `model` (within [`MET_TOLERANCE`]).
 pub fn is_met(relation: &Relation, model: &BlockMeshModel, scale: f64) -> bool {
     worst_residual(relation, model, scale) <= MET_TOLERANCE
+}
+
+/// The angle between edges `one` and `other` (radians, 0 to π): seen from the point they
+/// share, along each edge away from it, as the eye reads it at that corner; between their
+/// own directions if they share none. `None` for an edge without length.
+pub fn angle_between_edges(at: &impl Positions, one: LineId, other: LineId) -> Option<f64> {
+    let model = at.model();
+    let leaving = |id: LineId, from: Option<VertexId>| -> Option<DVec3> {
+        let line = model.line(id)?;
+        let (start, end) = (at.point(line.start)?, at.point(line.end)?);
+        let along = if from == Some(line.end) {
+            start - end
+        } else {
+            end - start
+        };
+        along.try_normalize()
+    };
+    let shared = {
+        let (a, b) = (model.line(one)?, model.line(other)?);
+        [a.start, a.end]
+            .into_iter()
+            .find(|p| *p == b.start || *p == b.end)
+    };
+    let (a, b) = (leaving(one, shared)?, leaving(other, shared)?);
+    Some(a.cross(b).length().atan2(a.dot(b)))
 }
 
 /// The rows of each kind; `None` if the geometry cannot be measured (the caller fills in
@@ -306,6 +570,51 @@ fn compute_residuals(
             out.push(if relation.is_flipped { -along } else { along }.max(0.0));
             return Some(());
         }
+        RelationKind::Distance | RelationKind::DistanceAlong(_) => {
+            let a = point(*relation.points.first()?)?;
+            let b = point(*relation.points.get(1)?)?;
+            let measured = match relation.kind {
+                RelationKind::DistanceAlong(axis) => (b - a)[axis.index()],
+                _ => a.distance(b),
+            };
+            out.push((measured - relation.value) / scale);
+            return Some(());
+        }
+        RelationKind::OnPlane => {
+            let plane = at
+                .model()
+                .settings()
+                .references
+                .iter()
+                .find(|r| relation.plane.as_ref() == Some(&r.name) && r.is_plane())?;
+            let (origin, normal) = (plane.origin(), plane.direction());
+            for id in &relation.points {
+                out.push((point(*id)? - origin).dot(normal) / scale);
+            }
+            return Some(());
+        }
+        RelationKind::FixedArea | RelationKind::EqualArea | RelationKind::AreaRatio => {
+            // Areas are divided by the model's size squared, like lengths by its size.
+            let faces: Vec<&[VertexId]> = relation.points.chunks(4).collect();
+            let area = |corners: &[VertexId]| face_area(at, corners);
+            let square = scale * scale;
+            match relation.kind {
+                RelationKind::FixedArea => {
+                    out.push((area(faces.first()?)? - relation.value) / square)
+                }
+                RelationKind::AreaRatio => {
+                    let (reference, follower) = (area(faces.first()?)?, area(faces.get(1)?)?);
+                    out.push((follower - relation.value * reference) / square);
+                }
+                _ => {
+                    let reference = area(faces.first()?)?;
+                    for corners in &faces[1..] {
+                        out.push((area(corners)? - reference) / square);
+                    }
+                }
+            }
+            return Some(());
+        }
         RelationKind::Midpoint | RelationKind::Coincident => {
             let p = point(*relation.points.first()?)?;
             let edge = *relation.edges.first()?;
@@ -375,14 +684,29 @@ fn compute_residuals(
             }
         }
         RelationKind::FixedLength => out.push((length(first)? - relation.value) / scale),
+        RelationKind::Angle => {
+            out.push(angle_between_edges(at, first, *relation.edges.get(1)?)? - relation.value);
+        }
         RelationKind::FixedRadius => out.push((radius(first)? - relation.value) / scale),
-        RelationKind::Concentric
+        RelationKind::LengthRatio => {
+            let reference = edge_length(at, first)?;
+            for id in others {
+                out.push((edge_length(at, *id)? - relation.value * reference) / scale);
+            }
+        }
+        RelationKind::FixedArea
+        | RelationKind::EqualArea
+        | RelationKind::AreaRatio
+        | RelationKind::Concentric
         | RelationKind::Coradial
         | RelationKind::Midpoint
         | RelationKind::Coincident
         | RelationKind::SymmetricAboutPlane(_)
         | RelationKind::SymmetricAboutEdge
-        | RelationKind::Tangent => unreachable!("answered above"),
+        | RelationKind::Tangent
+        | RelationKind::OnPlane
+        | RelationKind::Distance
+        | RelationKind::DistanceAlong(_) => unreachable!("answered above"),
     }
     Some(())
 }
@@ -478,8 +802,15 @@ pub fn fit_problem(relation: &Relation, model: &BlockMeshModel) -> Option<Messag
     let mut points = relation.points.clone();
     points.sort();
     points.dedup();
-    if edges.len() != relation.edges.len() || points.len() != relation.points.len() {
+    // Faces share corners and a collapsed face repeats one; they are checked as faces.
+    let are_points_twice = points.len() != relation.points.len() && !relation.kind.takes_faces();
+    if edges.len() != relation.edges.len() || are_points_twice {
         return Some(Message::new(report::relations::NAMED_TWICE));
+    }
+    if relation.kind.takes_faces()
+        && let Some(problem) = face_problem(relation, model)
+    {
+        return Some(problem);
     }
     let (n_edges, n_points) = (relation.edges.len(), relation.points.len());
     let wanted = match relation.kind {
@@ -508,7 +839,31 @@ pub fn fit_problem(relation: &Relation, model: &BlockMeshModel) -> Option<Messag
         RelationKind::SymmetricAboutEdge => {
             matches!((n_edges, n_points), (1, 2) | (3, 0)).then_some(())
         }
+        RelationKind::OnPlane => (n_edges == 0 && n_points >= 1).then_some(()),
+        RelationKind::Distance | RelationKind::DistanceAlong(_) => {
+            (n_edges == 0 && n_points == 2).then_some(())
+        }
+        RelationKind::Angle => (n_edges == 2 && n_points == 0).then_some(()),
+        RelationKind::LengthRatio => (n_edges >= 2 && n_points == 0).then_some(()),
+        RelationKind::FixedArea => (n_edges == 0 && n_points == 4).then_some(()),
+        RelationKind::AreaRatio => (n_edges == 0 && n_points == 8).then_some(()),
+        RelationKind::EqualArea => {
+            (n_edges == 0 && n_points >= 8 && n_points % 4 == 0).then_some(())
+        }
     };
+    if relation.kind == RelationKind::OnPlane {
+        let has_plane = model
+            .settings()
+            .references
+            .iter()
+            .any(|r| relation.plane.as_ref() == Some(&r.name) && r.is_plane());
+        if !has_plane {
+            return Some(
+                Message::new(report::relations::PLANE_MISSING)
+                    .with("plane", relation.plane.clone().unwrap_or_default()),
+            );
+        }
+    }
     if wanted.is_none() {
         return Some(
             Message::new(report::relations::KIND_TAKES)
@@ -548,7 +903,9 @@ pub fn fit_problem(relation: &Relation, model: &BlockMeshModel) -> Option<Messag
         }
     }
     let on_curves = match relation.kind {
-        RelationKind::Midpoint | RelationKind::Coincident => &relation.edges[..],
+        RelationKind::Midpoint | RelationKind::Coincident | RelationKind::LengthRatio => {
+            &relation.edges[..]
+        }
         RelationKind::SymmetricAboutPlane(_) => &relation.edges[..],
         RelationKind::SymmetricAboutEdge => &relation.edges[1..],
         _ => &[],
@@ -598,7 +955,14 @@ pub fn fit_problem(relation: &Relation, model: &BlockMeshModel) -> Option<Messag
         }
     }
     let is_value_sensible = match relation.kind {
-        RelationKind::SymmetricAboutPlane(_) => relation.value.is_finite(),
+        RelationKind::SymmetricAboutPlane(_) | RelationKind::DistanceAlong(_) => {
+            relation.value.is_finite()
+        }
+        RelationKind::Angle => {
+            relation.value.is_finite()
+                && relation.value > 0.0
+                && relation.value <= std::f64::consts::PI
+        }
         kind if kind.has_value() => relation.value.is_finite() && relation.value > 0.0,
         _ => true,
     };
@@ -612,6 +976,144 @@ pub fn fit_problem(relation: &Relation, model: &BlockMeshModel) -> Option<Messag
 mod tests {
     use super::*;
     use crate::{Line, ModelCommand, Vertex};
+
+    /// Points at `positions` and edges between them as `lines` gives them (start, end,
+    /// shape); the point ids in order.
+    fn model_with_edges(
+        positions: &[DVec3],
+        lines: &[(usize, usize, LineShape)],
+    ) -> (BlockMeshModel, Vec<VertexId>) {
+        let mut model = BlockMeshModel::new();
+        let mut commands = Vec::new();
+        let mut points = Vec::new();
+        for position in positions {
+            let id = model.allocate_vertex_id();
+            points.push(id);
+            commands.push(ModelCommand::add_vertex(id, Vertex::at(*position)));
+        }
+        for (start, end, shape) in lines {
+            let id = model.allocate_line_id();
+            commands.push(ModelCommand::add_line(
+                id,
+                Line {
+                    start: points[*start],
+                    end: points[*end],
+                    shape: shape.clone(),
+                },
+            ));
+        }
+        crate::History::new()
+            .execute(&mut model, "test", commands)
+            .unwrap();
+        (model, points)
+    }
+
+    #[test]
+    fn flat_faces_with_straight_edges_have_their_exact_area() {
+        let (model, p) = model_with_edges(
+            &[
+                DVec3::ZERO,
+                DVec3::new(2.0, 0.0, 0.0),
+                DVec3::new(2.0, 3.0, 0.0),
+                DVec3::new(0.0, 3.0, 0.0),
+            ],
+            &[],
+        );
+        let area = face_area(&model, &[p[0], p[1], p[2], p[3]]).unwrap();
+        assert!((area - 6.0).abs() < 1e-12, "{area}");
+        // A trapezium, sides 4 and 2 apart by 3: 9; the corner order around either way.
+        let (model, p) = model_with_edges(
+            &[
+                DVec3::ZERO,
+                DVec3::new(4.0, 0.0, 0.0),
+                DVec3::new(3.0, 3.0, 0.0),
+                DVec3::new(1.0, 3.0, 0.0),
+            ],
+            &[],
+        );
+        assert!((face_area(&model, &[p[0], p[1], p[2], p[3]]).unwrap() - 9.0).abs() < 1e-12);
+        assert!((face_area(&model, &[p[3], p[2], p[1], p[0]]).unwrap() - 9.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_quarter_disc_with_an_arc_side_is_within_a_hundred_millionth() {
+        // Corners O, A, B and O again (collapsed): two straight radii and the arc A to B.
+        let middle = DVec3::new(0.5_f64.sqrt(), 0.5_f64.sqrt(), 0.0);
+        let (model, p) = model_with_edges(
+            &[DVec3::ZERO, DVec3::X, DVec3::Y],
+            &[(1, 2, LineShape::ArcThroughPoint(middle))],
+        );
+        let area = face_area(&model, &[p[0], p[1], p[2], p[0]]).unwrap();
+        let exact = std::f64::consts::FRAC_PI_4;
+        assert!(
+            ((area - exact) / exact).abs() < 3e-8,
+            "{area} against {exact}"
+        );
+        // The arc the other way round (its line from B to A) gives the same.
+        let (model, p) = model_with_edges(
+            &[DVec3::ZERO, DVec3::X, DVec3::Y],
+            &[(2, 1, LineShape::ArcThroughPoint(middle))],
+        );
+        let area = face_area(&model, &[p[0], p[1], p[2], p[0]]).unwrap();
+        assert!(((area - exact) / exact).abs() < 3e-8, "{area}");
+    }
+
+    #[test]
+    fn a_twisted_face_is_measured_on_its_curved_surface() {
+        // The bilinear surface z = u v over the unit square: area 1.2807892718...
+        let (model, p) = model_with_edges(
+            &[DVec3::ZERO, DVec3::X, DVec3::new(1.0, 1.0, 1.0), DVec3::Y],
+            &[],
+        );
+        let area = face_area(&model, &[p[0], p[1], p[2], p[3]]).unwrap();
+        assert!((area - 1.280_789_271_8).abs() < 1e-6, "{area}");
+    }
+
+    #[test]
+    fn edge_lengths_follow_the_course_and_shapes_measure_distortion() {
+        let middle = DVec3::new(0.5_f64.sqrt(), 0.5_f64.sqrt(), 0.0);
+        let (model, _) = model_with_edges(
+            &[DVec3::X, DVec3::Y, DVec3::ZERO],
+            &[
+                (0, 1, LineShape::ArcThroughPoint(middle)),
+                (2, 0, LineShape::Straight),
+                (2, 1, LineShape::Spline(vec![DVec3::new(0.0, 0.5, 0.1)])),
+            ],
+        );
+        let lines: Vec<LineId> = model.iter_lines().map(|(id, _)| id).collect();
+        let arc = edge_length(&model, lines[0]).unwrap();
+        assert!((arc - std::f64::consts::FRAC_PI_2).abs() < 1e-12, "{arc}");
+        assert_eq!(edge_length(&model, lines[1]), Some(1.0));
+        assert_eq!(
+            edge_length(&model, lines[2]),
+            None,
+            "a spline is not measured"
+        );
+
+        let (model, p) = model_with_edges(
+            &[
+                DVec3::ZERO,
+                DVec3::new(1000.0, 0.0, 0.0),
+                DVec3::new(1000.0, 0.001, 0.0),
+                DVec3::new(0.0, 0.001, 0.0),
+            ],
+            &[],
+        );
+        let (aspect, angle) = face_shape(&model, &[p[0], p[1], p[2], p[3]]).unwrap();
+        assert!((aspect - 1.0e6).abs() < 1e-3, "{aspect}");
+        assert!((angle - 90.0).abs() < 1e-9);
+        let (model, p) = model_with_edges(
+            &[
+                DVec3::ZERO,
+                DVec3::X,
+                DVec3::new(1.1, 0.1, 0.0),
+                DVec3::new(0.1, 0.1, 0.0),
+            ],
+            &[],
+        );
+        let (_, angle) = face_shape(&model, &[p[0], p[1], p[2], p[3]]).unwrap();
+        assert!((angle - 45.0).abs() < 1e-9, "{angle}");
+    }
 
     /// Points at `positions` and straight lines between consecutive pairs.
     fn model_with_lines(positions: &[DVec3]) -> (BlockMeshModel, Vec<LineId>) {

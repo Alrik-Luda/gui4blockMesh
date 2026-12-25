@@ -1,4 +1,4 @@
-//! The Create menu: vertices, edges, faces and blocks, the Edit block window, joining
+//! The Create menu: vertices, edges, faces and blocks, the block editor, joining
 //! automatically and extruding; and deleting.
 
 use super::*;
@@ -171,7 +171,7 @@ fn alt_b_without_a_selection_makes_a_box_in_the_default_patch_and_opens_its_cell
     assert_eq!(
         app.block_window.as_ref().map(|w| w.block),
         Some(id),
-        "the Edit block window opens on it"
+        "the block editor opens on it"
     );
     assert_eq!(app.selection.explicit(ElementKind::Block).len(), 1);
     assert_eq!(app.mouse_tool, MouseTool::Select, "B alone is box select");
@@ -451,7 +451,7 @@ fn e_extrudes_the_picked_face_into_a_block_whose_outer_face_takes_its_patch() {
     assert_eq!(all.faces.len(), 6);
     let heights: Vec<f64> = outer[0].iter().map(|v| position_of(&app, *v).z).collect();
     assert!(heights.iter().all(|z| *z > 10.0 * mm && *z == heights[0]));
-    assert!(app.block_window.is_some());
+    assert!(app.extrude_window.is_some(), "the Extrude dialog opens");
     assert_eq!(
         app.history.labels().last().map(Message::resolve).as_deref(),
         Some("Extrude faces")
@@ -515,6 +515,12 @@ fn a_block_extruded_from_a_graded_one_takes_its_grading_and_a_new_ratio_carries_
         "the new block takes the grading of the shared edges"
     );
 
+    let first = app
+        .extrude_window
+        .as_ref()
+        .expect("the Extrude dialog")
+        .blocks[0];
+    app.open_block_window_on(first);
     let window = app
         .block_window
         .clone()
@@ -646,6 +652,12 @@ fn segments_refining_one_wall_carry_over_reversed_where_a_neighbour_runs_the_oth
     let at = free_spot(&app);
     press_with_cursor_at(&ctx, &mut app, 10, at, egui::Key::E, egui::Modifiers::NONE);
     assert_eq!(n_blocks(&app), 2);
+    let first = app
+        .extrude_window
+        .as_ref()
+        .expect("the Extrude dialog")
+        .blocks[0];
+    app.open_block_window_on(first);
     let new_id = app.block_window.as_ref().unwrap().block;
 
     let old = app.document().unwrap().model.block(old_id).unwrap().clone();
@@ -707,7 +719,7 @@ fn segments_refining_one_wall_carry_over_reversed_where_a_neighbour_runs_the_oth
 }
 
 #[test]
-fn the_depth_of_an_extrusion_can_be_typed_in_the_edit_block_window() {
+fn the_extrude_dialog_types_the_depth_and_the_cells_along_the_extrusion() {
     let ctx = egui::Context::default();
     let mut app = app_with_open_fixture(&ctx);
     let mm = 1e-3;
@@ -720,10 +732,9 @@ fn the_depth_of_an_extrusion_can_be_typed_in_the_edit_block_window() {
     let at = free_spot(&app);
     press_with_cursor_at(&ctx, &mut app, 10, at, egui::Key::E, egui::Modifiers::NONE);
     let extrusion = app
-        .block_window
-        .as_ref()
-        .and_then(|w| w.extrusion.clone())
-        .expect("the window offers the depth");
+        .extrude_window
+        .clone()
+        .expect("the Extrude dialog opens");
     assert_eq!(extrusion.copies.len(), 4);
     let first_depth =
         crate::editing::extrude::current_depth(&app.document().unwrap().model, &extrusion.copies)
@@ -752,18 +763,24 @@ fn the_depth_of_an_extrusion_can_be_typed_in_the_edit_block_window() {
     tap_and_wait(&ctx, &mut app, 300, egui::Key::Z, egui::Modifiers::COMMAND);
     assert!(all_at(heights(&app), 35.0), "one step back");
     run_frames_from(&ctx, &mut app, 400, 2);
-    let shown = app
-        .block_window
-        .as_ref()
-        .unwrap()
-        .extrusion
-        .as_ref()
-        .unwrap()
-        .typed;
+    let shown = app.extrude_window.as_ref().unwrap().typed;
     assert!(
         (shown - 25.0).abs() < 1e-9,
         "the field follows the undo: {shown}"
     );
+    // The cells along the extrusion.
+    app.set_extrusion_cells(7);
+    let model = &app.document().unwrap().model;
+    let block = model
+        .iter_blocks()
+        .find(|(_, b)| b.vertices == extrusion.blocks[0])
+        .unwrap()
+        .1;
+    assert!(block.cells.contains(&7), "{:?}", block.cells);
+    // Another pick closes the dialog.
+    app.selection.clear();
+    run_frames_from(&ctx, &mut app, 500, 2);
+    assert!(app.extrude_window.is_none());
 }
 
 #[test]
@@ -817,4 +834,35 @@ fn deleting_a_loose_vertex_or_nothing_selected() {
     assert_eq!(element_counts(&app).0, n_points);
     assert_eq!(n_blocks(&app), 1, "the block is untouched");
     assert!(!app.is_action_enabled(InputAction::DeleteSelection));
+}
+
+#[test]
+fn a_pointer_lost_inside_the_view_still_places_where_it_was_but_not_once_it_is_elsewhere() {
+    let ctx = egui::Context::default();
+    let mut app = app_with_open_fixture(&ctx);
+    let at = free_spot(&app);
+    run_frame_with(&ctx, &mut app, 10, vec![egui::Event::PointerMoved(at)]);
+    assert!(app.pointer_in_pane.is_some());
+    // egui loses the pointer (as seen on Windows): the place in the view is kept.
+    run_frame_with(&ctx, &mut app, 11, vec![egui::Event::PointerGone]);
+    assert!(app.pointer_in_pane.is_none());
+    app.handle_action(InputAction::CreateVertex, &ctx);
+    let (_, position) = newest_point(&app);
+    assert!(
+        (screen_of(&app, position) - at).length() < 0.5,
+        "under where the cursor was"
+    );
+    // Over the menu bar the pointer is known to be elsewhere: the focus point again.
+    app.selection.clear();
+    run_frame_with(
+        &ctx,
+        &mut app,
+        12,
+        vec![egui::Event::PointerMoved(egui::pos2(5.0, 5.0))],
+    );
+    run_frame_with(&ctx, &mut app, 13, vec![]);
+    app.handle_action(InputAction::CreateVertex, &ctx);
+    let (_, position) = newest_point(&app);
+    let focus = app.panes.main().world_target;
+    assert!(position.distance(focus) < 1e-12 * (1.0 + focus.length()));
 }

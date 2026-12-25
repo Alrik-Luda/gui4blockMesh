@@ -14,7 +14,8 @@ use mesh_model::{
     Block, BlockMeshModel, GradingEntry, HEX_EDGE_CORNERS, HEX_FACE_CORNERS, VertexId,
 };
 
-use super::surface::{CoonsPatch, Polyline, blocks_by_face, face_key};
+use super::surface::{blocks_by_face, face_key};
+use mesh_model::{CoonsPatch, Polyline};
 
 /// Most points along one grid line within one cell, to follow curved faces.
 const MAX_STEPS_PER_CELL: usize = 8;

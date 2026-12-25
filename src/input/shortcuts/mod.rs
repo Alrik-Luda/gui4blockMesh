@@ -37,6 +37,17 @@ pub enum EdgeShapeChoice {
     Project,
 }
 
+/// Which plane is the work plane, as a menu item sets it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkPlaneChoice {
+    /// No work plane.
+    Off,
+    /// The world plane normal to axis 0, 1 or 2 (YZ, ZX, XY), through the origin.
+    World(usize),
+    /// The picked reference plane.
+    PickedPlane,
+}
+
 /// A user intent produced by a key press or a menu click.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputAction {
@@ -118,6 +129,9 @@ pub enum InputAction {
     LockPlane(Axis),
     /// In a transform tool: move the pivot instead of the selection, or back (`P`).
     TogglePivotEditing,
+    /// In a transform tool: work in the picked face's, plane's or edge's local frame, or in
+    /// world coordinates again (`L`).
+    ToggleLocalFrame,
     /// In a transform tool or an Assign window: go into its dialog at the first field, or
     /// out of it (`Tab`).
     FocusToolDialog,
@@ -144,11 +158,25 @@ pub enum InputAction {
     CreateBlock,
     /// Grow a block out of each picked face, along its normal (`E`).
     ExtrudeFaces,
-    /// Open the Edit block window (cell counts, grading, region) on the selected block.
+    /// Open the Revolve dialog: sweep the picked faces about an axis (`Shift+E`).
+    RevolveFaces,
+    /// Open the Reference geometry dialog: a plane or axis from what is picked.
+    ReferenceGeometry,
+    /// Open or close the Variables dialog.
+    Variables,
+    /// Set the work plane new geometry goes on, or switch it off.
+    SetWorkPlane(WorkPlaneChoice),
+    /// Look straight at the work plane, orthographic, its axes right and up.
+    LookAtWorkPlane,
+    /// Move the picked points onto the picked reference plane or the work plane.
+    SnapToPlane,
+    /// Snap the picked points onto a reference plane and keep them on it.
+    LockToPlane,
+    /// Open the block editor (cell counts, grading, region) on the selected block.
     EditBlock,
-    /// Open the Edit edge window (the grading of one edge) on the selected edge.
+    /// Open the edge editor (the grading of one edge) on the selected edge.
     EditEdge,
-    /// Open the Edit face window (patch, cell counts and grading of its two directions) on
+    /// Open the face editor (patch, cell counts and grading of its two directions) on
     /// the selected face.
     EditFace,
     /// Open the Replicate window in one of its modes.
@@ -260,7 +288,8 @@ impl InputAction {
         match self {
             InputAction::LockAxis(_)
             | InputAction::LockPlane(_)
-            | InputAction::TogglePivotEditing => KeyScope::TransformTools,
+            | InputAction::TogglePivotEditing
+            | InputAction::ToggleLocalFrame => KeyScope::TransformTools,
             InputAction::AssignToTarget
             | InputAction::UnassignSelection
             | InputAction::NewTarget => KeyScope::AssignWindows,
@@ -279,9 +308,7 @@ impl InputAction {
             InputAction::ShowHistory => 13,
             InputAction::DeleteSelection => 24,
             InputAction::Replicate(_) | InputAction::MergePoints => 23,
-            InputAction::ToggleSubdivideTool
-            | InputAction::JoinBlocks
-            | InputAction::SplitPlane => 27,
+            InputAction::JoinBlocks | InputAction::SplitPlane => 27,
             InputAction::InsertTemplate
             | InputAction::ReorderVertices
             | InputAction::ReorderVerticesAdvanced => 28,
@@ -293,7 +320,9 @@ impl InputAction {
             | InputAction::ResetView
             | InputAction::ZoomIn
             | InputAction::ZoomOut => 3,
-            InputAction::SetStandardView(_) | InputAction::RollView(_) => 4,
+            InputAction::SetStandardView(_)
+            | InputAction::RollView(_)
+            | InputAction::LookAtWorkPlane => 4,
             InputAction::ToggleQuadView
             | InputAction::ToggleProjection
             | InputAction::ToggleRotationLock
@@ -303,6 +332,7 @@ impl InputAction {
             | InputAction::ToggleDivisions
             | InputAction::ToggleOrigin
             | InputAction::ToggleWorldAxes
+            | InputAction::SetWorkPlane(_)
             | InputAction::ToggleRegionColours
             | InputAction::ToggleRelationMarks => 6,
             InputAction::ToggleGeometry | InputAction::ShowGeometry => 30,
@@ -315,7 +345,9 @@ impl InputAction {
             | InputAction::ToggleScaleTool => 14,
             InputAction::LockAxis(_) => 15,
             InputAction::LockPlane(_) => 16,
-            InputAction::TogglePivotEditing | InputAction::FocusToolDialog => 17,
+            InputAction::TogglePivotEditing
+            | InputAction::ToggleLocalFrame
+            | InputAction::FocusToolDialog => 17,
             InputAction::ToggleAssignPatch
             | InputAction::ToggleAssignRegion
             | InputAction::EditNonConformalCouples => 18,
@@ -326,7 +358,13 @@ impl InputAction {
             | InputAction::CreateEdge
             | InputAction::CreateFace
             | InputAction::CreateBlock => 20,
-            InputAction::ExtrudeFaces => 21,
+            InputAction::ToggleSubdivideTool
+            | InputAction::ExtrudeFaces
+            | InputAction::RevolveFaces
+            | InputAction::ReferenceGeometry
+            | InputAction::Variables
+            | InputAction::SnapToPlane
+            | InputAction::LockToPlane => 21,
             InputAction::EditBlock => 22,
             InputAction::ToggleAutoJoin => 23,
             InputAction::ShowPreferences => 26,
@@ -348,8 +386,9 @@ impl InputAction {
 
 /// The menus of the menu bar, in order; every entry names one of them. File:
 /// files. Edit: how the program works (undo, history, settings), not the mesh. View: how the
-/// model is shown. Mesh: one-shot actions on the mesh (Create, Extrude, the Edit and Assign
-/// windows, Delete). Tools: modes that stay until left, in families (Selection, Transform).
+/// model is shown. Mesh: what builds and changes the mesh (Create; Shape, Pattern and Assign,
+/// the rows of the side panel's Tool section; the Edit windows, Delete). Tools: the rows
+/// Select and Transform.
 /// Help: the documentation.
 pub const MENU_TITLES: [LabelId; 6] = [
     labels::menu::FILE,
@@ -577,6 +616,13 @@ pub const MENU_ENTRIES: &[MenuEntry] = &[
         labels::menu::view::BOTTOM,
     ),
     sub_entry(
+        InputAction::LookAtWorkPlane,
+        "view.work_plane_view",
+        labels::menu::VIEW,
+        labels::menu::DEFAULT_CAMERA_ANGLES,
+        labels::menu::view::WORK_PLANE_VIEW,
+    ),
+    sub_entry(
         InputAction::RollView(RollDirection::Clockwise),
         "view.turn_clockwise",
         labels::menu::VIEW,
@@ -655,6 +701,41 @@ pub const MENU_ENTRIES: &[MenuEntry] = &[
         "display.world_axes",
         labels::menu::VIEW,
         labels::menu::display::WORLD_AXES,
+    ),
+    sub_entry(
+        InputAction::SetWorkPlane(WorkPlaneChoice::Off),
+        "view.work_plane_off",
+        labels::menu::VIEW,
+        labels::menu::WORK_PLANE,
+        labels::menu::work_plane::OFF,
+    ),
+    sub_entry(
+        InputAction::SetWorkPlane(WorkPlaneChoice::World(2)),
+        "view.work_plane_xy",
+        labels::menu::VIEW,
+        labels::menu::WORK_PLANE,
+        labels::menu::work_plane::XY,
+    ),
+    sub_entry(
+        InputAction::SetWorkPlane(WorkPlaneChoice::World(0)),
+        "view.work_plane_yz",
+        labels::menu::VIEW,
+        labels::menu::WORK_PLANE,
+        labels::menu::work_plane::YZ,
+    ),
+    sub_entry(
+        InputAction::SetWorkPlane(WorkPlaneChoice::World(1)),
+        "view.work_plane_zx",
+        labels::menu::VIEW,
+        labels::menu::WORK_PLANE,
+        labels::menu::work_plane::ZX,
+    ),
+    sub_entry(
+        InputAction::SetWorkPlane(WorkPlaneChoice::PickedPlane),
+        "view.work_plane_picked",
+        labels::menu::VIEW,
+        labels::menu::WORK_PLANE,
+        labels::menu::work_plane::PICKED,
     ),
     entry(
         InputAction::ToggleRegionColours,
@@ -797,11 +878,86 @@ pub const MENU_ENTRIES: &[MenuEntry] = &[
         labels::menu::CREATE,
         labels::menu::create::BLOCK,
     ),
-    entry(
+    // The rows of the side panel's Tool section, by the same names and in the same order.
+    sub_entry(
+        InputAction::ToggleSubdivideTool,
+        "mesh.subdivide",
+        labels::menu::MESH,
+        labels::tools::SHAPE,
+        labels::tools::SUBDIVIDE,
+    ),
+    sub_entry(
         InputAction::ExtrudeFaces,
         "create.extrude",
         labels::menu::MESH,
-        labels::menu::create::EXTRUDE,
+        labels::tools::SHAPE,
+        labels::tools::EXTRUDE,
+    ),
+    sub_entry(
+        InputAction::RevolveFaces,
+        "create.revolve",
+        labels::menu::MESH,
+        labels::tools::SHAPE,
+        labels::tools::REVOLVE,
+    ),
+    sub_entry(
+        InputAction::Replicate(ReplicateKind::Mirror),
+        "mesh.mirror",
+        labels::menu::MESH,
+        labels::tools::PATTERN,
+        labels::tools::MIRROR,
+    ),
+    sub_entry(
+        InputAction::Replicate(ReplicateKind::Linear),
+        "mesh.linear_pattern",
+        labels::menu::MESH,
+        labels::tools::PATTERN,
+        labels::tools::LINEAR,
+    ),
+    sub_entry(
+        InputAction::Replicate(ReplicateKind::Polar),
+        "mesh.polar_pattern",
+        labels::menu::MESH,
+        labels::tools::PATTERN,
+        labels::tools::POLAR,
+    ),
+    sub_entry(
+        InputAction::ToggleAssignPatch,
+        "mesh.assign_patch",
+        labels::menu::MESH,
+        labels::tools::ASSIGN,
+        labels::tools::PATCH,
+    ),
+    sub_entry(
+        InputAction::ToggleAssignRegion,
+        "mesh.assign_region",
+        labels::menu::MESH,
+        labels::tools::ASSIGN,
+        labels::tools::REGION,
+    ),
+    entry(
+        InputAction::ReferenceGeometry,
+        "mesh.reference_geometry",
+        labels::menu::MESH,
+        labels::menu::mesh::REFERENCE_GEOMETRY,
+    ),
+    entry(
+        InputAction::Variables,
+        "mesh.variables",
+        labels::menu::MESH,
+        labels::menu::mesh::VARIABLES,
+    ),
+    entry(
+        InputAction::SnapToPlane,
+        "mesh.snap_to_plane",
+        labels::menu::MESH,
+        labels::menu::mesh::SNAP_TO_PLANE,
+    ),
+    entry(
+        InputAction::LockToPlane,
+        "mesh.lock_to_plane",
+        labels::menu::MESH,
+        labels::menu::mesh::LOCK_TO_PLANE,
     ),
     entry(
         InputAction::EditElement,
@@ -897,20 +1053,6 @@ pub const MENU_ENTRIES: &[MenuEntry] = &[
         labels::menu::RELATIONS,
         labels::menu::mesh::UNLOCK,
     ),
-    sub_entry(
-        InputAction::ToggleAssignPatch,
-        "mesh.assign_patch",
-        labels::menu::MESH,
-        labels::tools::ASSIGN,
-        labels::tools::PATCH,
-    ),
-    sub_entry(
-        InputAction::ToggleAssignRegion,
-        "mesh.assign_region",
-        labels::menu::MESH,
-        labels::tools::ASSIGN,
-        labels::tools::REGION,
-    ),
     entry(
         InputAction::EditNonConformalCouples,
         "mesh.non_conformal_couples",
@@ -934,27 +1076,6 @@ pub const MENU_ENTRIES: &[MenuEntry] = &[
         "assign.new",
         labels::menu::MESH,
         labels::menu::assign::NEW,
-    ),
-    sub_entry(
-        InputAction::Replicate(ReplicateKind::Mirror),
-        "mesh.mirror",
-        labels::menu::MESH,
-        labels::tools::PATTERN,
-        labels::tools::MIRROR,
-    ),
-    sub_entry(
-        InputAction::Replicate(ReplicateKind::Linear),
-        "mesh.linear_pattern",
-        labels::menu::MESH,
-        labels::tools::PATTERN,
-        labels::tools::LINEAR,
-    ),
-    sub_entry(
-        InputAction::Replicate(ReplicateKind::Polar),
-        "mesh.polar_pattern",
-        labels::menu::MESH,
-        labels::tools::PATTERN,
-        labels::tools::POLAR,
     ),
     entry(
         InputAction::MergePoints,
@@ -1047,13 +1168,6 @@ pub const MENU_ENTRIES: &[MenuEntry] = &[
         labels::tools::SCALE,
     ),
     sub_entry(
-        InputAction::ToggleSubdivideTool,
-        "mesh.subdivide",
-        labels::menu::TOOLS,
-        labels::tools::TRANSFORM,
-        labels::tools::SUBDIVIDE,
-    ),
-    sub_entry(
         InputAction::LockAxis(Axis::X),
         "transform.lock_x",
         labels::menu::TOOLS,
@@ -1101,6 +1215,13 @@ pub const MENU_ENTRIES: &[MenuEntry] = &[
         labels::menu::TOOLS,
         labels::tools::TRANSFORM,
         labels::tools::PIVOT,
+    ),
+    sub_entry(
+        InputAction::ToggleLocalFrame,
+        "transform.local_coordinates",
+        labels::menu::TOOLS,
+        labels::tools::TRANSFORM,
+        labels::menu::transform::LOCAL_COORDINATES,
     ),
     sub_entry(
         InputAction::FocusToolDialog,
@@ -1247,5 +1368,37 @@ mod tests {
                 entry.id
             );
         }
+    }
+
+    #[test]
+    fn the_mesh_menu_has_the_tool_rows_of_the_side_panel() {
+        use labels::tools;
+        let mut rows: Vec<(LabelId, Vec<LabelId>)> = Vec::new();
+        for entry in MENU_ENTRIES {
+            let Some(row) = entry.submenu else { continue };
+            if entry.menu_path.0 != labels::menu::MESH
+                || ![tools::SHAPE, tools::PATTERN, tools::ASSIGN].contains(&row)
+            {
+                continue;
+            }
+            match rows.last_mut() {
+                Some((last, items)) if *last == row => items.push(entry.menu_path.1),
+                _ => rows.push((row, vec![entry.menu_path.1])),
+            }
+        }
+        assert_eq!(
+            rows,
+            [
+                (
+                    tools::SHAPE,
+                    vec![tools::SUBDIVIDE, tools::EXTRUDE, tools::REVOLVE]
+                ),
+                (
+                    tools::PATTERN,
+                    vec![tools::MIRROR, tools::LINEAR, tools::POLAR]
+                ),
+                (tools::ASSIGN, vec![tools::PATCH, tools::REGION]),
+            ]
+        );
     }
 }

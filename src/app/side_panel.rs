@@ -44,18 +44,69 @@ pub(super) enum DockedDialog {
     Project,
     /// Edit patch.
     Patch,
+    /// Extrude (right after an extrusion).
+    Extrude,
+    /// Revolve.
+    Revolve,
+    /// Reference geometry.
+    References,
+    /// Variables.
+    Variables,
+    /// Geometry surfaces.
+    Geometry,
+    /// Templates.
+    Templates,
+    /// Reorder vertices.
+    Reorder,
+    /// New patch group.
+    NewGroup,
+    /// The open step of the step tree.
+    Step,
 }
 
 impl DockedDialog {
     /// Every dialog, in no particular order.
-    const ALL: [DockedDialog; 6] = [
+    pub(super) const ALL: [DockedDialog; 15] = [
+        DockedDialog::Extrude,
+        DockedDialog::Revolve,
+        DockedDialog::References,
+        DockedDialog::Variables,
+        DockedDialog::Geometry,
+        DockedDialog::Templates,
+        DockedDialog::Reorder,
+        DockedDialog::NewGroup,
         DockedDialog::Replicate,
         DockedDialog::Merge,
         DockedDialog::Split,
         DockedDialog::Couples,
         DockedDialog::Project,
         DockedDialog::Patch,
+        DockedDialog::Step,
     ];
+
+    /// True for the dialogs of a tool, which Leave tool (`Esc`) closes and which close one
+    /// another when one opens, also while floating. The others (Extrude, Project edges,
+    /// Edit patch, Geometry, New patch group) stay until closed. Every dialog says so here,
+    /// once: a new one cannot be forgotten.
+    pub(super) fn is_tool(self) -> bool {
+        match self {
+            DockedDialog::Replicate
+            | DockedDialog::Merge
+            | DockedDialog::Split
+            | DockedDialog::Couples
+            | DockedDialog::Revolve
+            | DockedDialog::References
+            | DockedDialog::Variables
+            | DockedDialog::Templates
+            | DockedDialog::Reorder
+            | DockedDialog::Step => true,
+            DockedDialog::Extrude
+            | DockedDialog::Project
+            | DockedDialog::Patch
+            | DockedDialog::Geometry
+            | DockedDialog::NewGroup => false,
+        }
+    }
 }
 
 /// Draws a dialog: docked, its contents under a header with its `title` and a close button
@@ -73,21 +124,7 @@ pub(super) fn dialog_frame<R>(
     frame_with_close(ctx, dock, title, id, Some(is_open), anchor, add)
 }
 
-/// [`dialog_frame`] for a tool's options, which close with the tool, not on their own: no
-/// close button, docked or floating.
-pub(super) fn tool_window_frame<R>(
-    ctx: &egui::Context,
-    dock: Option<&mut egui::Ui>,
-    title: impl Into<String>,
-    id: egui::Id,
-    anchor: egui::Align2,
-    add: impl FnOnce(&mut egui::Ui) -> R,
-) -> Option<R> {
-    frame_with_close(ctx, dock, title, id, None, anchor, add)
-}
-
-/// The frame of [`dialog_frame`] and [`tool_window_frame`]: a close button only with
-/// `is_open`.
+/// The frame of [`dialog_frame`]: a close button only with `is_open`.
 fn frame_with_close<R>(
     ctx: &egui::Context,
     dock: Option<&mut egui::Ui>,
@@ -99,12 +136,7 @@ fn frame_with_close<R>(
 ) -> Option<R> {
     let title = title.into();
     match dock {
-        Some(ui) => {
-            // Docked, no dialog has a close button: tools close with their tool, the others
-            // with their own Cancel or Close.
-            let inner = docked_frame(ui, id, &title, add);
-            Some(inner)
-        }
+        Some(ui) => Some(docked_frame(ui, id, &title, is_open, add)),
         None => {
             let offset = if anchor == egui::Align2::CENTER_CENTER {
                 egui::Vec2::ZERO
@@ -129,17 +161,19 @@ fn frame_with_close<R>(
 /// Draws a tool's options: docked, plainly in `dock` (the panel's Tool section); floating,
 /// as a popup at `place` over the view, as before the side panel. `help` is what F1 over it
 /// opens.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn tool_frame<R>(
     ctx: &egui::Context,
     dock: Option<&mut egui::Ui>,
     id: egui::Id,
     place: Option<egui::Rect>,
     title: &str,
+    is_open: &mut bool,
     help: text_src::HelpId,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> Option<R> {
     match dock {
-        Some(ui) => Some(docked_frame(ui, id, title, |ui| {
+        Some(ui) => Some(docked_frame(ui, id, title, Some(is_open), |ui| {
             crate::ui::help::window_area(ui, help);
             ui.spacing_mut().item_spacing.y = 3.0;
             add(ui)
@@ -154,7 +188,7 @@ pub(super) fn tool_frame<R>(
                         .multiply_with_opacity(0.95)
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 3.0;
-                            ui.label(egui::RichText::new(title).strong());
+                            title_row(ui, egui::RichText::new(title).strong(), Some(is_open));
                             add(ui)
                         })
                         .inner
@@ -165,12 +199,13 @@ pub(super) fn tool_frame<R>(
     }
 }
 
-/// The frame every dialog has in the side panel: a group box with the title, a line under
-/// it, then the content.
+/// The frame every dialog has in the side panel: a group box with the title (and a close
+/// button with `is_open`), a line under it, then the content.
 fn docked_frame<R>(
     ui: &mut egui::Ui,
     id: egui::Id,
     title: &str,
+    is_open: Option<&mut bool>,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     ui.push_id(id, |ui| {
@@ -178,13 +213,32 @@ fn docked_frame<R>(
             .inner_margin(egui::Margin::same(8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(egui::RichText::new(title).strong().size(15.0));
+                title_row(ui, egui::RichText::new(title).strong().size(15.0), is_open);
                 ui.separator();
                 add(ui)
             })
             .inner
     })
     .inner
+}
+
+/// A dialog's title, with a close button at the right end when `is_open` is given; the
+/// button sets it to false.
+fn title_row(ui: &mut egui::Ui, title: egui::RichText, is_open: Option<&mut bool>) {
+    ui.horizontal(|ui| {
+        ui.label(title);
+        if let Some(is_open) = is_open {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button("×")
+                    .help(text_src::help::side_panel::CLOSE)
+                    .clicked()
+                {
+                    *is_open = false;
+                }
+            });
+        }
+    });
 }
 
 impl ViewportApp {
@@ -195,7 +249,7 @@ impl ViewportApp {
     }
 
     /// True if `dialog` is open.
-    fn is_dialog_open(&self, dialog: DockedDialog) -> bool {
+    pub(super) fn is_dialog_open(&self, dialog: DockedDialog) -> bool {
         match dialog {
             DockedDialog::Replicate => self.replicate_window.is_some(),
             DockedDialog::Merge => self.merge_window.is_some(),
@@ -203,11 +257,20 @@ impl ViewportApp {
             DockedDialog::Couples => self.couples_window.is_some(),
             DockedDialog::Project => self.edge_tools.project_window.is_some(),
             DockedDialog::Patch => self.patching.editor.is_some(),
+            DockedDialog::Extrude => self.extrude_window.is_some(),
+            DockedDialog::Revolve => self.revolve_window.is_some(),
+            DockedDialog::References => self.reference_window.is_some(),
+            DockedDialog::Variables => self.is_variables_window_open,
+            DockedDialog::Geometry => self.is_geometry_window_open,
+            DockedDialog::Templates => self.template_window.is_some(),
+            DockedDialog::Reorder => self.reorder_window.is_some(),
+            DockedDialog::NewGroup => self.patching.new_group.is_some(),
+            DockedDialog::Step => self.step_tree.open.is_some(),
         }
     }
 
     /// Closes `dialog`, dropping its edits as Cancel does.
-    fn close_dialog(&mut self, dialog: DockedDialog) {
+    pub(super) fn close_dialog(&mut self, dialog: DockedDialog) {
         match dialog {
             DockedDialog::Replicate => self.replicate_window = None,
             DockedDialog::Merge => self.merge_window = None,
@@ -215,6 +278,15 @@ impl ViewportApp {
             DockedDialog::Couples => self.couples_window = None,
             DockedDialog::Project => self.edge_tools.project_window = None,
             DockedDialog::Patch => self.patching.editor = None,
+            DockedDialog::Extrude => self.extrude_window = None,
+            DockedDialog::Revolve => self.revolve_window = None,
+            DockedDialog::References => self.reference_window = None,
+            DockedDialog::Variables => self.is_variables_window_open = false,
+            DockedDialog::Geometry => self.is_geometry_window_open = false,
+            DockedDialog::Templates => self.template_window = None,
+            DockedDialog::Reorder => self.reorder_window = None,
+            DockedDialog::NewGroup => self.patching.new_group = None,
+            DockedDialog::Step => self.step_tree.open = None,
         }
     }
 
@@ -248,12 +320,21 @@ impl ViewportApp {
     pub(super) fn show_dialogs(&mut self, ctx: &egui::Context, mut dock: Option<&mut egui::Ui>) {
         self.keep_one_dialog();
         self.sync_grading_preview(ctx);
+        self.show_step_dialog(ctx, dock.as_deref_mut());
+        self.show_extrude_window(ctx, dock.as_deref_mut());
+        self.show_revolve_window(ctx, dock.as_deref_mut());
+        self.show_reference_window(ctx, dock.as_deref_mut());
+        self.show_variables_window(ctx, dock.as_deref_mut());
         self.show_replicate_window(ctx, dock.as_deref_mut());
         self.show_merge_window(ctx, dock.as_deref_mut());
         self.show_split_window(ctx, dock.as_deref_mut());
         self.show_couples_window(ctx, dock.as_deref_mut());
         self.show_project_window(ctx, dock.as_deref_mut());
         self.show_patch_editor(ctx, dock.as_deref_mut());
+        self.show_geometry_window(ctx, dock.as_deref_mut());
+        self.show_template_window(ctx, dock.as_deref_mut());
+        self.show_reorder_window(ctx, dock.as_deref_mut());
+        self.show_new_group_window(ctx, dock.as_deref_mut());
         if let Some(ui) = dock.as_deref_mut()
             && self.relations.window.is_some()
         {
@@ -324,7 +405,7 @@ impl ViewportApp {
         let (faces, faces_on) = filter(Some(ElementKind::Face));
         let (blocks, blocks_on) = filter(Some(ElementKind::Block));
         let is_pivot = self.transform.is_pivot_editing;
-        let rows: [(LabelId, Vec<ToolButton>); 6] = [
+        let rows: [(LabelId, Vec<ToolButton>); 7] = [
             (
                 labels::tools::SELECTION_MODE,
                 vec![
@@ -383,10 +464,26 @@ impl ViewportApp {
                         InputAction::ToggleScaleTool,
                         tool == MouseTool::Scale,
                     ),
+                ],
+            ),
+            // Actions that build or split blocks; no pivot, unlike the transform tools.
+            (
+                labels::tools::SHAPE,
+                vec![
                     (
                         labels::tools::SUBDIVIDE,
                         InputAction::ToggleSubdivideTool,
                         tool == MouseTool::Subdivide,
+                    ),
+                    (
+                        labels::tools::EXTRUDE,
+                        InputAction::ExtrudeFaces,
+                        self.is_action_selected(InputAction::ExtrudeFaces),
+                    ),
+                    (
+                        labels::tools::REVOLVE,
+                        InputAction::RevolveFaces,
+                        self.is_action_selected(InputAction::RevolveFaces),
                     ),
                 ],
             ),
@@ -493,7 +590,7 @@ impl ViewportApp {
             .size_range(SIDE_PANEL_WIDTHS)
             .show(ui, |ui| {
                 crate::ui::help::panel_area(ui, text_src::help::side_panel::WINDOW);
-                egui::ScrollArea::vertical()
+                let shown = egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.add_space(4.0);
@@ -514,8 +611,44 @@ impl ViewportApp {
                             }
                         }
                         self.show_element_section(&ctx, ui);
+                        self.show_inventory_section(&ctx, ui);
                     });
+                self.side_panel_scroll_id = Some(shown.id);
             });
         true
+    }
+}
+
+#[cfg(test)]
+mod docked_dialog_tests {
+    use super::DockedDialog;
+
+    /// Every variant, by a match the compiler keeps complete: a new dialog must be added
+    /// here, and then the test fails until it is in [`DockedDialog::ALL`] too.
+    fn number(dialog: DockedDialog) -> usize {
+        match dialog {
+            DockedDialog::Replicate => 0,
+            DockedDialog::Merge => 1,
+            DockedDialog::Split => 2,
+            DockedDialog::Couples => 3,
+            DockedDialog::Project => 4,
+            DockedDialog::Patch => 5,
+            DockedDialog::Extrude => 6,
+            DockedDialog::Revolve => 7,
+            DockedDialog::References => 8,
+            DockedDialog::Variables => 9,
+            DockedDialog::Geometry => 10,
+            DockedDialog::Templates => 11,
+            DockedDialog::Reorder => 12,
+            DockedDialog::NewGroup => 13,
+            DockedDialog::Step => 14,
+        }
+    }
+
+    #[test]
+    fn every_dialog_is_listed_once() {
+        let mut numbers: Vec<usize> = DockedDialog::ALL.into_iter().map(number).collect();
+        numbers.sort_unstable();
+        assert_eq!(numbers, (0..15).collect::<Vec<_>>());
     }
 }

@@ -8,6 +8,7 @@ tip: Pick an STL or OBJ file: it becomes a triSurface entry. A file from outside
 ## window
 title: Geometry
 tip: The geometry surfaces of the dictionary, each shown or hidden
+needs: The file of the surface, and a name that is free.
 
 The Geometry window lists the surfaces of the dictionary's
 [[help::glossary::GEOMETRY|geometry]] entries: shapes such as a box, sphere, cylinder or

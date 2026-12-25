@@ -131,6 +131,10 @@ Block shape `{shape}` is not supported (only `hex`); the entry was skipped.
 A block uses the deprecated plain `nx ny nz` density; it is written as `(nx ny nz)` on
 export.
 
+## count_decimal
+Block {block} has a cell count that is a decimal number, which blockMesh refuses; it was
+rounded to a whole number.
+
 ## block_unreadable
 Block {block} could not be read (corners, cell counts or grading are malformed); it was
 skipped.
@@ -219,3 +223,12 @@ it is ESI OpenFOAM's name; OpenFOAM 14 has mapped (from another patch) and mappe
 
 ## instead_mapped_mixed
 it is a boundary condition, not a patch type; use mapped or mappedWall as the patch type
+
+## variables_read
+count: n
+one: Read {n} variable. It is written back at the top of the dictionary and used again where it gives a point's coordinate or a cell count; elsewhere its value is written.
+other: Read {n} variables. They are written back at the top of the dictionary and used again where they give a point's coordinate or a cell count; elsewhere their values are written.
+
+## edge_repeated
+A second curved edge between points {first} and {second} was left out; blockMesh allows one
+edge between two points and refuses the file otherwise. The first is kept.

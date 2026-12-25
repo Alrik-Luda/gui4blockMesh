@@ -8,6 +8,7 @@
 //! written to the dictionary; appearance, view, navigation and keys are the user's alone.
 
 use crate::ui::help::HelpHover;
+use crate::ui::number_field::{FieldVariables, NumberField};
 use mesh_model::Scaling;
 use project_storage::{
     DialectSetting, GIZMO_SCALE_RANGE, INTERFACE_SCALE_RANGE, OrbitModeSetting,
@@ -209,6 +210,12 @@ pub(super) fn apply_page_as_default(
             if let Some(digits) = project.significant_digits {
                 user.units.significant_digits = digits;
             }
+            if let Some(value) = project.exports_numbers_only {
+                user.units.exports_numbers_only = value;
+            }
+            if let Some(value) = project.exports_without_comments {
+                user.units.exports_without_comments = value;
+            }
             if let Some(dialect) = project.dialect {
                 user.dialect = dialect;
             }
@@ -226,11 +233,20 @@ pub(super) fn apply_page_as_default(
             if let Some(value) = project.has_live_check {
                 user.editing.has_live_check = value;
             }
+            if let Some(value) = project.applies_typed_at_once {
+                user.editing.applies_typed_at_once = value;
+            }
             if let Some(cells) = project.default_block_cells {
                 user.editing.default_block_cells = cells;
             }
             if let Some(value) = project.relation_conflicts {
                 user.editing.relation_conflicts = value;
+            }
+            if let Some(value) = project.max_face_aspect_ratio {
+                user.editing.max_face_aspect_ratio = value;
+            }
+            if let Some(value) = project.min_face_corner_angle {
+                user.editing.min_face_corner_angle = value;
             }
         }
         _ => {}
@@ -244,6 +260,8 @@ pub(super) fn clear_page(tab: PreferencesTab, project: &mut ProjectOverrides) {
             project.display_unit = None;
             project.write_back_unit = None;
             project.significant_digits = None;
+            project.exports_numbers_only = None;
+            project.exports_without_comments = None;
             project.dialect = None;
         }
         PreferencesTab::Editing => {
@@ -251,8 +269,11 @@ pub(super) fn clear_page(tab: PreferencesTab, project: &mut ProjectOverrides) {
             project.merges_coincident_points = None;
             project.anchors_placed_points = None;
             project.has_live_check = None;
+            project.applies_typed_at_once = None;
             project.default_block_cells = None;
             project.relation_conflicts = None;
+            project.max_face_aspect_ratio = None;
+            project.min_face_corner_angle = None;
         }
         _ => {}
     }
@@ -410,14 +431,36 @@ impl ViewportApp {
         }
     }
 
-    /// How an export writes: loose geometry as the export dialog left it, the write-back
-    /// unit and the significant digits in force.
+    /// How an export writes: loose geometry and expressions as the export dialog left them,
+    /// the write-back unit and the significant digits in force.
     pub(super) fn export_options(&self) -> dialects::ExportOptions {
         dialects::ExportOptions {
             scaling: self.write_back_scaling(),
             keeps_loose_geometry: self.keeps_loose_geometry,
             significant_digits: Some(self.significant_digits()),
+            leaves_comments_out: self
+                .exports_without_comments
+                .unwrap_or_else(|| self.exports_without_comments()),
+            evaluates_expressions: self
+                .evaluates_expressions
+                .unwrap_or_else(|| self.exports_numbers_only()),
         }
+    }
+
+    /// True to export numbers only, without the variables, unless the Export dialog says
+    /// otherwise.
+    pub(super) fn exports_numbers_only(&self) -> bool {
+        self.project_overrides
+            .exports_numbers_only
+            .unwrap_or(self.session.settings().units.exports_numbers_only)
+    }
+
+    /// True to export without the program's own comments (steps, relations, locks, loose
+    /// geometry), unless the Export dialog says otherwise.
+    pub(super) fn exports_without_comments(&self) -> bool {
+        self.project_overrides
+            .exports_without_comments
+            .unwrap_or(self.session.settings().units.exports_without_comments)
     }
 
     /// Significant digits of written coordinates.
@@ -448,6 +491,14 @@ impl ViewportApp {
             .unwrap_or(self.session.settings().editing.anchors_placed_points)
     }
 
+    /// True if a value typed in a transform tool's dialog applies when its field is left;
+    /// false to keep typed values until Apply.
+    pub(super) fn applies_typed_at_once(&self) -> bool {
+        self.project_overrides
+            .applies_typed_at_once
+            .unwrap_or(self.session.settings().editing.applies_typed_at_once)
+    }
+
     /// True to run the check on every change while dragging.
     pub(super) fn has_live_check(&self) -> bool {
         self.project_overrides
@@ -460,6 +511,31 @@ impl ViewportApp {
         self.project_overrides
             .relation_conflicts
             .unwrap_or(self.session.settings().editing.relation_conflicts)
+    }
+
+    /// How far the area relations may reshape a face, in force for the open project.
+    pub(super) fn area_limits(&self) -> mesh_model::AreaLimits {
+        // With the tree on, the relations keep the limits they were made with.
+        if self.has_step_tree {
+            return mesh_model::AreaLimits::default();
+        }
+        self.preferred_area_limits()
+    }
+
+    /// The limits a new relation of areas gets.
+    pub(super) fn preferred_area_limits(&self) -> mesh_model::AreaLimits {
+        let user = &self.session.settings().editing;
+        let project = &self.project_overrides;
+        project_storage::EditingPreferences {
+            max_face_aspect_ratio: project
+                .max_face_aspect_ratio
+                .unwrap_or(user.max_face_aspect_ratio),
+            min_face_corner_angle: project
+                .min_face_corner_angle
+                .unwrap_or(user.min_face_corner_angle),
+            ..project_storage::EditingPreferences::default()
+        }
+        .area_limits()
     }
 
     /// Cells per direction of a new block where no neighbour decides.
@@ -477,6 +553,37 @@ impl ViewportApp {
             .appearance
             .gizmo_scale
             .clamp(*GIZMO_SCALE_RANGE.start(), *GIZMO_SCALE_RANGE.end())
+    }
+
+    /// Metres per unit of expressions and variables: the dictionary's own unit, as they are
+    /// written into it (`L 2;` in a file in mm is 2 mm), whatever unit is shown.
+    pub(super) fn expression_factor(&self) -> f64 {
+        self.document.as_ref().map_or(1.0, |document| {
+            dialects::openfoam14::metres_per_dictionary_unit(&document.model.settings().scaling)
+        })
+    }
+
+    /// Works the variables out if they changed since the last time.
+    pub(super) fn work_out_variables(&mut self) {
+        let variables = self
+            .document
+            .as_ref()
+            .map_or(&[][..], |d| d.model.settings().variables.as_slice());
+        if self.variable_values.0 != variables {
+            let values = crate::editing::variables::variable_values(variables).unwrap_or_default();
+            self.variable_values = (variables.to_vec(), values);
+        }
+    }
+
+    /// What number fields need to read an expression: the values of the model's variables
+    /// and the units.
+    pub(super) fn field_variables(&self) -> FieldVariables {
+        let values = self.variable_values.1.clone();
+        FieldVariables {
+            values,
+            metres_per_dictionary_unit: self.expression_factor(),
+            metres_per_shown_unit: self.metres_per_unit(),
+        }
     }
 
     /// Metres per display unit: the display unit's, or the dictionary's when it shows the
@@ -517,7 +624,7 @@ impl ViewportApp {
             let problem = self
                 .session
                 .update_editing_preferences(|p| p.closes_automatically = is_on);
-            self.reports.extend(problem);
+            self.settle_save(report::program::SETTINGS_NOT_SAVED, problem);
         }
         let message_id = if is_on {
             report::preferences::CLOSING_ON
@@ -535,7 +642,7 @@ impl ViewportApp {
             p.orbit_mode = orbit_setting_of(orbit_mode);
             p.up_axis = up_axis_setting_of(axis);
         });
-        self.reports.extend(problem);
+        self.settle_save(report::program::SETTINGS_NOT_SAVED, problem);
         self.notices.post(
             Severity::Note,
             Message::new(report::view::UP_AXIS).with(
@@ -558,7 +665,7 @@ impl ViewportApp {
             let problem = self
                 .session
                 .update_settings(|stored| stored.units.display = unit);
-            self.reports.extend(problem);
+            self.settle_save(report::program::SETTINGS_NOT_SAVED, problem);
         }
     }
 
@@ -705,10 +812,68 @@ impl ViewportApp {
                                 &mut project.significant_digits,
                                 |ui, digits| {
                                     ui.add(
-                                        egui::DragValue::new(digits)
+                                        NumberField::new(digits)
                                             .range(SIGNIFICANT_DIGITS_RANGE)
                                             .speed(0.1),
                                     );
+                                },
+                            );
+                            ui.end_row();
+                            ui.label(text_src::label(labels::preferences::VARIABLES_ON_EXPORT))
+                                .help(help::preferences::VARIABLES_ON_EXPORT);
+                            overridable(
+                                ui,
+                                has_project,
+                                &mut user.units.exports_numbers_only,
+                                &mut project.exports_numbers_only,
+                                |ui, numbers_only| {
+                                    let name = |numbers_only: bool| {
+                                        text_src::label(if numbers_only {
+                                            labels::preferences::EXPORT_NUMBERS_ONLY
+                                        } else {
+                                            labels::preferences::EXPORT_WITH_VARIABLES
+                                        })
+                                    };
+                                    egui::ComboBox::from_id_salt("variables_on_export")
+                                        .selected_text(name(*numbers_only))
+                                        .show_ui(ui, |ui| {
+                                            for value in [false, true] {
+                                                ui.selectable_value(
+                                                    numbers_only,
+                                                    value,
+                                                    name(value),
+                                                );
+                                            }
+                                        });
+                                },
+                            );
+                            ui.end_row();
+                            ui.label(text_src::label(labels::preferences::COMMENTS_ON_EXPORT))
+                                .help(help::preferences::COMMENTS_ON_EXPORT);
+                            overridable(
+                                ui,
+                                has_project,
+                                &mut user.units.exports_without_comments,
+                                &mut project.exports_without_comments,
+                                |ui, without_comments| {
+                                    let name = |without_comments: bool| {
+                                        text_src::label(if without_comments {
+                                            labels::preferences::EXPORT_WITHOUT_COMMENTS
+                                        } else {
+                                            labels::preferences::EXPORT_WITH_COMMENTS
+                                        })
+                                    };
+                                    egui::ComboBox::from_id_salt("comments_on_export")
+                                        .selected_text(name(*without_comments))
+                                        .show_ui(ui, |ui| {
+                                            for value in [false, true] {
+                                                ui.selectable_value(
+                                                    without_comments,
+                                                    value,
+                                                    name(value),
+                                                );
+                                            }
+                                        });
                                 },
                             );
                             ui.end_row();
@@ -766,7 +931,7 @@ impl ViewportApp {
                             ui.end_row();
                             ui.label(text_src::label(labels::preferences::AUTOSAVE_EVERY));
                             ui.add(
-                                egui::DragValue::new(&mut user.autosave_interval_seconds)
+                                NumberField::new(&mut user.autosave_interval_seconds)
                                     .range(30..=3600)
                                     .speed(5.0)
                                     .suffix(" s"),
@@ -774,7 +939,7 @@ impl ViewportApp {
                             ui.end_row();
                             ui.label(text_src::label(labels::preferences::UNDO_STEPS_KEPT));
                             ui.add(
-                                egui::DragValue::new(&mut user.history_limit)
+                                NumberField::new(&mut user.history_limit)
                                     .range(10..=10_000)
                                     .speed(1.0),
                             );
@@ -1005,6 +1170,21 @@ impl ViewportApp {
                                 },
                             );
                             ui.end_row();
+                            ui.label(text_src::label(labels::preferences::TYPED_TOOL_VALUES))
+                                .help(help::preferences::TYPED_TOOL_VALUES);
+                            overridable(
+                                ui,
+                                has_project,
+                                &mut user.editing.applies_typed_at_once,
+                                &mut project.applies_typed_at_once,
+                                |ui, value| {
+                                    ui.checkbox(
+                                        value,
+                                        text_src::label(labels::preferences::APPLY_AT_ONCE),
+                                    );
+                                },
+                            );
+                            ui.end_row();
                             ui.label(text_src::label(labels::preferences::CELLS_OF_NEW_BLOCK))
                                 .help(help::preferences::CELLS_OF_NEW_BLOCK);
                             overridable(
@@ -1013,9 +1193,7 @@ impl ViewportApp {
                                 &mut user.editing.default_block_cells,
                                 &mut project.default_block_cells,
                                 |ui, value| {
-                                    ui.add(
-                                        egui::DragValue::new(value).range(1..=10_000).speed(0.25),
-                                    );
+                                    ui.add(NumberField::new(value).range(1..=10_000).speed(0.25));
                                 },
                             );
                             ui.end_row();
@@ -1037,6 +1215,44 @@ impl ViewportApp {
                                                 ui.selectable_value(value, choice, choice.label());
                                             }
                                         });
+                                },
+                            );
+                            ui.end_row();
+                            ui.label(text_src::label(
+                                labels::preferences::FACE_ASPECT_RATIO_LIMIT,
+                            ))
+                            .help(help::preferences::FACE_ASPECT_RATIO_LIMIT);
+                            overridable(
+                                ui,
+                                has_project,
+                                &mut user.editing.max_face_aspect_ratio,
+                                &mut project.max_face_aspect_ratio,
+                                |ui, value| {
+                                    ui.add(
+                                        NumberField::new(value)
+                                            .range(2..=1_000_000)
+                                            .speed(1.0)
+                                            .suffix(":1"),
+                                    );
+                                },
+                            );
+                            ui.end_row();
+                            ui.label(text_src::label(
+                                labels::preferences::FACE_CORNER_ANGLE_LIMIT,
+                            ))
+                            .help(help::preferences::FACE_CORNER_ANGLE_LIMIT);
+                            overridable(
+                                ui,
+                                has_project,
+                                &mut user.editing.min_face_corner_angle,
+                                &mut project.min_face_corner_angle,
+                                |ui, value| {
+                                    ui.add(
+                                        NumberField::new(value)
+                                            .range(0..=89)
+                                            .speed(0.25)
+                                            .suffix("°"),
+                                    );
                                 },
                             );
                             ui.end_row();
@@ -1070,7 +1286,7 @@ impl ViewportApp {
         let problem = self
             .session
             .update_viewport_preferences(|p| p.navigation = preset.to_setting());
-        self.reports.extend(problem);
+        self.settle_save(report::program::SETTINGS_NOT_SAVED, problem);
         let matching = preset.matching_keymap();
         if self.keymap.preset() == KeymapPreset::Custom {
             self.notices.post(
@@ -1106,7 +1322,7 @@ impl ViewportApp {
             user.viewport.up_axis = up_axis_setting_of(self.panes.main().up_axis);
         }
         let problem = self.session.update_settings(|stored| *stored = user);
-        self.reports.extend(problem);
+        self.settle_save(report::program::SETTINGS_NOT_SAVED, problem);
         if history_limit != before.history_limit {
             self.history.set_limit(history_limit);
         }

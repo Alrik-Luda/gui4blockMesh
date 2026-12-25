@@ -1,6 +1,6 @@
 # Picture captions
 
-The captions of the pictures in the generated `docs/user/tools.md`, one per picture, named
+The captions of the pictures in the generated `docs/user/en/tools.md`, one per picture, named
 after its file in `docs/user/images` with `_` for `-`. `src/user_docs.rs` looks them up by
 the picture's name and checks that every caption has its picture.
 
@@ -18,6 +18,12 @@ The History window
 
 ## files_recovery
 Restoring unexported work
+
+## step_tree
+A pattern of blocks and the steps it was made with
+
+## step_tree_opened
+An opened dictionary with one block suppressed
 
 ## view_opened
 A dictionary opened, with a point under the pointer
@@ -52,6 +58,12 @@ Box select
 ## transform_move
 The move tool
 
+## transform_move_apply
+With Typed tool values: apply at once switched off, typed values wait in their fields for Apply
+
+## transform_pivot
+Transform mode Pivot: the move dialog places the pivot, with Move to origin
+
 ## transform_rotate_locked
 The rotate tool, locked to z
 
@@ -70,6 +82,27 @@ A new block and the block editor
 ## create_extrude
 Faces extruded
 
+## work_plane
+A reference plane turned 30° about x as the work plane: its grid, with every fifth line stronger and its axes strongest
+
+## view_quad_plane
+The quad view with the Top pane showing reference plane Plane1 straight on, chosen from the menu of the pane's name
+
+## dimensions
+Driving dimensions in the view: a distance across the first block, its length along x, and the angle at the taper's corner; double-click a value to change it
+
+## transform_local
+The move tool in local coordinates on a slanted face: the gizmo along the face's own axes, its y on the normal, the pivot at the face's centre
+
+## work_plane_view
+View > Default camera angles > Work plane: looking straight at the tilted work plane, orthographic, with its axes right and up
+
+## reference_geometry
+The Reference geometry dialog with an outlet face picked: an offset plane previewed, and an axis made before along x
+
+## create_revolve
+The outlet's faces about to be revolved a quarter turn in three segments; their bottom edge is on the axis, so the blocks are wedges
+
 ## edit_block
 Edit block with segments
 
@@ -78,6 +111,12 @@ A count changed and not applied yet: the view previews it, Apply and Cancel wait
 
 ## element_point
 The Element section with a point picked: its position and what it is part of
+
+## inventory_by_type
+The Inventory by type, with the list of points opened at the point just picked
+
+## inventory_tree
+The Inventory by hierarchy: the way from the region through a block, a face and an edge to the point just picked
 
 ## edit_face
 Edit face
@@ -133,6 +172,9 @@ The Non-conformal couples window
 ## tools_replicate_polar
 Pattern, polar
 
+## tools_pattern_cells_differ
+A mirror whose copy would meet the core on a face with other cell counts: the three ways on
+
 ## tools_merge_points
 Merge points
 
@@ -177,3 +219,6 @@ The Help window
 
 ## help_report_explanation
 The explanation of a report
+
+## variables
+The Variables dialog with two numbers and an expression, and a corner of the outlet picked: its x given by the variable L

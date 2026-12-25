@@ -59,6 +59,7 @@ use std::collections::BTreeMap;
 use glam::DVec3;
 
 use super::Relation;
+
 use super::measure::{Positions, direction_between, push_residuals, row_count};
 use crate::curve::{handle_points, with_handle_moved};
 use crate::element::LineShape;
@@ -211,7 +212,7 @@ pub struct Problem<'a> {
     pub goals: Vec<Goal<'a>>,
     /// What may move; everything else stays as the model has it.
     pub unknowns: Vec<Unknown>,
-    /// The model's size ([`super::measure::model_scale`]).
+    /// The model's size ([`crate::model_scale`]).
     pub scale: f64,
 }
 
@@ -824,8 +825,9 @@ fn squared_norm(values: &[f64]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::super::RelationKind;
-    use super::super::measure::{is_met, model_scale};
+    use super::super::measure::is_met;
     use super::*;
+    use crate::model_scale;
     use crate::{Line, ModelCommand, Vertex};
 
     /// Points at `positions`, straight lines between consecutive pairs.

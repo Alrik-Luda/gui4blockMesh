@@ -98,20 +98,22 @@ impl std::error::Error for SurfaceFileError {}
 /// apart by content), `obj`.
 pub const READABLE_EXTENSIONS: [&str; 3] = ["stl", "stlb", "obj"];
 
-/// Reads the surface file at `path`, by its extension (any letter case).
+/// The extension of the surface file at `path`, lower case, if it is one that is read
+/// (any letter case). The file itself is read by the caller, which may touch files; this
+/// crate only reads bytes ([`read_surface_bytes`]).
 ///
 /// # Errors
-/// [`SurfaceFileError`] if the file cannot be read, has another format or is malformed.
-pub fn read_surface_file(path: &Path) -> Result<SurfaceFile, SurfaceFileError> {
+/// [`SurfaceFileError::UnsupportedFormat`] for another extension or none.
+pub fn readable_extension(path: &Path) -> Result<String, SurfaceFileError> {
     let extension = path
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
-    if !READABLE_EXTENSIONS.contains(&extension.as_str()) {
-        return Err(SurfaceFileError::UnsupportedFormat(extension));
+    if READABLE_EXTENSIONS.contains(&extension.as_str()) {
+        Ok(extension)
+    } else {
+        Err(SurfaceFileError::UnsupportedFormat(extension))
     }
-    let bytes = std::fs::read(path).map_err(|e| SurfaceFileError::Io(e.to_string()))?;
-    read_surface_bytes(&extension, &bytes)
 }
 
 /// Reads the content of a surface file whose extension is `extension` (lower case, without
@@ -144,26 +146,19 @@ mod tests {
 
     #[test]
     fn the_extension_picks_the_reader_whatever_its_case() {
-        let folder = std::env::temp_dir()
-            .join("geometry_surface_file_tests")
-            .join(std::process::id().to_string());
-        std::fs::create_dir_all(&folder).unwrap();
-        let obj = folder.join("Tri.OBJ");
-        std::fs::write(&obj, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
-        let read = read_surface_file(&obj).unwrap();
+        let extension = readable_extension(Path::new("/case/Tri.OBJ")).unwrap();
+        assert_eq!(extension, "obj");
+        let read = read_surface_bytes(&extension, b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
         assert_eq!(read.format, SurfaceFormat::Obj);
         assert_eq!(read.surface.n_triangles(), 1);
-        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]
-    fn other_formats_and_missing_files_are_errors_that_say_why() {
-        let vtk = read_surface_file(Path::new("/nowhere/curve.vtk")).unwrap_err();
+    fn other_formats_are_errors_that_say_why() {
+        let vtk = readable_extension(Path::new("/nowhere/curve.vtk")).unwrap_err();
         assert_eq!(vtk, SurfaceFileError::UnsupportedFormat("vtk".into()));
         assert!(vtk.to_string().contains("`.vtk` files are not read yet"));
-        let missing = read_surface_file(Path::new("/nowhere/cone.obj")).unwrap_err();
-        assert!(matches!(missing, SurfaceFileError::Io(_)));
-        let bare = read_surface_file(Path::new("/nowhere/cone")).unwrap_err();
+        let bare = readable_extension(Path::new("/nowhere/cone")).unwrap_err();
         assert!(bare.to_string().contains("without an extension"));
     }
 }

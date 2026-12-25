@@ -7,6 +7,7 @@
 //! a [`PatchType`] (in metres) when applied.
 
 use crate::ui::help::HelpHover;
+use crate::ui::number_field::{FieldUnit, number_text_field};
 use glam::DVec3;
 use mesh_model::{CoupleTransform, MappedCoupling, MappedOffset, PatchType};
 
@@ -216,12 +217,17 @@ pub(super) fn parse_vector(
     Ok(DVec3::from_array(values) * factor)
 }
 
-/// A row of three number fields.
+/// A row of three number fields: lengths, unless `unit` is empty.
 pub(super) fn vector_row(ui: &mut egui::Ui, label: &str, text: &mut VectorText, unit: &str) {
     ui.horizontal(|ui| {
         ui.label(label);
+        let kind = if unit.is_empty() {
+            FieldUnit::Plain
+        } else {
+            FieldUnit::Length
+        };
         for value in text.iter_mut() {
-            ui.add(egui::TextEdit::singleline(value).desired_width(NUMBER_WIDTH));
+            number_text_field(ui, value, NUMBER_WIDTH, kind);
         }
         if !unit.is_empty() {
             ui.label(unit);
@@ -380,9 +386,7 @@ impl TransformFields {
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.has_angle, text_src::label(labels::common::ANGLE));
                     if self.has_angle {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.angle).desired_width(NUMBER_WIDTH),
-                        );
+                        number_text_field(ui, &mut self.angle, NUMBER_WIDTH, FieldUnit::Plain);
                         ui.label("°");
                     } else {
                         ui.label(
@@ -719,9 +723,7 @@ impl TypeFields {
             if self.is_offset_normal {
                 ui.horizontal(|ui| {
                     ui.label(text_src::label(labels::patch_editor::DISTANCE));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.distance).desired_width(NUMBER_WIDTH),
-                    );
+                    number_text_field(ui, &mut self.distance, NUMBER_WIDTH, FieldUnit::Length);
                     ui.label(unit);
                 });
                 ui.label(

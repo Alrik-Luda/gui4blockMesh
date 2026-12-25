@@ -39,3 +39,11 @@ The original has {comments}. Comments are not kept yet, so the exported file has
 ## comments_dropped_backup
 The original has {comments}. Comments are not kept yet, so the exported file has none. They
 stay in the backup.
+
+## evaluate_expressions
+Write numbers only, without the {variables}
+
+## steps_kept
+count: n
+one: {n} step is kept as comments: blockMesh ignores them, gui4blockMesh reads them back.
+other: {n} steps are kept as comments: blockMesh ignores them, gui4blockMesh reads them back.

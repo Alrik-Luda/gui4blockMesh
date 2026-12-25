@@ -325,8 +325,8 @@ Click a report to select its element and bring it into view.
 
 ## template
 title: Template
-tip: A ready-made mesh such as a channel, pipe or O-grid, filled in with your sizes
+tip: A ready-made mesh such as a channel or an O-grid, filled in with your sizes
 
 A template builds a complete set of blocks with patches from a few sizes that you type in:
-a box, a channel, O-grids, a pipe or an axisymmetric wedge. The result is an ordinary mesh
+a box, a channel, O-grids or an axisymmetric wedge. The result is an ordinary mesh
 that you can then edit like any other.

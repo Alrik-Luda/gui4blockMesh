@@ -3,7 +3,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::StoreError;
-use crate::autosave::{AutosaveFile, RecoveryOffer};
+use crate::autosave::AutosaveFile;
 use crate::io::{read_ron, remove_file, write_ron_atomic};
 use crate::paths::{ProjectId, StoreRoot};
 use crate::records::{ProjectRecord, RecentProjects, UserSettings};
@@ -106,27 +106,5 @@ impl ProjectStore {
     /// [`StoreError::Io`] if the file exists but cannot be deleted.
     pub fn discard_autosave(&self, id: &ProjectId) -> Result<(), StoreError> {
         remove_file(&self.root.autosave_file(id))
-    }
-
-    /// Looks for a leftover autosave when a project opens.
-    ///
-    /// `current_fingerprint` is the fingerprint of the dictionary on disk now (`None` if the
-    /// project has no file). It is compared with the one the autosave started from.
-    ///
-    /// # Errors
-    /// See [`StoreError`]; on `Corrupt` the broken autosave is already moved aside, so the
-    /// caller can simply carry on without recovery.
-    pub fn check_recovery(
-        &self,
-        id: &ProjectId,
-        current_fingerprint: Option<&str>,
-    ) -> Result<RecoveryOffer, StoreError> {
-        Ok(match self.read_autosave(id)? {
-            None => RecoveryOffer::Nothing,
-            Some(autosave) => RecoveryOffer::Available {
-                saved_unix_seconds: autosave.saved_unix_seconds,
-                dict_changed_since: autosave.base_fingerprint.as_deref() != current_fingerprint,
-            },
-        })
     }
 }

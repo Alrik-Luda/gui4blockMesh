@@ -17,6 +17,18 @@ pub fn rect_centre(rect: egui::Rect) -> DVec2 {
     DVec2::new(f64::from(rect.center().x), f64::from(rect.center().y))
 }
 
+/// The distance on screen from `p` to the segment from `a` to `b` (to `a` if the segment
+/// has no length): how near the pointer is to a drawn line, for every hover and pick.
+pub fn distance_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
+    let along = b - a;
+    let length_sq = along.length_sq();
+    if length_sq <= f32::EPSILON {
+        return p.distance(a);
+    }
+    let t = ((p - a).dot(along) / length_sq).clamp(0.0, 1.0);
+    p.distance(a + along * t)
+}
+
 /// Where `world_point` shows in a pane drawn in `rect` with `camera`, in egui points; `None`
 /// behind the near plane. The one projection the overlays (handles, guides, marks, glyphs)
 /// draw with, instead of each spelling it out again.

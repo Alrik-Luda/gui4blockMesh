@@ -232,6 +232,9 @@ pub struct Selection {
     /// Picked control points of curved edges. They are no model points: a
     /// transform moves them inside their edge's shape.
     control_points: BTreeSet<ControlPoint>,
+    /// Picked reference planes and axes, by name. They are no model points: a move or a
+    /// rotation carries them, a scale leaves them.
+    references: BTreeSet<String>,
     /// When each explicit element was picked (a counter), by kind rank and key; pruned to
     /// the explicit elements whenever points are recomputed.
     picked_at: BTreeMap<(usize, Vec<VertexId>), u64>,
@@ -241,7 +244,9 @@ pub struct Selection {
 
 impl PartialEq for Selection {
     fn eq(&self, other: &Self) -> bool {
-        self.explicit == other.explicit && self.control_points == other.control_points
+        self.explicit == other.explicit
+            && self.control_points == other.control_points
+            && self.references == other.references
     }
 }
 
@@ -287,9 +292,32 @@ impl Selection {
         &self.points
     }
 
-    /// True if nothing is selected (no point and no control point).
+    /// True if nothing is selected (no point, control point or reference).
     pub fn is_empty(&self) -> bool {
-        self.points.is_empty() && self.control_points.is_empty()
+        self.points.is_empty() && self.control_points.is_empty() && self.references.is_empty()
+    }
+
+    /// The picked reference planes and axes, by name.
+    pub fn references(&self) -> &BTreeSet<String> {
+        &self.references
+    }
+
+    /// Makes the reference `name` the whole selection (a plain click on it).
+    pub fn replace_reference(&mut self, name: &str) {
+        self.clear();
+        self.references.insert(name.to_string());
+    }
+
+    /// `Shift` + click on a reference: takes it out if picked, else picks it.
+    pub fn toggle_reference(&mut self, name: &str) {
+        if !self.references.remove(name) {
+            self.references.insert(name.to_string());
+        }
+    }
+
+    /// Keeps only the picked references `keep` accepts (after a delete or a rename).
+    pub fn retain_references(&mut self, keep: impl Fn(&str) -> bool) {
+        self.references.retain(|name| keep(name));
     }
 
     /// The picked control points of curved edges.
@@ -369,6 +397,7 @@ impl Selection {
         self.explicit = Default::default();
         self.points.clear();
         self.control_points.clear();
+        self.references.clear();
         self.picked_at.clear();
     }
 
@@ -376,6 +405,7 @@ impl Selection {
     pub fn replace_all(&mut self, kind: ElementKind, elements: &[Vec<VertexId>]) {
         self.explicit = Default::default();
         self.control_points.clear();
+        self.references.clear();
         self.explicit[rank(kind)] = elements.iter().map(|e| element_key(e)).collect();
         self.update_points();
         for element in elements {

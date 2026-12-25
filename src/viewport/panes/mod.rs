@@ -18,9 +18,13 @@
 //! pan and zoom. Rotating a side pane shown alone hands over to the 3D pane
 //! ([`ViewPanes::hand_over_to_main`]), unless the user keeps side views fixed.
 //!
+//! Each side pane shows a [`SideView`]: a standard view (Top, Front, Right to start with) or
+//! a view straight onto a plane (the work plane or a reference plane), chosen from the menu
+//! of its label. Aligning the side panes turns each back to its own view.
+//!
 //! The panes also run the animated camera moves ([`CameraTransition`]), one per pane.
 
-use glam::DVec2;
+use glam::{DVec2, DVec3};
 
 use super::camera::transition::CameraTransition;
 use super::camera::{CameraState, OrbitMode, Projection, StandardView, UpAxis};
@@ -67,6 +71,39 @@ impl PaneId {
     }
 }
 
+/// What a side pane looks along.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SideView {
+    /// A standard view.
+    Standard(StandardView),
+    /// Straight onto a plane: the work plane (`name` `None`) or the reference plane `name`,
+    /// with the screen's right and up and the way toward the eye as the plane placed them
+    /// last ([`ViewPanes::set_side_view`] places them again when the plane moves).
+    Plane {
+        /// The reference plane's name; `None` for the work plane.
+        name: Option<String>,
+        /// Screen right.
+        right: DVec3,
+        /// Screen up.
+        up: DVec3,
+        /// From the plane toward the eye.
+        back: DVec3,
+    },
+}
+
+impl SideView {
+    /// Turns `camera` to this view, orthographic.
+    fn apply(&self, camera: &mut CameraState) {
+        camera.projection = Projection::Orthographic;
+        match self {
+            SideView::Standard(view) => camera.set_standard_view(*view),
+            SideView::Plane {
+                right, up, back, ..
+            } => camera.set_view_axes(*right, *up, *back),
+        }
+    }
+}
+
 /// How the viewport is divided.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaneLayout {
@@ -91,6 +128,8 @@ pub struct ViewPanes {
     active: PaneId,
     /// True while the side panes still need fitting to the model in their own size.
     are_sides_unfitted: bool,
+    /// What each side pane shows, by [`PaneId::index`] (the 3D pane's entry is unused).
+    side_views: [SideView; 4],
 }
 
 impl ViewPanes {
@@ -109,6 +148,8 @@ impl ViewPanes {
             layout: PaneLayout::Single(PaneId::Main),
             active: PaneId::Main,
             are_sides_unfitted: true,
+            side_views: PaneId::ALL
+                .map(|pane| SideView::Standard(pane.side_view().unwrap_or(StandardView::Front))),
         };
         panes.reset_sides();
         panes
@@ -232,11 +273,7 @@ impl ViewPanes {
     pub fn align_sides(&mut self) {
         for pane in [PaneId::Top, PaneId::Front, PaneId::Right] {
             self.finish_move(pane);
-            let camera = &mut self.cameras[pane.index()];
-            camera.projection = Projection::Orthographic;
-            if let Some(view) = pane.side_view() {
-                camera.set_standard_view(view);
-            }
+            self.side_views[pane.index()].apply(&mut self.cameras[pane.index()]);
         }
     }
 
@@ -325,10 +362,7 @@ impl ViewPanes {
         let main = self.cameras[PaneId::Main.index()];
         for pane in [PaneId::Top, PaneId::Front, PaneId::Right] {
             let mut camera = main;
-            camera.projection = Projection::Orthographic;
-            if let Some(view) = pane.side_view() {
-                camera.set_standard_view(view);
-            }
+            self.side_views[pane.index()].apply(&mut camera);
             self.transitions[pane.index()] = None;
             self.cameras[pane.index()] = camera;
         }
@@ -373,13 +407,44 @@ impl ViewPanes {
         }
     }
 
-    /// The name shown over a pane: its view (`Top`, or `Free` when it looks along no
-    /// standard direction) and its projection.
+    /// What side pane `pane` shows; `None` for the 3D pane.
+    pub fn side_view_of(&self, pane: PaneId) -> Option<&SideView> {
+        (pane != PaneId::Main).then(|| &self.side_views[pane.index()])
+    }
+
+    /// Makes side pane `pane` show `view` and turns its camera to it at once (the caller
+    /// fits it). Nothing for the 3D pane.
+    pub fn set_side_view(&mut self, pane: PaneId, view: SideView) {
+        if pane == PaneId::Main {
+            return;
+        }
+        self.finish_move(pane);
+        view.apply(&mut self.cameras[pane.index()]);
+        self.side_views[pane.index()] = view;
+    }
+
+    /// The name shown over a pane: its view (`Top`; the plane's name for a plane view, if
+    /// the pane still faces it; `Free` when it looks along no standard direction) and its
+    /// projection.
     pub fn label(&self, pane: PaneId) -> String {
         let camera = self.camera(pane);
-        let view = camera
-            .standard_view_facing()
-            .map_or(text_src::label(labels::view::FREE), StandardView::label);
+        let plane_name = match self.side_view_of(pane) {
+            Some(SideView::Plane { name, back, .. })
+                if camera.compute_eye_direction().dot(*back) > 1.0 - 1e-9 =>
+            {
+                Some(
+                    name.clone()
+                        .unwrap_or_else(|| text_src::label(labels::view::WORK_PLANE).to_string()),
+                )
+            }
+            _ => None,
+        };
+        let view = plane_name.unwrap_or_else(|| {
+            camera
+                .standard_view_facing()
+                .map_or(text_src::label(labels::view::FREE), StandardView::label)
+                .to_string()
+        });
         let projection = match camera.projection {
             Projection::Perspective => "perspective",
             Projection::Orthographic => "orthographic",

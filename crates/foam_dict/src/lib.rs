@@ -21,6 +21,7 @@
 
 mod calc;
 mod error;
+pub mod expressions;
 mod includes;
 mod lexer;
 mod parser;

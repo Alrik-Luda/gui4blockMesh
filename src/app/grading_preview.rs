@@ -1,4 +1,4 @@
-//! The grading preview: while the Edit block or Edit face window is open and its "Preview in
+//! The grading preview: while the block or face editor is open and its "Preview in
 //! the view" box is ticked, the view shows the cell counts and grading as edited, before
 //! Apply, with the cell divisions drawn.
 //!
@@ -14,7 +14,7 @@ use super::ViewportApp;
 use super::block_window::window_changes;
 
 impl ViewportApp {
-    /// The commands the open Edit block or Edit face window would apply, if the preview is
+    /// The commands the open block or face editor would apply, if the preview is
     /// on and they change something.
     fn wanted_grading_preview(&self) -> Option<Vec<ModelCommand>> {
         if !self.shows_grading_preview {

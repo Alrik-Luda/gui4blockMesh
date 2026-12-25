@@ -87,10 +87,16 @@ fn strings_expand_single_values_and_keep_environment_names() {
 }
 
 #[test]
-fn calc_evaluates_with_variables_and_integral_results_become_ints() {
-    let r = resolve_text("L 2; h #calc \"0.5*$L\"; n #calc \"$L*5\"; w #calc \"sqrt(2)\";");
+fn calc_results_are_whole_only_where_cpp_gives_an_integer() {
+    let r = resolve_text(
+        "L 2; h #calc \"0.5*$L\"; n #calc \"$L*5\"; w #calc \"sqrt(2)\"; \
+         half #calc \"$L*3/4\"; ofh #calc \"$h/2\"; forced #calc \"$<scalar>L/4\";",
+    );
     assert!(r.diagnostics.is_empty(), "{:?}", r.diagnostics);
-    assert_eq!(values(&r, "h"), [Value::Int(1)]);
+    assert_eq!(values(&r, "h"), [Value::Float(1.0)]);
+    assert_eq!(values(&r, "half"), [Value::Int(1)]);
+    assert_eq!(values(&r, "ofh"), [Value::Float(0.5)], "h stays a decimal");
+    assert_eq!(values(&r, "forced"), [Value::Float(0.5)]);
     assert_eq!(values(&r, "n"), [Value::Int(10)]);
     assert!(matches!(values(&r, "w")[0], Value::Float(f) if (f - 2f64.sqrt()).abs() < 1e-12));
 }
@@ -186,7 +192,7 @@ fn expressions_can_work_with_points_as_vectors() {
         values(&r, "moved")[0].as_list().unwrap(),
         [Value::Int(3), Value::Int(4), Value::Int(1)]
     );
-    assert_eq!(values(&r, "c"), [Value::Int(4)]);
+    assert_eq!(values(&r, "c"), [Value::Float(4.0)]);
     assert_eq!(values(&r, "isLong"), [Value::Word("true".into())]);
     let vertices = values(&r, "vertices")[0].as_list().unwrap();
     assert_eq!(vertices.len(), 2, "the vector is one point");
@@ -209,7 +215,7 @@ fn include_brings_its_definitions_into_scope() {
     let includes = MemoryIncludes::new().with_file("consts", "W 0.5;");
     let r = parse_resolved("#include \"consts\"\nhalf #calc \"$W*2\";", &includes).unwrap();
     assert!(r.diagnostics.is_empty(), "{:?}", r.diagnostics);
-    assert_eq!(values(&r, "half"), [Value::Int(1)]);
+    assert_eq!(values(&r, "half"), [Value::Float(1.0)]);
     assert!(r.dict.find_values("W").is_some());
 }
 

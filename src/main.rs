@@ -72,7 +72,7 @@ fn run_with(
         "gui4blockMesh",
         options,
         Box::new(move |_creation_context| {
-            let mut app = ViewportApp::new(store_root);
+            let mut app = ViewportApp::new(store_root).with_step_tree();
             if let Some(path) = &dictionary_path {
                 app.open_path(path);
             }

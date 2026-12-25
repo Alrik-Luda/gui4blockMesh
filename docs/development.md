@@ -1,6 +1,6 @@
 # Building from source
 
-_Last changed: 2026-12-02_
+_Last changed: 2026-12-23_
 
 gui4blockMesh is written in Rust with [egui](https://github.com/emilk/egui). The toolchain
 version is pinned in `rust-toolchain.toml`; [rustup](https://rustup.rs) installs it on the
@@ -15,6 +15,15 @@ cargo run --release -- --version
 On Linux, the build needs the development files of xkbcommon, Wayland, OpenGL and X11
 (on Debian and Ubuntu: `libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev`).
 
+### Debug builds
+
+Debug builds keep only file and line numbers, not full debug information
+(`[profile.dev] debug = "line-tables-only"` in `Cargo.toml`): panics and backtraces still
+name the line, `target/` stays much smaller and links are faster. To step through the code
+in a debugger with variables shown, build with full debug information for that session:
+`CARGO_PROFILE_DEV_DEBUG=true cargo build`. On Linux, Rust links with LLD by default
+(since 1.90), so no linker setting is needed.
+
 ## Checks
 
 Every change must pass:
@@ -25,15 +34,16 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-The key reference in `docs/user/keys.md` is generated from the program; a test fails when
-it is out of date. Rewrite it with:
+The user documentation lives in one folder per language: `docs/user/en`, `docs/user/de`; the
+pictures in `docs/user/images` are shared. The key reference in `docs/user/<code>/keys.md` is
+generated from the program; a test fails when it is out of date. Rewrite it with:
 
 ```sh
 GUI4BLOCKMESH_UPDATE_DOCS=1 cargo test -p gui4blockmesh key_reference
 ```
 
-`docs/user/tools.md`, `reference.md`, `glossary.md` and `reports.md` are generated from the
-help texts in `crates/text_src/en/help` by `src/user_docs.rs`, which also checks that its
+`tools.md`, `reference.md`, `glossary.md` and `reports.md` in each language folder are generated
+from the help texts in `crates/text_src/<code>/help` by `src/user_docs.rs`, which also checks that its
 outline lists every window and command once, that every picture is used, and that links
 between the user docs reach an anchor. Change the help texts, not these pages, and rewrite
 them with:
@@ -54,6 +64,20 @@ adding or changing help texts with:
 GUI4BLOCKMESH_UPDATE_DOCS=1 cargo test --test help_coverage
 ```
 
+## Licences of the libraries
+
+Every release archive contains `THIRD-PARTY-LICENSES.txt`, the licence texts of the libraries
+and fonts inside the program. The release workflow writes it; to see it, run:
+
+```sh
+python3 licensing/third_party_licenses.py target/THIRD-PARTY-LICENSES.txt
+```
+
+It needs no care when libraries change: the texts are copied from the packages Cargo
+downloaded. It stops when a library ships no licence text and its licence needs one with a
+copyright line (MIT, for example); the script's own text says how the file is put together.
+Which licences are allowed is set in `deny.toml`.
+
 ## Diagnosing problems on Windows
 
 A Windows release build has no console. Building with the `console` feature keeps one, and
@@ -68,6 +92,16 @@ On Windows the program draws with DirectX 12, falling back to OpenGL; Vulkan is 
 because some Vulkan drivers crash. `WGPU_BACKEND` (`dx12`, `vulkan`, `gl`) chooses one
 explicitly, and `GUI4BLOCKMESH_RENDERER=glow` uses the OpenGL renderer directly.
 
+`GUI4BLOCKMESH_LOG_POINTER=1` prints a line for every create command (Alt+V and the like):
+the pointer position the 3D view reported, the one remembered from before, the pivot, and
+where the new geometry went. It is for the case where new points land at the origin or on
+the last point instead of under the cursor:
+
+```powershell
+cargo build --release --features console
+$env:GUI4BLOCKMESH_LOG_POINTER = "1"; .\target\release\gui4blockMesh.exe
+```
+
 ## Layout
 
 | Path | Purpose |
@@ -76,6 +110,7 @@ explicitly, and `GUI4BLOCKMESH_RENDERER=glow` uses the OpenGL renderer directly.
 | `crates/` | Single-purpose parts without a GUI, listed below (not published separately) |
 | `tests/` | Test dictionaries and fixtures |
 | `docs/` | Documentation |
+| `licensing/` | The script that collects the licence texts of the libraries for a release |
 
 | Crate | Does one thing |
 |---|---|
@@ -86,7 +121,25 @@ explicitly, and `GUI4BLOCKMESH_RENDERER=glow` uses the OpenGL renderer directly.
 | `project_storage` | The settings folder: settings, recent files, per-project records, autosaves |
 | `foam_io` | OpenFOAM case files: finding dictionaries, `#include` files, safe writing with a backup |
 | `diagnostics` | The report type every part of the program uses |
-| `text_src` | Every text the interface shows, by id, in each language |
+| `text_src` | Every text the interface shows, by id, in each language, and how numbers are written for it |
+
+### Where things live
+
+Every part may use the parts below it, never above; `tests/layering.rs` checks it (the
+crates by their `Cargo.toml`, the components by the `crate::…` paths their code names; test
+code may use anything).
+
+| Layer | Parts | Must not contain |
+|---|---|---|
+| Crates, from the bottom | `text_src`; `foam_dict`, `geometry`; `foam_io`, `mesh_model`; `diagnostics`, `project_storage`; `dialects` | egui; file access except in `foam_io` and `project_storage` |
+| Selection and platform | `src/selection`, `src/compatibility` | egui |
+| Editing | `src/editing`: every change to the model as commands | egui, drawing |
+| The open dictionary | `src/project`: reading, checking, writing, the session | egui |
+| Drawing | `src/viewport`, `src/ui`, `src/reports`, `src/input`, which may use one another | model changes (they call `editing`) |
+| The application | `src/app`: state, dialogs, the frame | model arithmetic (it calls `editing`) |
+
+Every error and report reaches the user through `text_src`; every number shown or typed
+goes through `text_src::numbers`.
 
 ## Texts
 
@@ -116,6 +169,9 @@ source /opt/openfoam14/etc/bashrc
 cargo test -p dialects --test blockmesh_harness -- --nocapture
 cargo test -p dialects --test blockmesh_harness tutorial -- --ignored --nocapture  # all tutorials, slow
 ```
+
+Run it as an ordinary user: OpenFOAM refuses to compile `#calc` for root, so as root the
+case with macros fails and the one with written expressions is skipped.
 
 Results land in `target/tmp/blockmesh_harness/`.
 

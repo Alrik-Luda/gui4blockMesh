@@ -1,4 +1,4 @@
-//! The tutorial "A small turbine" (`docs/user/tutorial.md`), one picture per step.
+//! The tutorial "A small turbine" (`docs/user/en/tutorial.md`), one picture per step.
 //!
 //! The model grows as the tutorial builds it, through the same commands a user gives: a
 //! point anchored at the origin (the tip of the hub cap), a quarter of the inlet pipe as an
@@ -52,8 +52,8 @@ mod size {
     /// The tip gap.
     pub const CLEARANCE: f64 = 0.5;
     pub const SHROUD_IN_45: f64 = SHROUD_IN * std::f64::consts::FRAC_1_SQRT_2;
-    /// The points of the arcs over the cap, at 0 degrees (r, z).
-    pub const HUB_CAP_ARC: [f64; 2] = [35.66, 40.0];
+    /// The point of the shroud's arc over the cap, at 0 degrees (r, z); the hub's arcs there
+    /// come from tangents.
     pub const SHROUD_CAP_ARC: [f64; 2] = [58.08, 30.0];
     /// The rotor at its inlet: hub, blade tip and shroud at -2.5 and 27.5 degrees, and
     /// the points of their arcs at 12.5 degrees.
@@ -159,11 +159,7 @@ fn shape_edge(
     stage.app.selection.add(ElementKind::Line, &[a, b]);
     stage.act(InputAction::EditEdge);
     let factor = stage.app.metres_per_unit();
-    let window = stage
-        .app
-        .edge_window
-        .as_mut()
-        .expect("the Edit edge window");
+    let window = stage.app.edge_window.as_mut().expect("the edge editor");
     let shape = match (window.start == a, shape) {
         (false, LineShape::Spline(points)) => LineShape::Spline(points.into_iter().rev().collect()),
         (false, LineShape::ArcAngleAxis { angle_deg, axis }) => LineShape::ArcAngleAxis {
@@ -179,11 +175,7 @@ fn shape_edge(
         end: position(m, end),
         side: DVec3::Z,
     };
-    let window = stage
-        .app
-        .edge_window
-        .as_mut()
-        .expect("the Edit edge window");
+    let window = stage.app.edge_window.as_mut().expect("the edge editor");
     window.shape = ShapeFields::of(&place, &shape, factor);
     window.copies_to_matching = matching;
     if !keeps_open {
@@ -208,6 +200,15 @@ fn arc_about_axis(stage: &mut Stage<'_>, a: VertexId, b: VertexId, degrees: f64)
         false,
         false,
     );
+}
+
+/// Turns the edge from `a` to `b` into an arc, as Mesh > Edge shape > Arc.
+fn make_arc(stage: &mut Stage<'_>, a: VertexId, b: VertexId) {
+    stage.app.selection.clear();
+    stage.app.selection.add(ElementKind::Line, &[a, b]);
+    stage.act(InputAction::SetEdgeShape(
+        crate::input::shortcuts::EdgeShapeChoice::Arc,
+    ));
 }
 
 /// A Tangent relation: the edge `partner` (picked first, the reference) and the curved edge
@@ -358,7 +359,7 @@ fn polar_copies(stage: &mut Stage<'_>, copies: u32) {
     if let Some(window) = stage.app.replicate_window.as_mut() {
         window.point = DVec3::ZERO;
         window.direction = DirectionChoice::Axis(2);
-        window.is_full_circle = true;
+        window.is_full_rotation = true;
         window.copies = copies;
     }
 }
@@ -371,7 +372,7 @@ fn turned_copy(stage: &mut Stage<'_>, points: &[VertexId], degrees: f64) -> Vec<
     if let Some(window) = stage.app.replicate_window.as_mut() {
         window.point = DVec3::ZERO;
         window.direction = DirectionChoice::Axis(2);
-        window.is_full_circle = false;
+        window.is_full_rotation = false;
         window.angle_deg = degrees;
         window.copies = 1;
     }
@@ -582,13 +583,8 @@ fn biarc_along_blade(stage: &mut Stage<'_>, r_in: f64, r_out: f64, side: f64) {
     let te = rotor_point(stage, r_out, side + TWIST, Z_TE);
     let down = rotor_point(stage, r_out, side + TWIST + EXIT_TURN, Z_ROTOR_OUT);
     let mid = along_to(stage, le, (Z_LE + Z_TE) / 2.0);
-    for edge in [[le, mid], [mid, te]] {
-        stage.app.selection.clear();
-        stage.app.selection.add(ElementKind::Line, &edge);
-        stage.act(InputAction::SetEdgeShape(
-            crate::input::shortcuts::EdgeShapeChoice::Arc,
-        ));
-    }
+    make_arc(stage, le, mid);
+    make_arc(stage, mid, te);
     tangent(stage, [up, le], [le, mid]);
     tangent(stage, [le, mid], [mid, te]);
     tangent(stage, [te, down], [mid, te]);
@@ -855,9 +851,22 @@ pub(super) fn turbine() -> Vec<Step> {
         let k = at(stage, mm(CORE_CORNER, CORE_CORNER, CORNER_CONE));
         let w0 = at(stage, mm(PIPE, 0.0, 0.0));
         let w45 = at(stage, mm(PIPE_45, PIPE_45, 0.0));
-        let [r, z] = HUB_CAP_ARC;
-        arc(stage, m0, hub0, mm(r, 0.0, z));
-        arc(stage, k, hub45, mm(r * s, r * s, z));
+        // The hub's arcs leave the cone along it: at 0° the core's own edge is the
+        // reference, at 45° a temporary edge from the tip, deleted afterwards.
+        let tip = at(stage, DVec3::ZERO);
+        for (cone, hub) in [(m0, hub0), (k, hub45)] {
+            make_arc(stage, cone, hub);
+        }
+        tangent(stage, [tip, m0], [m0, hub0]);
+        edges(stage, &[tip, k]);
+        tangent(stage, [tip, k], [k, hub45]);
+        // The tangent goes first: deleting its edge would leave a warning about it.
+        let last = model(stage).settings().relations.len() - 1;
+        stage.app.remove_relation(last);
+        stage.app.selection.clear();
+        stage.app.selection.add(ElementKind::Line, &[tip, k]);
+        stage.act(InputAction::DeleteSelection);
+        stage.quiet();
         let [r, z] = SHROUD_CAP_ARC;
         arc(stage, w0, sh0, mm(r, 0.0, z));
         shape_edge(
@@ -1044,6 +1053,10 @@ pub(super) fn turbine() -> Vec<Step> {
     }));
     steps.extend(rotor_view());
     steps.extend(snap_as("workflow/turbine-20-twist"));
+    steps.push(with(|stage| {
+        stage.app.leave_transform_tools();
+        stage.quiet();
+    }));
 
     // The passage's cells, before it is copied.
     steps.push(with(|stage| {
@@ -1244,9 +1257,9 @@ pub(super) fn turbine() -> Vec<Step> {
             ] {
                 if let Some(window) = stage.app.couples_window.as_mut() {
                     window.editing = None;
-                    window.name = name.to_string();
-                    window.owner = owner.to_string();
-                    window.neighbour = neighbour.to_string();
+                    window.fields.name = name.to_string();
+                    window.fields.owner = owner.to_string();
+                    window.fields.neighbour = neighbour.to_string();
                 }
                 stage.app.apply_couples_window();
             }

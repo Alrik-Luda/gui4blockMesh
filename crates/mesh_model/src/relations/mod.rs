@@ -28,6 +28,19 @@
 //! | Symmetric about a plane | 2 points or 2 edges | mirror images about the plane `x = value` (or y, z) |
 //! | Symmetric about an edge | 2 points or 2 edges, and an edge | a half turn about the edge's line swaps them |
 //! | Tangent | 2 edges sharing a point, one curved | they leave the point along one line |
+//! | On a plane | 1+ points and a reference plane | the points lie on the plane ([`Relation::plane`]) |
+//! | Distance | 2 points | their distance in space is the value |
+//! | Distance along X / Y / Z | 2 points | the second's coordinate less the first's is the value |
+//! | Angle | 2 edges | the angle between their directions is the value (radians) |
+//! | Length ratio | 2+ straight edges or arcs | each after the first is the value times as long (along its course) |
+//! | Fixed area | 1 face | its area is the value (m²) |
+//! | Equal area | 2+ faces | each after the first has the first's area |
+//! | Area ratio | 2 faces | the second's area is the value times the first's |
+//!
+//! A face is named by its four corners in [`Relation::points`], in loop order (a collapsed
+//! face repeats a corner), four after four for several faces. Its area is the geometric
+//! one, the surface blockMesh spans between its edges ([`measure::face_area`]); the sides
+//! are free to follow, within the limits of [`AreaLimits`].
 //!
 //! Tangency reads how each edge leaves the point they share: a straight edge along itself,
 //! an arc along its circle, and a spline, poly-line or B-spline towards its nearest interior
@@ -143,11 +156,93 @@ pub enum RelationKind {
     SymmetricAboutEdge,
     /// Two edges sharing a point leave it along one line (at least one is curved).
     Tangent,
+    /// Two points are [`Relation::value`] metres apart (a dimension).
+    Distance,
+    /// The second point's coordinate along the axis less the first's is [`Relation::value`]
+    /// metres (a dimension; it has a sign).
+    DistanceAlong(Axis),
+    /// The directions of two edges make the angle [`Relation::value`] (radians, 0 to π; a
+    /// dimension).
+    Angle,
+    /// One or more points lie on the reference plane named in [`Relation::plane`]; the plane
+    /// is ground: the points follow it, it never moves for them.
+    OnPlane,
+    /// Every edge after the first (straight or arcs) is [`Relation::value`] times as long as
+    /// the first, measured along its course.
+    LengthRatio,
+    /// One face has the area [`Relation::value`] (square metres).
+    FixedArea,
+    /// Every face after the first has the first's area.
+    EqualArea,
+    /// The second face's area is [`Relation::value`] times the first's.
+    AreaRatio,
+}
+
+/// What a relation's value measures, which sets how it is shown and scaled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueUnit {
+    /// A length or coordinate, in metres; scaled by the dictionary's unit.
+    Length,
+    /// An angle, in radians; shown in degrees, never scaled.
+    Angle,
+    /// An area, in square metres; scaled by the dictionary's unit squared.
+    Area,
+    /// A plain number, a ratio; never scaled.
+    Ratio,
+}
+
+impl ValueUnit {
+    /// How many times a value in it is divided by the dictionary's metres per unit to be
+    /// written in the dictionary's units: 1 for a length, 2 for an area, 0 otherwise.
+    pub fn length_power(self) -> i32 {
+        match self {
+            ValueUnit::Length => 1,
+            ValueUnit::Area => 2,
+            ValueUnit::Angle | ValueUnit::Ratio => 0,
+        }
+    }
+
+    /// `value` (metres, square metres, radians or a ratio) as a person reads it in a unit of
+    /// `metres_per_unit`: lengths and areas in that unit, angles in degrees.
+    pub fn shown(self, value: f64, metres_per_unit: f64) -> f64 {
+        match self {
+            ValueUnit::Angle => value.to_degrees(),
+            unit => value / metres_per_unit.powi(unit.length_power()),
+        }
+    }
+
+    /// The value a person gave as `shown` in a unit of `metres_per_unit`, back in metres,
+    /// square metres, radians or as the ratio ([`Self::shown`] the other way).
+    pub fn from_shown(self, shown: f64, metres_per_unit: f64) -> f64 {
+        match self {
+            ValueUnit::Angle => shown.to_radians(),
+            unit => shown * metres_per_unit.powi(unit.length_power()),
+        }
+    }
+}
+
+/// How far a face may be reshaped to keep its area: beyond these, an edit is refused rather
+/// than squash the face (the user's preferences; [`Self::default`] are the defaults).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AreaLimits {
+    /// The largest aspect ratio ([`measure::face_shape`]).
+    pub max_aspect_ratio: f64,
+    /// The smallest corner angle, in degrees.
+    pub min_corner_angle_deg: f64,
+}
+
+impl Default for AreaLimits {
+    fn default() -> Self {
+        Self {
+            max_aspect_ratio: 100.0,
+            min_corner_angle_deg: 10.0,
+        }
+    }
 }
 
 impl RelationKind {
     /// Every kind, in the order the menus list them.
-    pub const ALL: [RelationKind; 25] = [
+    pub const ALL: [RelationKind; 34] = [
         RelationKind::AlongAxis(Axis::X),
         RelationKind::AlongAxis(Axis::Y),
         RelationKind::AlongAxis(Axis::Z),
@@ -173,6 +268,15 @@ impl RelationKind {
         RelationKind::SymmetricAboutPlane(Axis::Z),
         RelationKind::SymmetricAboutEdge,
         RelationKind::Tangent,
+        RelationKind::Distance,
+        RelationKind::DistanceAlong(Axis::X),
+        RelationKind::DistanceAlong(Axis::Y),
+        RelationKind::DistanceAlong(Axis::Z),
+        RelationKind::Angle,
+        RelationKind::LengthRatio,
+        RelationKind::FixedArea,
+        RelationKind::EqualArea,
+        RelationKind::AreaRatio,
     ];
 
     /// The name shown, such as "Along X" or "Parallel to the XY plane".
@@ -219,6 +323,20 @@ impl RelationKind {
                 text_src::label(labels::relations::SYMMETRIC_ABOUT_EDGE).to_string()
             }
             RelationKind::Tangent => text_src::label(labels::relations::TANGENT).to_string(),
+            RelationKind::OnPlane => text_src::label(labels::relations::ON_PLANE).to_string(),
+            RelationKind::Distance => text_src::label(labels::relations::DISTANCE).to_string(),
+            RelationKind::DistanceAlong(axis) => {
+                Message::new(text_src::labels::relations::DISTANCE_ALONG)
+                    .with("axis", axis.label())
+                    .resolve()
+            }
+            RelationKind::Angle => text_src::label(labels::relations::ANGLE).to_string(),
+            RelationKind::LengthRatio => {
+                text_src::label(labels::relations::LENGTH_RATIO).to_string()
+            }
+            RelationKind::FixedArea => text_src::label(labels::relations::FIXED_AREA).to_string(),
+            RelationKind::EqualArea => text_src::label(labels::relations::EQUAL_AREA).to_string(),
+            RelationKind::AreaRatio => text_src::label(labels::relations::AREA_RATIO).to_string(),
         }
     }
 
@@ -249,13 +367,26 @@ impl RelationKind {
             RelationKind::SymmetricAboutPlane(axis) => format!("symmetric-about-{}", plane(axis)),
             RelationKind::SymmetricAboutEdge => "symmetric-about-edge".to_string(),
             RelationKind::Tangent => "tangent".to_string(),
+            RelationKind::OnPlane => "on-plane".to_string(),
+            RelationKind::Distance => "distance".to_string(),
+            RelationKind::DistanceAlong(axis) => {
+                format!("distance-{}", axis.label().to_lowercase())
+            }
+            RelationKind::Angle => "angle".to_string(),
+            RelationKind::LengthRatio => "length-ratio".to_string(),
+            RelationKind::FixedArea => "fixed-area".to_string(),
+            RelationKind::EqualArea => "equal-area".to_string(),
+            RelationKind::AreaRatio => "area-ratio".to_string(),
         }
     }
 
-    /// The kind a comment word names; `None` for a word no kind uses.
+    /// The kind a comment word names; `None` for a word no kind uses. On a plane is not in
+    /// [`Self::ALL`] (the Relations dialog's list: it takes a reference plane, which Mesh >
+    /// Lock to plane gives it), but is read all the same.
     pub fn from_word(word: &str) -> Option<RelationKind> {
         RelationKind::ALL
             .into_iter()
+            .chain([RelationKind::OnPlane])
             .find(|kind| kind.word() == word)
     }
 
@@ -280,6 +411,15 @@ impl RelationKind {
             RelationKind::SymmetricAboutPlane(_) => report::relations::TAKES_POINTS_OR_EDGES,
             RelationKind::SymmetricAboutEdge => report::relations::TAKES_MIRROR_ABOUT_EDGE,
             RelationKind::Tangent => report::relations::TAKES_TANGENT_EDGES,
+            RelationKind::OnPlane => report::relations::TAKES_POINTS_AND_PLANE,
+            RelationKind::Distance | RelationKind::DistanceAlong(_) => {
+                report::relations::TAKES_TWO_POINTS
+            }
+            RelationKind::Angle => report::relations::TAKES_TWO_EDGES,
+            RelationKind::LengthRatio => report::relations::TAKES_STRAIGHT_EDGES_OR_ARCS,
+            RelationKind::FixedArea => report::relations::TAKES_ONE_FACE,
+            RelationKind::EqualArea => report::relations::TAKES_FACES,
+            RelationKind::AreaRatio => report::relations::TAKES_TWO_FACES,
         })
     }
 
@@ -291,6 +431,30 @@ impl RelationKind {
             RelationKind::FixedLength
                 | RelationKind::FixedRadius
                 | RelationKind::SymmetricAboutPlane(_)
+                | RelationKind::Distance
+                | RelationKind::DistanceAlong(_)
+                | RelationKind::Angle
+                | RelationKind::LengthRatio
+                | RelationKind::FixedArea
+                | RelationKind::AreaRatio
+        )
+    }
+
+    /// What the value measures (a length for the kinds without one).
+    pub fn value_unit(self) -> ValueUnit {
+        match self {
+            RelationKind::Angle => ValueUnit::Angle,
+            RelationKind::FixedArea => ValueUnit::Area,
+            RelationKind::LengthRatio | RelationKind::AreaRatio => ValueUnit::Ratio,
+            _ => ValueUnit::Length,
+        }
+    }
+
+    /// True for the kinds that name faces, four corners after four in the points.
+    pub fn takes_faces(self) -> bool {
+        matches!(
+            self,
+            RelationKind::FixedArea | RelationKind::EqualArea | RelationKind::AreaRatio
         )
     }
 
@@ -304,8 +468,12 @@ impl RelationKind {
             | RelationKind::ParallelToPlane(_)
             | RelationKind::InPlane(_)
             | RelationKind::FixedLength
-            | RelationKind::FixedRadius => 0,
+            | RelationKind::FixedRadius
+            | RelationKind::FixedArea
+            | RelationKind::OnPlane => 0,
             RelationKind::SymmetricAboutEdge => 2,
+            // The first face: its four corners.
+            RelationKind::EqualArea | RelationKind::AreaRatio => 4,
             _ => 1,
         }
     }
@@ -325,6 +493,7 @@ impl RelationKind {
                 | RelationKind::SymmetricAboutPlane(_)
                 | RelationKind::SymmetricAboutEdge
                 | RelationKind::Tangent
+                | RelationKind::LengthRatio
         )
     }
 }
@@ -369,6 +538,18 @@ pub struct Relation {
     /// start to start.
     #[serde(default)]
     pub is_flipped: bool,
+    /// The reference plane an [`RelationKind::OnPlane`] relation keeps its points on, by
+    /// name; `None` for every other kind.
+    #[serde(default)]
+    pub plane: Option<String>,
+    /// The expression a dimension's value comes from (dictionary units, degrees for an
+    /// angle), if it is given by the variables; `None` for a plain number.
+    #[serde(default)]
+    pub expression: Option<String>,
+    /// How far a face may be reshaped for a relation of areas, if it has limits of its own;
+    /// `None`: those of the edit.
+    #[serde(default)]
+    pub limits: Option<AreaLimits>,
 }
 
 impl Relation {
@@ -381,6 +562,17 @@ impl Relation {
             value: 0.0,
             points_first: false,
             is_flipped: false,
+            plane: None,
+            expression: None,
+            limits: None,
+        }
+    }
+
+    /// Keeps `points` on the reference plane `plane`.
+    pub fn on_plane(plane: impl Into<String>, points: Vec<VertexId>) -> Self {
+        Self {
+            plane: Some(plane.into()),
+            ..Self::new(RelationKind::OnPlane, Vec::new(), points)
         }
     }
 
@@ -443,6 +635,34 @@ impl Relation {
     /// which has nothing to swap with.
     pub fn swapped(&self) -> Option<Relation> {
         let n_references = self.kind.reference_count();
+        // A ratio turns round with its roles: one over it. With more followers it could not
+        // say one value for them all.
+        let is_ratio = matches!(
+            self.kind,
+            RelationKind::LengthRatio | RelationKind::AreaRatio
+        );
+        if is_ratio && self.elements().len() != 2 * n_references.max(1) {
+            return None;
+        }
+        let value = if is_ratio && self.value != 0.0 {
+            1.0 / self.value
+        } else {
+            self.value
+        };
+        // Faces swap whole: the first face for the second.
+        if self.kind.takes_faces() {
+            if n_references == 0 || self.points.len() < 2 * n_references {
+                return None;
+            }
+            let mut points = self.points.clone();
+            points[..2 * n_references].rotate_left(n_references);
+            return Some(Relation {
+                points,
+                value,
+                expression: None,
+                ..self.clone()
+            });
+        }
         let mut order = self.elements();
         if n_references == 0 || order.len() <= n_references {
             return None;
@@ -454,6 +674,12 @@ impl Relation {
             edges: Vec::new(),
             points: Vec::new(),
             points_first: false,
+            value,
+            expression: if is_ratio {
+                None
+            } else {
+                self.expression.clone()
+            },
             ..self.clone()
         };
         for element in order {
@@ -489,6 +715,13 @@ impl Relation {
     /// reference, an arrow, the followers; the arrow is ASCII because the interface font
     /// has no `→`); a relation to the world just lists its elements.
     pub fn roles_text(&self, model: &BlockMeshModel) -> String {
+        if self.kind.takes_faces() {
+            let faces = self.faces_texts();
+            return match self.kind.reference_count() {
+                0 => faces.join(", "),
+                _ => format!("{} -> {}", faces[0], faces[1..].join(", ")),
+            };
+        }
         let join = |elements: Vec<RelatedElement>| {
             elements
                 .into_iter()
@@ -545,11 +778,21 @@ impl Relation {
     /// The elements as the user sees them, in order: points by id, edges by their ends,
     /// such as `(v0 v1), (v3 v2)` or `(v0 v1), v5`. Missing elements show as `?`.
     pub fn elements_text(&self, model: &BlockMeshModel) -> String {
+        if self.kind.takes_faces() {
+            return self.faces_texts().join(", ");
+        }
         self.elements()
             .iter()
             .map(|element| element_text(*element, model))
             .collect::<Vec<_>>()
             .join(", ")
+    }
+}
+
+impl Relation {
+    /// Each face of an area relation by its corners, `(v0 v1 v2 v3)`.
+    fn faces_texts(&self) -> Vec<String> {
+        self.points.chunks(4).map(crate::ids::point_list).collect()
     }
 }
 

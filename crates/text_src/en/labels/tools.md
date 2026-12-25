@@ -24,6 +24,9 @@ Click
 ## transform
 Transform
 
+## shape
+Shape
+
 ## move
 Move
 
@@ -83,3 +86,15 @@ Faces
 
 ## blocks
 Blocks
+
+## extrude
+Extrude
+
+## revolve
+Revolve
+
+## reference_geometry
+Reference geometry
+
+## variables
+Variables

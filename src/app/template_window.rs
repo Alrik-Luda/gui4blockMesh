@@ -1,21 +1,29 @@
 //! The Templates window (Mesh > Templates…) and the Reorder vertices window (Mesh > Reorder
 //! vertices…).
 //!
-//! Templates lists the templates there are and, greyed with "Add later", those to come; the
-//! chosen one is shown with its sizes and inserted at a point (the pivot, or typed) as one
-//! undo step, its blocks selected. Reorder vertices works on the one block selected: it
+//! Templates lists the templates by group and, greyed under "Planned", those to come in each;
+//! resting the pointer on a name shows a turning preview of its mesh. The chosen one is shown
+//! with its sizes and inserted at a point (the pivot, or typed) as one undo step, its blocks
+//! selected. Reorder vertices works on the one block selected: it
 //! names where x1, x2 and x3 run (marked on the block in the view), turns the block so x1
 //! and x2 run along the chosen world axes, and turns an inside-out block right side out.
 
 use crate::ui::help::HelpHover;
+use crate::ui::number_field::NumberField;
 use glam::DVec3;
 use mesh_model::{BlockId, HEX_EDGE_CORNERS, ModelCommand, VertexId};
 
 use super::ViewportApp;
 use super::replicate_window::vector_fields;
+use super::step_builds::placed;
+use super::template_preview::show_template_preview;
 use crate::editing::reorder::{block_axes, is_inside_out, reoriented, right_side_out};
+use crate::editing::step_adjustments::Adjustment;
+use crate::editing::step_builds::{Build, TEMPLATE_SIZES, TemplateValue};
+use crate::editing::steps::{StepAction, StepValue};
 use crate::editing::templates::{
-    LATER_TEMPLATES, TemplateKind, TemplateSize, commands_to_insert, template_model,
+    PLANNED_TEMPLATES, TemplateGroup, TemplateKind, TemplateSize, commands_to_insert,
+    template_model,
 };
 use crate::selection::{ElementKind, Selection, element_key};
 use crate::viewport::camera::CameraState;
@@ -23,7 +31,7 @@ use diagnostics::Severity;
 use text_src::{Message, help, labels, report, status};
 
 /// The six signed world axes, with their names.
-const WORLD_DIRECTIONS: [(&str, DVec3); 6] = [
+pub(super) const WORLD_DIRECTIONS: [(&str, DVec3); 6] = [
     ("+X", DVec3::X),
     ("−X", DVec3::NEG_X),
     ("+Y", DVec3::Y),
@@ -35,6 +43,8 @@ const WORLD_DIRECTIONS: [(&str, DVec3); 6] = [
 /// The Templates window's state.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct TemplateWindow {
+    /// The group shown.
+    pub(super) group: TemplateGroup,
     /// The template chosen.
     pub(super) kind: TemplateKind,
     /// Its sizes.
@@ -57,6 +67,44 @@ pub(super) struct ReorderWindow {
     pub(super) x2: usize,
 }
 
+/// The sizes the template `kind` uses, with their names, in the order they are shown.
+pub(super) fn template_sizes(kind: TemplateKind) -> Vec<(TemplateValue, text_src::LabelId)> {
+    let used = kind.used_sizes();
+    let length = match kind {
+        TemplateKind::Annulus | TemplateKind::Reducer => labels::templates::LENGTH_Z,
+        _ => labels::templates::LENGTH_X,
+    };
+    let height = match kind {
+        TemplateKind::TJunction => labels::templates::DUCT_WIDTH,
+        _ => labels::templates::HEIGHT_Y,
+    };
+    let own = |is_used: bool, label| is_used.then_some(label);
+    [
+        (TemplateValue::Scale, used.scale),
+        (
+            TemplateValue::Angle,
+            own(used.angle, labels::templates::BEND_ANGLE),
+        ),
+        (TemplateValue::Length, own(used.length, length)),
+        (TemplateValue::Height, own(used.height, height)),
+        (
+            TemplateValue::Depth,
+            own(used.depth, labels::templates::DEPTH_Z),
+        ),
+        (
+            TemplateValue::Radius,
+            own(used.radius, labels::templates::RADIUS),
+        ),
+        (
+            TemplateValue::Cells,
+            Some(labels::templates::CELLS_PER_DIRECTION),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(value, label)| Some((value, label?)))
+    .collect()
+}
+
 /// The name of the world direction nearest `v`.
 fn nearest_direction(v: DVec3) -> &'static str {
     WORLD_DIRECTIONS
@@ -66,7 +114,7 @@ fn nearest_direction(v: DVec3) -> &'static str {
 }
 
 /// The index of the world direction nearest `v`.
-fn nearest_index(v: DVec3) -> usize {
+pub(super) fn nearest_index(v: DVec3) -> usize {
     (0..6)
         .max_by(|a, b| {
             WORLD_DIRECTIONS[*a]
@@ -83,11 +131,12 @@ fn length_field(ui: &mut egui::Ui, label: &str, value: &mut f64, factor: f64, un
     let mut shown = *value / factor;
     if ui
         .add(
-            egui::DragValue::new(&mut shown)
+            NumberField::new(&mut shown)
                 .range(1e-9..=f64::MAX)
                 .speed(0.01)
                 .max_decimals(6)
-                .suffix(format!(" {unit}")),
+                .suffix(format!(" {unit}"))
+                .length(),
         )
         .changed()
     {
@@ -125,6 +174,79 @@ boundary
 );
 ";
 
+/// The groups on the left; on the right the templates of the group shown (a preview on
+/// hover) and its planned ones greyed; below, what the chosen template is and the
+/// publication it follows.
+fn template_list(ui: &mut egui::Ui, window: &mut TemplateWindow) {
+    let before = window.kind;
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width(130.0);
+            for group in TemplateGroup::ALL {
+                ui.selectable_value(&mut window.group, group, group.label());
+            }
+        });
+        ui.add_space(8.0);
+        ui.vertical(|ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("template_list")
+                .max_height(300.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| template_names(ui, window));
+        });
+    });
+    if window.kind != before {
+        window.size.scale = window.kind.default_scale();
+    }
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new(window.kind.label()).strong());
+    ui.label(egui::RichText::new(window.kind.description()).weak());
+    if let Some(reference) = window.kind.reference() {
+        ui.label(
+            egui::RichText::new(format!(
+                "{}: {reference}",
+                text_src::label(labels::templates::REFERENCE)
+            ))
+            .weak()
+            .italics(),
+        );
+    }
+}
+
+/// The templates of the group shown, each with its preview on hover, then the planned ones
+/// of the group, greyed.
+fn template_names(ui: &mut egui::Ui, window: &mut TemplateWindow) {
+    for kind in TemplateKind::ALL
+        .into_iter()
+        .filter(|kind| kind.group() == window.group)
+    {
+        let size = TemplateSize {
+            scale: if kind == window.kind {
+                window.size.scale
+            } else {
+                kind.default_scale()
+            },
+            ..window.size
+        };
+        ui.selectable_value(&mut window.kind, kind, kind.label())
+            .on_hover_ui(|ui| show_template_preview(ui, kind, &size));
+    }
+    let planned: Vec<_> = PLANNED_TEMPLATES
+        .iter()
+        .filter(|(group, _)| *group == window.group)
+        .collect();
+    if planned.is_empty() {
+        return;
+    }
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new(text_src::label(labels::templates::PLANNED)).small());
+    ui.add_enabled_ui(false, |ui| {
+        for (_, name) in planned {
+            ui.label(text_src::label(*name));
+        }
+    });
+}
+
 impl ViewportApp {
     /// Mesh > Templates…: opens the window, sized after the open model (as long as it is
     /// big, 0.4 of that across; the defaults in an empty one), inserting at the pivot or the
@@ -146,6 +268,7 @@ impl ViewportApp {
         let at = self.resting_pivot().unwrap_or(DVec3::ZERO);
         self.close_tool_windows();
         self.template_window = Some(TemplateWindow {
+            group: TemplateGroup::BuildingBlocks,
             kind: TemplateKind::Box,
             size,
             at,
@@ -156,6 +279,7 @@ impl ViewportApp {
     /// New from a template (the welcome screen): the Templates window for a new dictionary.
     pub(super) fn open_new_template_window(&mut self) {
         self.template_window = Some(TemplateWindow {
+            group: TemplateGroup::BuildingBlocks,
             kind: TemplateKind::Box,
             size: TemplateSize::default(),
             at: DVec3::ZERO,
@@ -229,7 +353,11 @@ impl ViewportApp {
     }
 
     /// The Templates window.
-    pub(super) fn show_template_window(&mut self, ctx: &egui::Context) {
+    pub(super) fn show_template_window(
+        &mut self,
+        ctx: &egui::Context,
+        dock: Option<&mut egui::Ui>,
+    ) {
         let Some(mut window) = self.template_window.clone() else {
             return;
         };
@@ -237,32 +365,46 @@ impl ViewportApp {
         let factor = self.metres_per_unit();
         let pivot = self.resting_pivot();
         let (mut is_open, mut is_inserted, mut is_cancelled) = (true, false, false);
-        egui::Window::new(text_src::label(labels::templates::TEMPLATES))
-            .id(egui::Id::new("template_window"))
-            .open(&mut is_open)
-            .collapsible(false)
-            .resizable(true)
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
-            .show(ctx, |ui| {
+        super::side_panel::dialog_frame(
+            ctx,
+            dock,
+            text_src::label(labels::templates::TEMPLATES),
+            egui::Id::new("template_window"),
+            &mut is_open,
+            egui::Align2::RIGHT_BOTTOM,
+            |ui| {
                 crate::ui::help::window_area(ui, text_src::help::templates::WINDOW);
-                ui.horizontal_wrapped(|ui| {
-                    for kind in TemplateKind::ALL {
-                        ui.selectable_value(&mut window.kind, kind, kind.label());
-                    }
-                });
-                ui.label(
-                    egui::RichText::new(window.kind.description())
-                        .small()
-                        .weak(),
-                );
+                template_list(ui, &mut window);
                 ui.separator();
                 let used = window.kind.used_sizes();
                 egui::Grid::new("template_sizes")
                     .num_columns(2)
                     .spacing([10.0, 4.0])
                     .show(ui, |ui| {
+                        if let Some(name) = used.scale {
+                            length_field(
+                                ui,
+                                text_src::label(name),
+                                &mut window.size.scale,
+                                factor,
+                                &unit,
+                            );
+                        }
+                        if used.angle {
+                            ui.label(text_src::label(labels::templates::BEND_ANGLE));
+                            ui.add(
+                                NumberField::new(&mut window.size.angle_deg)
+                                    .range(1.0..=180.0)
+                                    .suffix("°"),
+                            );
+                            ui.end_row();
+                        }
                         if used.length {
-                            let label = if window.kind == TemplateKind::Pipe {
+                            let runs_along_z = matches!(
+                                window.kind,
+                                TemplateKind::Annulus | TemplateKind::Reducer
+                            );
+                            let label = if runs_along_z {
                                 text_src::label(labels::templates::LENGTH_Z)
                             } else {
                                 text_src::label(labels::templates::LENGTH_X)
@@ -270,9 +412,14 @@ impl ViewportApp {
                             length_field(ui, label, &mut window.size.length, factor, &unit);
                         }
                         if used.height {
+                            let label = if window.kind == TemplateKind::TJunction {
+                                labels::templates::DUCT_WIDTH
+                            } else {
+                                labels::templates::HEIGHT_Y
+                            };
                             length_field(
                                 ui,
-                                text_src::label(labels::templates::HEIGHT_Y),
+                                text_src::label(label),
                                 &mut window.size.height,
                                 factor,
                                 &unit,
@@ -297,7 +444,7 @@ impl ViewportApp {
                             );
                         }
                         ui.label(text_src::label(labels::templates::CELLS_PER_DIRECTION));
-                        ui.add(egui::DragValue::new(&mut window.size.cells).range(1..=1000));
+                        ui.add(NumberField::new(&mut window.size.cells).range(1..=1000));
                         ui.end_row();
                     });
                 if !window.is_new {
@@ -340,22 +487,8 @@ impl ViewportApp {
                         .clicked();
                     is_cancelled = ui.button(text_src::label(labels::common::CANCEL)).clicked();
                 });
-                ui.separator();
-                ui.label(
-                    egui::RichText::new(text_src::label(labels::templates::ADD_LATER))
-                        .small()
-                        .weak(),
-                );
-                ui.add_enabled_ui(false, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        for name in LATER_TEMPLATES {
-                            ui.add(egui::Button::new(
-                                egui::RichText::new(text_src::label(name)).small(),
-                            ));
-                        }
-                    });
-                });
-            });
+            },
+        );
         if !is_open || is_cancelled {
             self.template_window = None;
             return;
@@ -404,7 +537,17 @@ impl ViewportApp {
         self.template_window = None;
         let label =
             Message::new(status::step::INSERT_TEMPLATE).with("template", window.kind.label());
-        if self.apply_edit_selecting(label, inserted.commands, selection) {
+        let is_done = if self.has_step_tree {
+            self.take_step(StepAction::Build(Box::new(Build::Template {
+                kind: window.kind,
+                sizes: TEMPLATE_SIZES.map(|value| StepValue::number(value.of(&window.size))),
+                at: placed(window.at),
+                tolerance,
+            })))
+        } else {
+            self.apply_edit_selecting(label, inserted.commands, selection)
+        };
+        if is_done {
             let blocks = Message::new(report::count::BLOCKS).with("n", inserted.blocks.len());
             let message = if inserted.n_shared > 0 {
                 Message::new(report::templates::INSERTED_SHARED).with_text(
@@ -497,11 +640,16 @@ impl ViewportApp {
         }
         let mut selection = Selection::default();
         selection.replace_all(ElementKind::Block, &keys);
-        if self.apply_edit_selecting(
-            Message::new(status::step::REORDER_VERTICES),
-            commands,
-            selection,
-        ) {
+        let label = Message::new(status::step::REORDER_VERTICES);
+        let is_done = if self.has_step_tree {
+            let mut blocks = ids.clone();
+            blocks.sort();
+            let toward = Some([DVec3::X, DVec3::Y]);
+            self.take_adjustments(label, vec![Adjustment::Reorder { blocks, toward }])
+        } else {
+            self.apply_edit_selecting(label, commands, selection)
+        };
+        if is_done {
             self.notices.post(
                 Severity::Note,
                 Message::new(report::templates::BLOCKS_REORDERED).with_text(
@@ -545,7 +693,7 @@ impl ViewportApp {
     }
 
     /// The Reorder vertices window.
-    pub(super) fn show_reorder_window(&mut self, ctx: &egui::Context) {
+    pub(super) fn show_reorder_window(&mut self, ctx: &egui::Context, dock: Option<&mut egui::Ui>) {
         let Some(mut window) = self.reorder_window.clone() else {
             return;
         };
@@ -560,13 +708,14 @@ impl ViewportApp {
         let inside_out = is_inside_out(&document.model, block);
         let (mut is_open, mut is_applied, mut is_turned_out, mut is_cancelled) =
             (true, false, false, false);
-        egui::Window::new(text_src::label(labels::templates::REORDER_VERTICES))
-            .id(egui::Id::new("reorder_window"))
-            .open(&mut is_open)
-            .collapsible(false)
-            .resizable(true)
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
-            .show(ctx, |ui| {
+        super::side_panel::dialog_frame(
+            ctx,
+            dock,
+            text_src::label(labels::templates::REORDER_VERTICES),
+            egui::Id::new("reorder_window"),
+            &mut is_open,
+            egui::Align2::RIGHT_BOTTOM,
+            |ui| {
                 crate::ui::help::window_area(ui, text_src::help::templates::REORDER_WINDOW);
                 ui.label(
                     egui::RichText::new(
@@ -617,7 +766,8 @@ impl ViewportApp {
                     is_applied = ui.button(text_src::label(labels::common::APPLY)).clicked();
                     is_cancelled = ui.button(text_src::label(labels::common::CANCEL)).clicked();
                 });
-            });
+            },
+        );
         if !is_open || is_cancelled {
             self.reorder_window = None;
             return;
@@ -669,10 +819,16 @@ impl ViewportApp {
             return;
         };
         let key = element_key(&changed.vertices);
-        if self.apply_edit(
-            Message::new(status::step::REORDER_VERTICES),
-            vec![ModelCommand::set_block(window.block, changed)],
-        ) {
+        let label = Message::new(status::step::REORDER_VERTICES);
+        let is_done = if self.has_step_tree {
+            let toward = (!right_side_out_only)
+                .then(|| [window.x1, window.x2].map(|axis| WORLD_DIRECTIONS[axis].1));
+            let blocks = vec![window.block];
+            self.take_adjustments(label, vec![Adjustment::Reorder { blocks, toward }])
+        } else {
+            self.apply_edit(label, vec![ModelCommand::set_block(window.block, changed)])
+        };
+        if is_done {
             self.select_explicitly(ElementKind::Block, &[key]);
             self.notices.post(
                 Severity::Note,

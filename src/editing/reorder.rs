@@ -138,14 +138,8 @@ pub fn right_side_out(model: &BlockMeshModel, block: &Block) -> Option<Block> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dialects::Dialect;
 
-    fn model_of(text: &str) -> BlockMeshModel {
-        dialects::openfoam14::OpenFoam14
-            .read(text, &foam_dict::NoIncludes)
-            .unwrap()
-            .model
-    }
+    use crate::test_support::model_of;
 
     #[test]
     fn there_are_24_turns_and_24_mirror_images() {

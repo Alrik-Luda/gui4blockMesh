@@ -276,6 +276,34 @@ impl ModelCommand {
         }
     }
 
+    /// Puts the points `ids` gives in place of those it names, in the elements of the command
+    /// (the settings are left alone).
+    pub fn rename_points(&mut self, ids: &std::collections::BTreeMap<VertexId, VertexId>) {
+        let rename = |id: &mut VertexId| *id = ids.get(id).copied().unwrap_or(*id);
+        match self {
+            Self::AddVertex { id, .. } | Self::RemoveVertex { id } | Self::SetVertex { id, .. } => {
+                rename(id);
+            }
+            Self::AddLine { line, .. } | Self::SetLine { line, .. } => {
+                rename(&mut line.start);
+                rename(&mut line.end);
+            }
+            Self::AddFace { face, .. } | Self::SetFace { face, .. } => {
+                face.vertices.iter_mut().for_each(rename);
+            }
+            Self::AddBlock { block, .. } | Self::SetBlock { block, .. } => {
+                block.vertices.iter_mut().for_each(rename);
+            }
+            Self::RemoveLine { .. }
+            | Self::RemoveFace { .. }
+            | Self::RemoveBlock { .. }
+            | Self::AddPatch { .. }
+            | Self::RemovePatch { .. }
+            | Self::SetPatch { .. }
+            | Self::SetSettings { .. } => {}
+        }
+    }
+
     /// Applies the command and returns the command that exactly undoes it.
     ///
     /// # Errors
@@ -297,11 +325,7 @@ impl ModelCommand {
                 if !model.vertices.contains_key(id) {
                     return Err(CommandError::NotFound(key));
                 }
-                if let Some((line, _)) = model
-                    .lines
-                    .iter()
-                    .find(|(_, l)| l.start == *id || l.end == *id)
-                {
+                if let Some(line) = model.lines_at(*id).first() {
                     return Err(CommandError::VertexStillUsed {
                         vertex: *id,
                         line: *line,
@@ -336,7 +360,7 @@ impl ModelCommand {
                     return Err(CommandError::AlreadyExists(key));
                 }
                 check_line(model, line, None)?;
-                model.lines.insert(*id, line.clone());
+                model.insert_line(*id, line.clone());
                 model.reserve_raw_id(id.raw());
                 model.flag_added(key, *flag);
                 Ok(Self::RemoveLine { id: *id })
@@ -344,8 +368,7 @@ impl ModelCommand {
             Self::RemoveLine { id } => {
                 let key = ElementKey::Line(*id);
                 let line = model
-                    .lines
-                    .remove(id)
+                    .remove_line(*id)
                     .ok_or(CommandError::NotFound(key.clone()))?;
                 let previous = model.flag_removed(key);
                 Ok(Self::AddLine {
@@ -360,10 +383,7 @@ impl ModelCommand {
                     return Err(CommandError::NotFound(key));
                 }
                 check_line(model, line, Some(*id))?;
-                let old = model
-                    .lines
-                    .insert(*id, line.clone())
-                    .expect("checked above");
+                let old = model.insert_line(*id, line.clone()).expect("checked above");
                 let previous = model.current_flag(&key);
                 model.flag_edited(key, *flag);
                 Ok(Self::SetLine {
@@ -393,7 +413,7 @@ impl ModelCommand {
                         return Err(CommandError::FaceSideHasNoLine { from, to });
                     }
                 }
-                model.faces.insert(*id, face.clone());
+                model.insert_face(*id, face.clone());
                 model.reserve_raw_id(id.raw());
                 model.flag_added(key, *flag);
                 Ok(Self::RemoveFace { id: *id })
@@ -401,8 +421,7 @@ impl ModelCommand {
             Self::RemoveFace { id } => {
                 let key = ElementKey::Face(*id);
                 let face = model
-                    .faces
-                    .remove(id)
+                    .remove_face(*id)
                     .ok_or(CommandError::NotFound(key.clone()))?;
                 let previous = model.flag_removed(key);
                 Ok(Self::AddFace {
@@ -417,10 +436,7 @@ impl ModelCommand {
                     return Err(CommandError::NotFound(key));
                 }
                 check_face_shape(face)?;
-                let old = model
-                    .faces
-                    .insert(*id, face.clone())
-                    .expect("checked above");
+                let old = model.insert_face(*id, face.clone()).expect("checked above");
                 let previous = model.current_flag(&key);
                 model.flag_edited(key, *flag);
                 Ok(Self::SetFace {
@@ -450,7 +466,7 @@ impl ModelCommand {
                         return Err(CommandError::BlockSideNotClosed { side });
                     }
                 }
-                model.blocks.insert(*id, block.clone());
+                model.insert_block(*id, block.clone());
                 model.reserve_raw_id(id.raw());
                 model.flag_added(key, *flag);
                 Ok(Self::RemoveBlock { id: *id })
@@ -458,8 +474,7 @@ impl ModelCommand {
             Self::RemoveBlock { id } => {
                 let key = ElementKey::Block(*id);
                 let block = model
-                    .blocks
-                    .remove(id)
+                    .remove_block(*id)
                     .ok_or(CommandError::NotFound(key.clone()))?;
                 let previous = model.flag_removed(key);
                 Ok(Self::AddBlock {
@@ -475,8 +490,7 @@ impl ModelCommand {
                 }
                 check_block_shape(block)?;
                 let old = model
-                    .blocks
-                    .insert(*id, block.clone())
+                    .insert_block(*id, block.clone())
                     .expect("checked above");
                 let previous = model.current_flag(&key);
                 model.flag_edited(key, *flag);

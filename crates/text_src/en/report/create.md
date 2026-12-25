@@ -35,6 +35,9 @@ Create block builds on vertices or on faces, not on both.
 ## pick_faces_to_extrude
 Pick the faces to extrude (the face filter helps).
 
+## pick_to_revolve
+Pick the points, edges or faces to revolve; pick one edge among them to turn about it.
+
 ## shared_faces_left_out
 {faces} two blocks share already left out.
 

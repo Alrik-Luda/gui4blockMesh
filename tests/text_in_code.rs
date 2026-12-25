@@ -1,7 +1,8 @@
 //! Keeps the interface texts central: every hover text goes through the help helper
-//! (`crate::ui::help::HelpHover`), and no text in `crates/text_src` is left without a use.
+//! (`crate::ui::help::HelpHover`), no widget shows a word written in the code, and no text
+//! in `crates/text_src` is left without a use.
 //!
-//! Both checks read the Rust sources, so they need no running interface.
+//! The checks read the Rust sources, so they need no running interface.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -113,9 +114,15 @@ fn every_text_is_used_in_the_code() {
         // them in `src/input/shortcuts`.
         // Report explanations are named after their reports and checked against them in
         // `every_explanation_names_a_report`. Picture captions are named after their pictures
-        // and checked against them in `src/user_docs.rs`.
+        // and checked against them in `src/user_docs.rs`. The headings of the families of
+        // report explanations (`labels.help_window.reports_<family>`) are used by the code the
+        // build writes (`text_src::report_family_heading`), which also requires them.
         .filter(|key| {
-            !key.starts_with("help.glossary.")
+            let family_heading = key
+                .strip_prefix("labels.help_window.reports_")
+                .is_some_and(|family| text_src::report_family_heading(family).is_some());
+            !family_heading
+                && !key.starts_with("help.glossary.")
                 && !key.starts_with("help.command.")
                 && !key.starts_with("help.report.")
                 && !key.starts_with("labels.user_docs.picture.")
@@ -149,4 +156,107 @@ fn every_explanation_names_a_report() {
         );
         assert_eq!(text_src::HelpId::explaining(report), Some(help));
     }
+}
+
+/// The egui calls that show a text in a widget.
+const WIDGET_CALLS: [&str; 10] = [
+    ".label(",
+    ".button(",
+    ".small_button(",
+    ".selectable_label(",
+    ".checkbox(",
+    ".heading(",
+    ".colored_label(",
+    ".radio_value(",
+    "RichText::new(",
+    "Button::new(",
+];
+
+/// Calls whose first argument is not shown in the interface: the placeholder names of a
+/// message, ids, and the message of a panic that cannot happen.
+const NAME_CALLS: [&str; 6] = [
+    ".with(",
+    ".with_text(",
+    "Id::new(",
+    ".id_salt(",
+    ".with_count(",
+    ".expect(",
+];
+
+/// The string literals in `code` that a person may read, without their quotes: every
+/// literal but the names given to [`NAME_CALLS`].
+fn string_literals(code: &str) -> Vec<&str> {
+    let bytes = code.as_bytes();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'"' {
+            let start = at + 1;
+            let before = code[..at].trim_end();
+            at = start;
+            while at < bytes.len() && bytes[at] != b'"' {
+                at += if bytes[at] == b'\\' { 2 } else { 1 };
+            }
+            if !NAME_CALLS.iter().any(|call| before.ends_with(call)) {
+                found.push(&code[start..at.min(code.len())]);
+            }
+        }
+        at += 1;
+    }
+    found
+}
+
+/// True if `literal` holds a word (two letters in a row) outside `{…}` placeholders: text
+/// a person reads, which belongs in `crates/text_src`. Symbols, single letters (axis names
+/// `X`, `x1`) and format strings of placeholders are not words.
+fn has_word(literal: &str) -> bool {
+    let mut depth = 0;
+    let mut letters = 0;
+    for c in literal.chars() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            c if depth == 0 && c.is_alphabetic() => {
+                letters += 1;
+                if letters >= 2 {
+                    return true;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        letters = 0;
+    }
+    false
+}
+
+#[test]
+fn widgets_show_no_text_written_in_the_code() {
+    let mut found = Vec::new();
+    for file in rust_files(Path::new("src")) {
+        let name = file.to_string_lossy();
+        if name.contains("/tests/") || name.contains("screenshots") {
+            continue;
+        }
+        let source = fs::read_to_string(&file).unwrap();
+        let code = match source.find("#[cfg(test)]") {
+            Some(at) => &source[..at],
+            None => &source[..],
+        };
+        for call in WIDGET_CALLS {
+            for (offset, _) in code.match_indices(call) {
+                let argument = bracketed_argument(code, offset + call.len());
+                for literal in string_literals(argument) {
+                    if has_word(literal) {
+                        found.push(format!("{}: {call}… \"{literal}\"", file.display()));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "text written in the code instead of crates/text_src:\n{}",
+        found.join("\n")
+    );
 }

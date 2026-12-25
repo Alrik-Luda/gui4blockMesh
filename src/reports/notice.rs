@@ -50,6 +50,15 @@ impl Notices {
         self.current.as_ref().map(|n| n.message.resolve())
     }
 
+    /// The text of the error shown now, if the notice is one (for tests).
+    #[cfg(test)]
+    pub fn current_error(&self) -> Option<String> {
+        self.current
+            .as_ref()
+            .filter(|n| n.severity == Severity::Error)
+            .map(|n| n.message.resolve())
+    }
+
     /// Draws the notice at the top of the information side of the viewport, below what is
     /// already there, and removes it when its time is up or it is clicked.
     pub fn show(&mut self, ctx: &egui::Context, overlay: &mut OverlayLayout) {

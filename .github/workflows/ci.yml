@@ -8,7 +8,7 @@ jobs:
       fail-fast: false
       matrix:
         # Windows is built for each release (release.yml); its tests are run on request.
-        os: [ubuntu-latest]
+        os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

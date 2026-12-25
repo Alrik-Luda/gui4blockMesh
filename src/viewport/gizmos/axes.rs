@@ -6,9 +6,9 @@
 
 use glam::DVec2;
 
-use crate::editing::Axis;
 use crate::ui::overlay::{OverlayEdge, OverlayLayout, OverlaySide};
 use crate::viewport::camera::CameraState;
+use mesh_model::Axis;
 
 /// Pixel length of a full axis arm.
 pub const AXES_GIZMO_ARM_LENGTH_PX: f32 = 36.0;

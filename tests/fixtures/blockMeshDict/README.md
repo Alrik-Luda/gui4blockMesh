@@ -23,6 +23,7 @@ dictionary as written as a fixture bug, and fix the fixture.
 | `master.blockMeshDict` | Everything that can coexist in one dictionary (see below) |
 | `variant_units` / `variant_scale` / `variant_convertToMeters` | The three mutually exclusive scaling keywords |
 | `variant_legacy_patches` | Deprecated `patches` list and plain `nx ny nz` density |
+| `variant_core_and_outer` | A 6 × 10 core and one outer block; mirrored at 45° the copy meets the core with other cell counts (Pattern's resolution) |
 | `variant_macros` + `macros_include.dict` | `$var`, `${var}`, `#calc`, `#include` |
 | `variant_external_geometry` | Two-surface projection, named vertices, `projectCurve`, `extrudedCircle`, `plate`; needs `curve2.vtk` |
 | `variant_external_sweep_cone` | `sweep` faces with a `triSurface` cone; needs `cone.obj` |

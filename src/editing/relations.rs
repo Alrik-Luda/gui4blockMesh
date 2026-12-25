@@ -64,11 +64,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use diagnostics::Severity;
 use glam::DVec3;
+
+use mesh_model::model_scale;
 use mesh_model::relations::measure::{
-    Positions, fit_problem, model_scale, shared_point, with_nearer_way, worst_residual,
+    Positions, face_limit_problem, fit_problem, shared_point, with_nearer_way, worst_residual,
 };
 use mesh_model::relations::solve::{Goal, Outcome, Problem, SOLVED_TOLERANCE, Unknown, solve};
-use mesh_model::relations::{element_text, locked_coordinates, pinned_coordinates};
+use mesh_model::relations::{AreaLimits, element_text, locked_coordinates, pinned_coordinates};
 use mesh_model::{
     Axis, BlockMeshModel, LineId, LineShape, LockAxes, LockedElement, ModelCommand, RelatedElement,
     Relation, RelationKind, Settings, VertexId, arc_geometry, end_handle, handle_points,
@@ -116,11 +118,29 @@ pub struct Refusal {
     /// True if breaking relations could let the edit through (false when a lock against
     /// turning is in the way, or a relation being added contradicts the others).
     pub can_break: bool,
+    /// Why, when the relations could hold but only by reshaping a face past the
+    /// [`AreaLimits`] (empty otherwise).
+    pub reasons: Vec<Message<ReportId>>,
 }
 
 impl Refusal {
-    /// The refusal as one sentence: "Along X (v0 v1) stops this edit."
+    /// The refusal as one sentence: "Along X (v0 v1) stops this edit.", with the reasons
+    /// and where to change the limits when a face would be reshaped too far.
     pub fn text(&self) -> Message<ReportId> {
+        if !self.reasons.is_empty() {
+            return Message::new(report::relations::STOPS_EDIT_BECAUSE)
+                .with("n", self.in_the_way.len())
+                .with_text(
+                    "names",
+                    text_src::joined_names(&self.in_the_way, report::common::LIST_AND)
+                        .expect("not empty"),
+                )
+                .with_text(
+                    "reasons",
+                    text_src::joined(self.reasons.clone(), report::common::LIST_SEMICOLON)
+                        .expect("not empty"),
+                );
+        }
         Message::new(report::relations::STOPS_EDIT)
             .with("n", self.in_the_way.len())
             .with_text(
@@ -658,7 +678,22 @@ pub fn settle(
     commands: Vec<ModelCommand>,
     policy: ConflictPolicy,
 ) -> Result<SettledEdit, Refusal> {
-    settle_with(model, commands, policy, &[])
+    settle_within(model, commands, policy, AreaLimits::default())
+}
+
+/// [`settle`], with the area relations reshaping faces no further than `limits` (the
+/// user's preferences).
+///
+/// # Errors
+/// A [`Refusal`] as for [`settle`], or when holding an area would reshape a face past the
+/// limits (breakable).
+pub fn settle_within(
+    model: &BlockMeshModel,
+    commands: Vec<ModelCommand>,
+    policy: ConflictPolicy,
+    limits: AreaLimits,
+) -> Result<SettledEdit, Refusal> {
+    settle_with(model, commands, policy, &[], limits)
 }
 
 /// The commands that make the relations at `indices` hold again (Relations window >
@@ -670,20 +705,56 @@ pub fn settle(
 pub fn commands_to_solve(
     model: &BlockMeshModel,
     indices: &[usize],
+    limits: AreaLimits,
 ) -> Result<SettledEdit, Refusal> {
-    settle_with(model, Vec::new(), ConflictPolicy::Refuse, indices)
+    settle_with(model, Vec::new(), ConflictPolicy::Refuse, indices, limits)
 }
 
 /// [`settle`], with the relations at `forced` (indices into the settings after the edit)
-/// solved even if the edit did not touch them.
+/// solved even if the edit did not touch them; then the bindings to variables the edit
+/// broke end ([`command_to_drop_broken_bindings`]).
 fn settle_with(
     model: &BlockMeshModel,
     commands: Vec<ModelCommand>,
     policy: ConflictPolicy,
     forced: &[usize],
+    limits: AreaLimits,
+) -> Result<SettledEdit, Refusal> {
+    let mut settled = settle_relations(model, commands, policy, forced, limits)?;
+    let settings = model.settings();
+    let sets_values = |command: &ModelCommand| !matches!(command, ModelCommand::SetLine { .. });
+    if settings.point_expressions.is_empty() && settings.cell_expressions.is_empty()
+        || !settled.commands.iter().any(sets_values)
+    {
+        return Ok(settled);
+    }
+    let mut after = model.clone();
+    if apply_to_scratch(&mut after, &settled.commands).is_ok()
+        && let Some(drop) = crate::editing::variables::command_to_drop_broken_bindings(&after)
+    {
+        settled.commands.push(drop);
+    }
+    Ok(settled)
+}
+
+/// The relations' part of [`settle_with`].
+fn settle_relations(
+    model: &BlockMeshModel,
+    commands: Vec<ModelCommand>,
+    policy: ConflictPolicy,
+    forced: &[usize],
+    limits: AreaLimits,
 ) -> Result<SettledEdit, Refusal> {
     let has_relations =
         |settings: &Settings| !settings.relations.is_empty() || !settings.locks.is_empty();
+    let sets_settings =
+        |command: &ModelCommand| matches!(command, ModelCommand::SetSettings { .. });
+    if !has_relations(model.settings()) && !commands.iter().any(sets_settings) {
+        return Ok(SettledEdit {
+            commands,
+            ..SettledEdit::default()
+        });
+    }
     let mut after = model.clone();
     if apply_to_scratch(&mut after, &commands).is_err() {
         // The history runs them again and says what failed; nothing to keep here.
@@ -737,14 +808,83 @@ fn settle_with(
                 ),
         ));
     }
-    let broken = solve_relations(
-        model,
-        &mut after,
-        &mut relations,
-        policy,
-        forced,
-        &mut settled,
-    )?;
+    // A reference plane the edit moved or turned (or made) takes the points kept on it along.
+    let moved_planes: Vec<String> = after
+        .settings()
+        .references
+        .iter()
+        .filter(|plane| {
+            plane.is_plane() && !model.settings().references.iter().any(|old| old == *plane)
+        })
+        .map(|plane| plane.name.clone())
+        .collect();
+    let mut forced = forced.to_vec();
+    for (i, relation) in relations.iter().enumerate() {
+        if relation.kind == RelationKind::OnPlane
+            && relation
+                .plane
+                .as_ref()
+                .is_some_and(|plane| moved_planes.contains(plane))
+            && !forced.contains(&i)
+        {
+            forced.push(i);
+        }
+    }
+    // Forced relations, by value: breaking one for the area limits shifts the indices.
+    let forced: Vec<Relation> = forced
+        .iter()
+        .filter_map(|i| relations.get(*i).cloned())
+        .collect();
+    let (unsolved, n_commands) = (after.clone(), settled.commands.len());
+    let mut broken = Vec::new();
+    loop {
+        let indices: Vec<usize> = forced
+            .iter()
+            .filter_map(|relation| relations.iter().position(|r| r == relation))
+            .collect();
+        broken.extend(solve_relations(
+            model,
+            &mut after,
+            &mut relations,
+            policy,
+            &indices,
+            &mut settled,
+        )?);
+        // The areas held; were the faces reshaped too far for it?
+        let too_far: Vec<(usize, Message<ReportId>)> = relations
+            .iter()
+            .enumerate()
+            .filter_map(|(i, relation)| {
+                let limits = relation.limits.unwrap_or(limits);
+                face_limit_problem(relation, model, &after, limits).map(|reason| (i, reason))
+            })
+            .collect();
+        if too_far.is_empty() {
+            break;
+        }
+        // A relation being added is not broken to make way for itself.
+        let can_break = too_far
+            .iter()
+            .all(|(i, _)| model.settings().relations.contains(&relations[*i]));
+        if policy == ConflictPolicy::Refuse || !can_break {
+            return Err(Refusal {
+                in_the_way: too_far
+                    .iter()
+                    .map(|(i, _)| describe(&relations[*i], model))
+                    .collect(),
+                can_break,
+                reasons: too_far.into_iter().map(|(_, reason)| reason).collect(),
+            });
+        }
+        // Break them and solve again without them, from the edit as it was.
+        for (i, _) in too_far.iter().rev() {
+            broken.push(describe(&relations[*i], model));
+            relations.remove(*i);
+        }
+        after = unsolved.clone();
+        settled.commands.truncate(n_commands);
+        settled.moved_corners.clear();
+    }
     if !broken.is_empty() {
         settled.notes.push((
             Severity::Warning,
@@ -902,6 +1042,7 @@ fn solve_relations(
                             .map(|(keeper, _)| keeper_text(*keeper, relations, before))
                             .collect(),
                         can_break,
+                        reasons: Vec::new(),
                     });
                 }
             }
@@ -1111,6 +1252,31 @@ pub fn relation_for(
         (RelationKind::FixedRadius, Some(line)) => {
             arc_geometry(position(line.start)?, position(line.end)?, &line.shape)?.radius
         }
+        // Dimensions start at what the model measures now.
+        (RelationKind::Distance, _) => {
+            position(*points.first()?)?.distance(position(*points.get(1)?)?)
+        }
+        (RelationKind::DistanceAlong(axis), _) => {
+            (position(*points.get(1)?)? - position(*points.first()?)?)[axis.index()]
+        }
+        (RelationKind::Angle, _) => mesh_model::relations::measure::angle_between_edges(
+            model,
+            *edges.first()?,
+            *edges.get(1)?,
+        )?,
+        // Ratios and areas, like dimensions, start at what the model measures now.
+        (RelationKind::LengthRatio, _) => {
+            let length = |id: &LineId| mesh_model::relations::measure::edge_length(model, *id);
+            length(edges.get(1)?)? / length(edges.first()?)?
+        }
+        (RelationKind::FixedArea, _) => {
+            mesh_model::relations::measure::face_area(model, points.get(..4)?)?
+        }
+        (RelationKind::AreaRatio, _) => {
+            let area =
+                |corners: &[VertexId]| mesh_model::relations::measure::face_area(model, corners);
+            area(points.get(4..8)?)? / area(points.get(..4)?)?
+        }
         (RelationKind::SymmetricAboutPlane(axis), _) => {
             let mirrored: Vec<VertexId> = if points.is_empty() {
                 edges
@@ -1133,7 +1299,8 @@ pub fn relation_for(
     fit_problem(&relation, model).is_none().then_some(relation)
 }
 
-/// The kinds of relation the picked `points` and `edges` can have, in menu order.
+/// The kinds of relation the picked `points` and `edges` can have, in menu order (the area
+/// kinds take faces, [`applicable_face_kinds`]).
 pub fn applicable_kinds(
     model: &BlockMeshModel,
     points: &[VertexId],
@@ -1141,7 +1308,19 @@ pub fn applicable_kinds(
 ) -> Vec<RelationKind> {
     RelationKind::ALL
         .into_iter()
+        .filter(|kind| !kind.takes_faces())
         .filter(|kind| relation_for(model, *kind, points, edges, false).is_some())
+        .collect()
+}
+
+/// The area kinds the picked faces can have (each face its four corners in loop order, in
+/// pick order), in menu order.
+pub fn applicable_face_kinds(model: &BlockMeshModel, faces: &[[VertexId; 4]]) -> Vec<RelationKind> {
+    let corners: Vec<VertexId> = faces.iter().flatten().copied().collect();
+    RelationKind::ALL
+        .into_iter()
+        .filter(|kind| kind.takes_faces())
+        .filter(|kind| relation_for(model, *kind, &corners, &[], false).is_some())
         .collect()
 }
 
@@ -2257,5 +2436,173 @@ mod tests {
             "the other half of the same circle: {through}"
         );
         assert!(moved_corners(&model).is_empty());
+    }
+
+    /// The corners of face (a b c d) of the box, as an area relation names it.
+    fn corners(model: &BlockMeshModel, indices: [usize; 4]) -> Vec<VertexId> {
+        indices.iter().map(|i| point(model, *i)).collect()
+    }
+
+    /// The area of face `indices` of `model`.
+    fn area_of(model: &BlockMeshModel, indices: [usize; 4]) -> f64 {
+        mesh_model::relations::measure::face_area(model, &corners(model, indices)).unwrap()
+    }
+
+    /// The box with a fixed area on its bottom face (0 1 2 3), 2 square units.
+    fn fixed_area_box() -> BlockMeshModel {
+        let model = box_model();
+        let relation = relation_for(
+            &model,
+            RelationKind::FixedArea,
+            &corners(&model, [0, 1, 2, 3]),
+            &[],
+            false,
+        )
+        .expect("a face fits a fixed area");
+        assert!(
+            (relation.value - 2.0).abs() < 1e-9,
+            "starts at what it measures"
+        );
+        with_relation(model, relation)
+    }
+
+    #[test]
+    fn a_fixed_area_holds_while_a_side_is_dragged_longer() {
+        let model = fixed_area_box();
+        let commands = move_point(&model, 1, DVec3::new(1.0, 0.0, 0.0));
+        let settled = settle(&model, commands, ConflictPolicy::Refuse).unwrap();
+        let mut after = model.clone();
+        run(&mut after, settled.commands);
+        assert!(
+            (position(&after, 1).x - 3.0).abs() < 1e-12,
+            "the dragged point stays"
+        );
+        assert!((area_of(&after, [0, 1, 2, 3]) - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn an_area_that_would_squash_its_face_refuses_the_edit_and_says_why() {
+        let model = fixed_area_box();
+        let commands = move_point(&model, 1, DVec3::new(300.0, 0.0, 0.0));
+        let refusal = settle(&model, commands.clone(), ConflictPolicy::Refuse).unwrap_err();
+        assert!(refusal.can_break);
+        assert_eq!(refusal.reasons.len(), 1);
+        let text = refusal.text().to_string();
+        assert!(text.starts_with("Fixed area (v0 v1 v2 v3) stops"), "{text}");
+        assert!(text.contains("face (v0 v1 v2 v3) would"), "{text}");
+        assert!(text.contains("Preferences > Editing"), "{text}");
+        // Looser limits let it through.
+        let loose = AreaLimits {
+            max_aspect_ratio: 1e9,
+            min_corner_angle_deg: 0.0,
+        };
+        assert!(settle_within(&model, commands.clone(), ConflictPolicy::Refuse, loose).is_ok());
+        // Breaking removes the area and makes the edit as asked.
+        let settled = settle(&model, commands, ConflictPolicy::Break).unwrap();
+        let mut after = model.clone();
+        run(&mut after, settled.commands);
+        assert!(after.settings().relations.is_empty());
+        assert!(
+            (position(&after, 2).y - 1.0).abs() < 1e-12,
+            "nothing squashed"
+        );
+    }
+
+    #[test]
+    fn a_face_already_past_the_limits_may_stay_so() {
+        let model = fixed_area_box();
+        let shape = |model: &BlockMeshModel| {
+            mesh_model::relations::measure::face_shape(model, &corners(model, [0, 1, 2, 3]))
+                .unwrap()
+        };
+        let strict = AreaLimits {
+            max_aspect_ratio: 1.5,
+            min_corner_angle_deg: 10.0,
+        };
+        assert!(shape(&model).0 > 1.5, "the box's bottom is 2:1 already");
+        // A move along the face's own line changes nothing about its shape.
+        let commands = move_point(&model, 4, DVec3::new(0.0, 0.0, 1.0));
+        assert!(settle_within(&model, commands, ConflictPolicy::Refuse, strict).is_ok());
+    }
+
+    #[test]
+    fn an_equal_area_follows_the_first_face() {
+        let model = box_model();
+        let faces: Vec<VertexId> = [[0, 1, 2, 3], [4, 5, 6, 7]]
+            .into_iter()
+            .flat_map(|face| corners(&model, face))
+            .collect();
+        let relation = relation_for(&model, RelationKind::EqualArea, &faces, &[], false).unwrap();
+        let model = with_relation(model, relation);
+        let commands = move_point(&model, 1, DVec3::new(1.0, 0.0, 0.0));
+        let settled = settle(&model, commands, ConflictPolicy::Refuse).unwrap();
+        let mut after = model.clone();
+        run(&mut after, settled.commands);
+        assert!(
+            (area_of(&after, [0, 1, 2, 3]) - 2.5).abs() < 1e-9,
+            "the first face is as dragged"
+        );
+        assert!(
+            (area_of(&after, [4, 5, 6, 7]) - 2.5).abs() < 1e-6,
+            "the second follows"
+        );
+    }
+
+    #[test]
+    fn an_area_ratio_starts_at_the_ratio_the_faces_have() {
+        let model = box_model();
+        let faces: Vec<VertexId> = [[0, 1, 2, 3], [0, 1, 5, 4]]
+            .into_iter()
+            .flat_map(|face| corners(&model, face))
+            .collect();
+        let relation = relation_for(&model, RelationKind::AreaRatio, &faces, &[], false).unwrap();
+        assert!((relation.value - 1.0).abs() < 1e-9);
+        let faces: Vec<VertexId> = [[0, 1, 2, 3], [0, 3, 7, 4]]
+            .into_iter()
+            .flat_map(|face| corners(&model, face))
+            .collect();
+        let relation = relation_for(&model, RelationKind::AreaRatio, &faces, &[], false).unwrap();
+        assert!((relation.value - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_length_ratio_keeps_the_second_edge_in_proportion() {
+        let model = box_model();
+        let edges = [line(&model, 0, 1), line(&model, 0, 3)];
+        let relation = relation_for(&model, RelationKind::LengthRatio, &[], &edges, false).unwrap();
+        assert!((relation.value - 0.5).abs() < 1e-12);
+        let model = with_relation(model, relation);
+        let commands = move_point(&model, 1, DVec3::new(2.0, 0.0, 0.0));
+        let settled = settle(&model, commands, ConflictPolicy::Refuse).unwrap();
+        let mut after = model.clone();
+        run(&mut after, settled.commands);
+        let length = |a, b| position(&after, a).distance(position(&after, b));
+        assert!((length(0, 1) - 4.0).abs() < 1e-12);
+        assert!((length(0, 3) - 2.0).abs() < 1e-6, "{}", length(0, 3));
+    }
+
+    #[test]
+    fn swapping_a_ratio_turns_the_faces_or_edges_round_and_inverts_it() {
+        let model = box_model();
+        let faces: Vec<VertexId> = [[0, 1, 2, 3], [0, 3, 7, 4]]
+            .into_iter()
+            .flat_map(|face| corners(&model, face))
+            .collect();
+        let relation = relation_for(&model, RelationKind::AreaRatio, &faces, &[], false).unwrap();
+        let swapped = relation.swapped().unwrap();
+        assert_eq!(swapped.points[..4], faces[4..]);
+        assert_eq!(swapped.points[4..], faces[..4]);
+        assert!((swapped.value - 2.0).abs() < 1e-9);
+        assert!(mesh_model::relations::measure::is_met(
+            &swapped,
+            &model,
+            model_scale(&model)
+        ));
+        let edges = [line(&model, 0, 1), line(&model, 0, 3), line(&model, 4, 5)];
+        let ratio =
+            relation_for(&model, RelationKind::LengthRatio, &[], &edges[..2], false).unwrap();
+        assert!((ratio.swapped().unwrap().value - 2.0).abs() < 1e-12);
+        let three = relation_for(&model, RelationKind::LengthRatio, &[], &edges, false).unwrap();
+        assert!(three.swapped().is_none(), "no one ratio for both followers");
     }
 }

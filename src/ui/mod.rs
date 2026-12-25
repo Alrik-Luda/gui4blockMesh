@@ -5,6 +5,8 @@ pub mod file_dialog;
 pub mod help;
 pub mod icons;
 pub mod menu;
+pub mod number_field;
 pub mod overlay;
 pub mod status_bar;
+pub mod tab_select;
 pub mod welcome;

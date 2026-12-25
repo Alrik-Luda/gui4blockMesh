@@ -10,6 +10,8 @@ pub mod input;
 pub mod project;
 pub mod reports;
 pub mod selection;
+#[cfg(test)]
+mod test_support;
 pub mod ui;
 #[cfg(test)]
 mod user_docs;

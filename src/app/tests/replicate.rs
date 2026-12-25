@@ -187,3 +187,110 @@ fn a_region_row_lights_up_its_blocks() {
         "taken for one frame, set again while hovered"
     );
 }
+
+/// A core of 6 × 10 cells and an outer block on its 10-cell side, written to a scratch
+/// case and opened.
+fn app_with_core_and_outer(ctx: &egui::Context) -> ViewportApp {
+    let path = scratch_folder("core-and-outer").join("system/blockMeshDict");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        "FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+        vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1)
+            (2 0 0) (2 1 0) (2 0 1) (2 1 1));
+        blocks (hex (0 1 2 3 4 5 6 7) (6 10 1) simpleGrading (1 1 1)
+                hex (1 8 9 2 5 10 11 6) (3 10 1) simpleGrading (1 1 1));",
+    )
+    .unwrap();
+    let mut app = ViewportApp::default();
+    assert!(app.open_path(&path));
+    app.reports_panel.is_open = false;
+    run_frames(ctx, &mut app, 6);
+    app
+}
+
+#[test]
+fn a_mirror_onto_other_cell_counts_asks_first_and_then_resolves() {
+    let ctx = egui::Context::default();
+    let mut app = app_with_core_and_outer(&ctx);
+    let outer = app
+        .document()
+        .unwrap()
+        .model
+        .iter_blocks()
+        .nth(1)
+        .unwrap()
+        .1
+        .vertices;
+    app.select_explicitly(ElementKind::Block, &[crate::selection::element_key(&outer)]);
+    app.handle_action(InputAction::Replicate(ReplicateKind::Mirror), &ctx);
+    let window = app.replicate_window.as_mut().unwrap();
+    window.point = DVec3::ZERO;
+    window.direction =
+        super::super::replicate_window::DirectionChoice::Typed(DVec3::new(1.0, -1.0, 0.0));
+    run_frames_from(&ctx, &mut app, 10, 2);
+    app.apply_replicate_window();
+    assert_eq!(n_blocks(&app), 2, "nothing applied yet");
+    let window = app
+        .replicate_window
+        .as_ref()
+        .expect("the window stays open");
+    assert_eq!(window.mismatches.len(), 1, "it lists the face");
+    run_frames_from(&ctx, &mut app, 20, 2);
+    app.apply_replicate_window_resolving(crate::editing::replicate::JoinChoice::AdaptCopy);
+    assert!(app.replicate_window.is_none());
+    assert_eq!(n_blocks(&app), 3);
+    let model = &app.document().unwrap().model;
+    assert_eq!(model.iter_blocks().next().unwrap().1.cells, [6, 10, 1]);
+    let copy = model.iter_blocks().nth(2).unwrap().1;
+    assert!(
+        copy.cells.contains(&6),
+        "the copy took the core's 6: {:?}",
+        copy.cells
+    );
+    // The mirror across a 45° plane leaves no rounding dust in the written dictionary.
+    use dialects::Dialect as _;
+    let written = dialects::openfoam14::OpenFoam14
+        .write(model, &dialects::ExportOptions::default())
+        .unwrap()
+        .text;
+    let longest_number = written
+        .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .map(|n| n.chars().filter(char::is_ascii_digit).count())
+        .max()
+        .unwrap_or(0);
+    assert!(longest_number <= 12, "{written}");
+    // One undo step takes the copy and its counts back.
+    app.handle_action(InputAction::Undo, &ctx);
+    let _ = wait_until_idle(&ctx, &mut app, 40);
+    assert_eq!(n_blocks(&app), 2);
+}
+
+#[test]
+fn the_polar_axis_is_picked_from_an_edge_clicked_in_the_view() {
+    let ctx = egui::Context::default();
+    let mut app = app_with_open_fixture(&ctx);
+    select_everything(&mut app);
+    app.handle_action(InputAction::Replicate(ReplicateKind::Polar), &ctx);
+    app.replicate_window.as_mut().unwrap().is_picking_axis = true;
+    assert!(app.is_picking_pattern_axis());
+
+    // A click on nothing leaves it waiting.
+    app.pick_pattern_axis(None);
+    assert!(app.is_picking_pattern_axis());
+
+    // A click on an edge along x through (0, 0.01, 0) takes its line as the axis.
+    let edge = points_at(
+        &app,
+        &[DVec3::new(0.0, 0.01, 0.0), DVec3::new(0.01, 0.01, 0.0)],
+    );
+    let hovered = crate::viewport::scene::Hovered::Line(crate::viewport::scene::HoveredLine {
+        ends: (edge[0], edge[1]),
+    });
+    app.pick_pattern_axis(Some(&hovered));
+    let window = app.replicate_window.as_ref().unwrap();
+    assert!(!window.is_picking_axis, "picking ends");
+    assert_eq!(window.direction.vector(), DVec3::X);
+    assert_eq!(window.point, DVec3::new(0.0, 0.01, 0.0));
+    assert!(window.axis_edge.is_some());
+}

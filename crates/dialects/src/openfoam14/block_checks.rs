@@ -27,9 +27,6 @@ const HEX_CORNER_LOCAL: [[usize; 3]; 8] = [
 /// Relative size below which a corner's edge vectors count as collapsed.
 const COLLAPSE_TOLERANCE: f64 = 1e-12;
 
-/// Relative distance below which two points count as coincident.
-const COINCIDENCE_TOLERANCE: f64 = 1e-9;
-
 fn issue(
     severity: Severity,
     kind: IssueKind,
@@ -183,12 +180,8 @@ pub(super) fn check_points(model: &BlockMeshModel, plan: &ExportPlan, issues: &m
         .iter()
         .filter_map(|id| model.vertex(*id).map(|v| (*id, v.world_position)))
         .collect();
-    let extent = positions
-        .iter()
-        .map(|(_, p)| p.abs().max_element())
-        .fold(0.0, f64::max)
-        .max(f64::MIN_POSITIVE);
-    let cell = COINCIDENCE_TOLERANCE * extent;
+    // The same place as everywhere else in the program.
+    let cell = mesh_model::same_position_tolerance(model).max(f64::MIN_POSITIVE);
     let mut seen: HashMap<[i64; 3], VertexId> = HashMap::new();
     for (id, position) in positions {
         let key = (position / cell).round().as_i64vec3().to_array();

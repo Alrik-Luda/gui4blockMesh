@@ -26,11 +26,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::measure::model_scale;
 use super::solve::{Goal, Unknown, jacobian_at};
 use super::{LockAxes, LockedElement, RelatedElement, pinned_coordinates};
 use crate::ids::{LineId, VertexId};
 use crate::model::BlockMeshModel;
+use crate::model_scale;
 use crate::vector::Axis;
 use text_src::Message;
 

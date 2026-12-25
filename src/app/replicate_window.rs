@@ -10,25 +10,32 @@
 //! points into one, or every pair closer than a tolerance.
 
 use crate::ui::help::HelpHover;
+use crate::ui::number_field::NumberField;
 use std::collections::BTreeSet;
 
 use glam::DVec3;
 use mesh_model::{VertexId, sample_line_shape};
 
 use super::ViewportApp;
-use super::transform::SHARED_POSITION_TOLERANCE;
+use super::side_panel::DockedDialog;
 use crate::editing::replicate::{
-    MergeTarget, ReplicaSource, Replication, axis_of_edge, commands_to_merge_points,
-    commands_to_merge_within, commands_to_remove_original, commands_to_replicate, extent_along,
-    full_circle_angle,
+    CellMismatch, JoinChoice, MergeTarget, ReplicaSource, Replication, axis_of_edge,
+    cell_mismatches, commands_to_merge_points, commands_to_merge_within,
+    commands_to_remove_original, commands_to_replicate, commands_to_replicate_keeping_apart,
+    commands_to_resolve_mismatches, extent_along, full_circle_angle, points_to_keep_apart,
 };
+use crate::editing::steps::Part;
 use crate::selection::{ElementKind, Selection, element_key};
 use crate::viewport::camera::{CameraState, DEFAULT_FOCAL_LENGTH_PX};
 use crate::viewport::panes::PaneId;
 use crate::viewport::scene::SELECTION_COLOUR;
 use crate::viewport::screen_position;
 use diagnostics::Severity;
-use text_src::{Message, help, labels, report, status};
+use text_src::{LabelId, Message, help, labels, report, status};
+
+/// The merge distance the Merge points window starts with, as a share of the model's size:
+/// generous, as the user picked the points to merge.
+const MERGE_DISTANCE_SHARE: f64 = 1e-3;
 
 /// Radius of the handles of the plane's or axis's point and tip, in pixels.
 const HANDLE_RADIUS_PX: f32 = 7.0;
@@ -80,6 +87,28 @@ impl DirectionChoice {
     }
 }
 
+/// A copy of the plane or axis a window is setting ([`ViewportApp::open_guide`]).
+#[derive(Clone, Copy, Debug)]
+struct GuideView {
+    point: DVec3,
+    direction: DVec3,
+    /// Mirror for a plane, Polar for an axis: sets the tip handle's length.
+    mode: ReplicateMode,
+    grabbed: Option<ReplicateHandle>,
+}
+
+/// The plane or axis a window is setting, to change ([`ViewportApp::open_guide_mut`]).
+struct GuideMut<'a> {
+    point: &'a mut DVec3,
+    direction: &'a mut DirectionChoice,
+    grabbed: &'a mut Option<ReplicateHandle>,
+    /// The edge an axis came from, for windows that take one.
+    axis_edge: Option<&'a mut Option<(VertexId, VertexId)>>,
+    /// True if moving the point keeps that edge (Pattern), false if any change drops it
+    /// (Revolve).
+    is_edge_kept_on_move: bool,
+}
+
 /// The Replicate window's state.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct ReplicateWindow {
@@ -87,6 +116,8 @@ pub(super) struct ReplicateWindow {
     pub(super) mode: ReplicateMode,
     /// What is copied, fixed when the window opens.
     pub(super) source: ReplicaSource,
+    /// The elements picked for it, for the step tree.
+    pub(super) picked: Vec<Part>,
     /// The plane's or the axis's point (metres).
     pub(super) point: DVec3,
     /// The mirror normal, the linear direction or the polar axis.
@@ -99,14 +130,22 @@ pub(super) struct ReplicateWindow {
     pub(super) is_one_instance: bool,
     /// Linear: the spacing (metres) otherwise.
     pub(super) spacing: f64,
-    /// Polar: copies around the full circle.
-    pub(super) is_full_circle: bool,
+    /// Polar: copies around the full rotation.
+    pub(super) is_full_rotation: bool,
     /// Polar: the angle between copies (degrees) otherwise.
     pub(super) angle_deg: f64,
     /// Polar: the edge the axis came from, if any.
     pub(super) axis_edge: Option<(VertexId, VertexId)>,
+    /// The reference axis the axis was picked from, if it was.
+    pub(super) axis_reference: Option<String>,
+    /// Polar: true while the next click in the view picks the axis (an edge or a reference
+    /// axis).
+    pub(super) is_picking_axis: bool,
     /// The handle being dragged in the view, if any.
     pub(super) grabbed: Option<ReplicateHandle>,
+    /// Faces where the last Apply would join blocks with different cell counts; while there
+    /// are some, the window asks how to resolve them instead of offering Apply.
+    pub(super) mismatches: Vec<CellMismatch>,
 }
 
 /// The two handles of the mirror plane and the polar axis in the view.
@@ -142,10 +181,11 @@ pub(super) fn vector_fields(ui: &mut egui::Ui, value: &mut DVec3, factor: f64, u
             let mut shown = value[i] / factor;
             if ui
                 .add(
-                    egui::DragValue::new(&mut shown)
+                    NumberField::new(&mut shown)
                         .speed(0.01)
                         .max_decimals(6)
-                        .suffix(format!(" {unit}")),
+                        .suffix(format!(" {unit}"))
+                        .length(),
                 )
                 .changed()
             {
@@ -155,21 +195,50 @@ pub(super) fn vector_fields(ui: &mut egui::Ui, value: &mut DVec3, factor: f64, u
     });
 }
 
-/// The direction row: X, Y, Z or typed.
-pub(super) fn direction_row(ui: &mut egui::Ui, label: &str, direction: &mut DirectionChoice) {
+/// The direction row: X, Y, Z or typed, and with `picking` a button that makes the next
+/// click in the view pick it (an edge or a reference axis); `picking` is true while armed.
+pub(super) fn direction_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    direction: &mut DirectionChoice,
+    picking: Option<&mut bool>,
+) {
     ui.horizontal(|ui| {
         ui.label(label);
+        let is_picking = picking.as_deref().copied().unwrap_or(false);
+        let mut stop_picking = false;
         for (i, name) in ["X", "Y", "Z"].iter().enumerate() {
             if ui
-                .selectable_label(*direction == DirectionChoice::Axis(i), *name)
+                .selectable_label(!is_picking && *direction == DirectionChoice::Axis(i), *name)
                 .clicked()
             {
                 *direction = DirectionChoice::Axis(i);
+                stop_picking = true;
             }
         }
         let is_typed = matches!(direction, DirectionChoice::Typed(_));
-        if ui.selectable_label(is_typed, "typed").clicked() && !is_typed {
-            *direction = DirectionChoice::Typed(direction.vector());
+        if ui
+            .selectable_label(
+                !is_picking && is_typed,
+                text_src::label(labels::common::TYPED),
+            )
+            .clicked()
+        {
+            if !is_typed {
+                *direction = DirectionChoice::Typed(direction.vector());
+            }
+            stop_picking = true;
+        }
+        if let Some(picking) = picking {
+            if ui
+                .selectable_label(*picking, text_src::label(labels::replicate::PICK_AXIS))
+                .help(help::replicate::PICK_AXIS)
+                .clicked()
+            {
+                *picking = !*picking;
+            } else if stop_picking {
+                *picking = false;
+            }
         }
     });
     if let DirectionChoice::Typed(vector) = direction {
@@ -177,14 +246,218 @@ pub(super) fn direction_row(ui: &mut egui::Ui, label: &str, direction: &mut Dire
     }
 }
 
+/// The axis an axis dialog (Pattern's polar mode, Revolve) sets, for [`axis_rows`].
+pub(super) struct AxisRows<'a> {
+    /// A point of the axis (metres).
+    pub(super) point: &'a mut DVec3,
+    /// Its direction.
+    pub(super) direction: &'a mut DirectionChoice,
+    /// The edge the axis came from, if any.
+    pub(super) axis_edge: &'a mut Option<(VertexId, VertexId)>,
+    /// True while the next click in the view picks the axis.
+    pub(super) is_picking: &'a mut bool,
+    /// True if moving the point keeps the edge note (Pattern), false if any change drops
+    /// it (Revolve).
+    pub(super) is_edge_kept_on_move: bool,
+}
+
+/// The axis rows Pattern's polar mode and Revolve share: where the axis came from, its
+/// direction (X, Y, Z, typed or picked in the view), and the point it runs through (at the
+/// pivot or typed).
+pub(super) fn axis_rows(
+    ui: &mut egui::Ui,
+    axis: AxisRows<'_>,
+    pivot: Option<DVec3>,
+    factor: f64,
+    unit: &str,
+) {
+    if axis.axis_edge.is_some() {
+        ui.label(
+            egui::RichText::new(text_src::label(labels::replicate::AXIS_FROM_PICKED_EDGE))
+                .small()
+                .weak(),
+        );
+    }
+    let (direction_before, point_before) = (*axis.direction, *axis.point);
+    direction_row(
+        ui,
+        text_src::label(labels::replicate::AXIS),
+        axis.direction,
+        Some(&mut *axis.is_picking),
+    );
+    if *axis.is_picking {
+        ui.label(
+            egui::RichText::new(text_src::label(labels::replicate::PICK_AXIS_HINT))
+                .small()
+                .weak(),
+        );
+    }
+    ui.horizontal(|ui| {
+        ui.label(text_src::label(labels::replicate::AXIS_THROUGH));
+        if ui
+            .add_enabled(
+                pivot.is_some(),
+                egui::Button::new(text_src::label(labels::common::AT_PIVOT)),
+            )
+            .help(help::replicate::DIRECTION_HANDLE)
+            .clicked()
+            && let Some(pivot) = pivot
+        {
+            *axis.point = pivot;
+        }
+    });
+    vector_fields(ui, axis.point, factor, unit);
+    let is_moved = *axis.point != point_before && !axis.is_edge_kept_on_move;
+    if *axis.direction != direction_before || is_moved {
+        *axis.axis_edge = None;
+    }
+}
+
+/// The turn an axis dialog sets, for [`turn_rows`]: Pattern's polar copies or Revolve's
+/// segments, each `angle_deg` on from the one before.
+pub(super) struct TurnRows<'a> {
+    /// All the way round: the instances share the circle evenly.
+    pub(super) is_full_rotation: &'a mut bool,
+    /// The angle from one instance to the next (degrees), when not all the way round.
+    pub(super) angle_deg: &'a mut f64,
+    /// How many copies or segments.
+    pub(super) count: u32,
+    /// The angle the full rotation gives each instance (degrees), which the fields start
+    /// from when it is switched off.
+    pub(super) full_angle_deg: f64,
+    /// The largest angle from one instance to the next (degrees).
+    pub(super) max_angle_deg: f64,
+    /// "Angle between copies" or between segments.
+    pub(super) between: LabelId,
+    /// "Angle between original and last copy" or segment.
+    pub(super) to_last: LabelId,
+}
+
+/// The "Full rotation" row Pattern's polar mode and Revolve share, and with it off two
+/// linked fields: the angle from one instance to the next and from the original to the last
+/// (that times the count); changing either changes the other.
+pub(super) fn turn_rows(ui: &mut egui::Ui, turn: TurnRows<'_>) {
+    let was_full = *turn.is_full_rotation;
+    ui.horizontal(|ui| {
+        ui.label(text_src::label(labels::replicate::FULL_ROTATION))
+            .help(help::replicate::FULL_ROTATION);
+        ui.checkbox(turn.is_full_rotation, "")
+            .help(help::replicate::FULL_ROTATION);
+    });
+    if *turn.is_full_rotation {
+        return;
+    }
+    if was_full {
+        *turn.angle_deg = turn.full_angle_deg;
+    }
+    let limit = turn.max_angle_deg;
+    ui.horizontal(|ui| {
+        ui.label(text_src::label(turn.between))
+            .help(help::replicate::ANGLE_BETWEEN);
+        ui.add(
+            NumberField::new(&mut *turn.angle_deg)
+                .range(-limit..=limit)
+                .speed(0.5)
+                .suffix("°"),
+        );
+    });
+    let count = f64::from(turn.count.max(1));
+    let mut to_last = *turn.angle_deg * count;
+    ui.horizontal(|ui| {
+        ui.label(text_src::label(turn.to_last))
+            .help(help::replicate::ANGLE_TO_LAST);
+        if ui
+            .add(
+                NumberField::new(&mut to_last)
+                    .range(-limit * count..=limit * count)
+                    .speed(0.5)
+                    .suffix("°"),
+            )
+            .changed()
+        {
+            *turn.angle_deg = to_last / count;
+        }
+    });
+}
+
 impl ViewportApp {
-    /// The tolerance of shared positions in the open model: its size times a tiny share.
+    /// True while Pattern's polar mode or Revolve waits for a click that picks its axis.
+    pub(super) fn is_picking_pattern_axis(&self) -> bool {
+        if let Some(window) = &self.revolve_window {
+            return window.is_picking_axis;
+        }
+        self.replicate_window
+            .as_ref()
+            .is_some_and(|w| w.mode == ReplicateMode::Polar && w.is_picking_axis)
+    }
+
+    /// A click while the Pattern window picks its axis: a hovered edge gives the axis of
+    /// [`axis_of_edge`] (a straight edge its line, an arc its circle's axis), a hovered
+    /// reference axis itself; then picking ends. Anything else leaves it waiting, with a
+    /// note.
+    pub(super) fn pick_pattern_axis(&mut self, hovered: Option<&crate::viewport::scene::Hovered>) {
+        let Some(document) = &self.document else {
+            return;
+        };
+        let model = &document.model;
+        let from_edge = match hovered {
+            Some(crate::viewport::scene::Hovered::Line(line)) => {
+                axis_of_edge(model, line.ends.0, line.ends.1).map(|axis| (axis, Some(line.ends)))
+            }
+            _ => None,
+        };
+        let from_reference = || {
+            let name = self.hovered_reference.as_ref()?;
+            let reference = model
+                .settings()
+                .references
+                .iter()
+                .find(|r| &r.name == name)?;
+            match reference.shape {
+                mesh_model::ReferenceShape::Axis { origin, direction } => {
+                    Some(((origin, direction), None))
+                }
+                mesh_model::ReferenceShape::Plane { .. } => None,
+            }
+        };
+        let picked = if hovered.is_some() {
+            from_edge
+        } else {
+            from_reference()
+        };
+        let Some(((point, direction), edge)) = picked else {
+            self.notices.post(
+                Severity::Note,
+                Message::new(report::replicate::PICK_AN_AXIS),
+            );
+            return;
+        };
+        let reference = (hovered.is_none())
+            .then(|| self.hovered_reference.clone())
+            .flatten();
+        if let Some(window) = &mut self.revolve_window {
+            window.point = point;
+            window.direction = DirectionChoice::Typed(direction);
+            window.axis_edge = edge;
+            window.axis_reference = reference;
+            window.is_picking_axis = false;
+        } else if let Some(window) = &mut self.replicate_window {
+            window.point = point;
+            window.direction = DirectionChoice::Typed(direction);
+            window.axis_edge = edge;
+            window.axis_reference = reference;
+            window.is_picking_axis = false;
+        }
+    }
+
+    /// The distance below which two positions in the open model are the same place
+    /// ([`mesh_model::same_position_tolerance`]).
     pub(super) fn shared_position_tolerance(&self) -> f64 {
-        let size = self
-            .scene
-            .bounds()
-            .map_or(1.0, |(min, max)| (max - min).length().max(1e-6));
-        size * SHARED_POSITION_TOLERANCE
+        self.document
+            .as_ref()
+            .map_or(mesh_model::SAME_POSITION_SHARE, |document| {
+                mesh_model::same_position_tolerance(&document.model)
+            })
     }
 
     /// Mesh > Replicate > `mode`…: opens the window on what is selected; with exactly one
@@ -219,20 +492,36 @@ impl ViewportApp {
             );
             return;
         }
+        let axis_line = axis_edge.and_then(|(a, b)| document.model.find_line_between(a, b));
+        let mut picked = Vec::new();
+        if self.has_step_tree {
+            let Some(parts) = self.picked_parts() else {
+                return;
+            };
+            picked = parts;
+            picked.retain(|part| axis_line.is_none_or(|line| *part != Part::Line(line)));
+        }
+        let Some(document) = &self.document else {
+            return;
+        };
         let pivot = self.resting_pivot().unwrap_or(DVec3::ZERO);
         let mut window = ReplicateWindow {
             mode,
             source,
+            picked,
             point: pivot,
             direction: DirectionChoice::Axis(if mode == ReplicateMode::Polar { 2 } else { 0 }),
             removes_original: false,
             copies: if mode == ReplicateMode::Polar { 3 } else { 2 },
             is_one_instance: true,
             spacing: 0.0,
-            is_full_circle: true,
+            is_full_rotation: true,
             angle_deg: 90.0,
             axis_edge,
+            axis_reference: None,
+            is_picking_axis: false,
             grabbed: None,
+            mismatches: Vec::new(),
         };
         if let Some((a, b)) = axis_edge
             && let Some((point, direction)) = axis_of_edge(&document.model, a, b)
@@ -245,28 +534,21 @@ impl ViewportApp {
         self.replicate_window = Some(window);
     }
 
-    /// True while a mesh tool's window is open (Replicate, Merge points, Split, Non-conformal
-    /// couples, Templates, Reorder vertices); `Esc` closes it.
+    /// True if a tool's dialog is open ([`DockedDialog::is_tool`]).
     pub(super) fn has_tool_window(&self) -> bool {
-        self.replicate_window.is_some()
-            || self.merge_window.is_some()
-            || self.split_window.is_some()
-            || self.couples_window.is_some()
-            || self.template_window.is_some()
-            || self.reorder_window.is_some()
+        DockedDialog::ALL
+            .into_iter()
+            .any(|dialog| dialog.is_tool() && self.is_dialog_open(dialog))
     }
 
-    /// Closes the windows that edit one element or tool, so one opens at a time.
+    /// Closes the element editors and the tools' dialogs, so one opens at a time.
     pub(super) fn close_tool_windows(&mut self) {
         self.block_window = None;
         self.edge_window = None;
         self.face_window = None;
-        self.replicate_window = None;
-        self.merge_window = None;
-        self.split_window = None;
-        self.couples_window = None;
-        self.template_window = None;
-        self.reorder_window = None;
+        for dialog in DockedDialog::ALL.into_iter().filter(|d| d.is_tool()) {
+            self.close_dialog(dialog);
+        }
     }
 
     /// The replication the window describes.
@@ -291,7 +573,7 @@ impl ViewportApp {
             ReplicateMode::Polar => Replication::Polar {
                 point: window.point,
                 direction,
-                angle: if window.is_full_circle {
+                angle: if window.is_full_rotation {
                     full_circle_angle(window.copies)
                 } else {
                     window.angle_deg.to_radians()
@@ -310,6 +592,8 @@ impl ViewportApp {
         let Some(mut window) = self.replicate_window.clone() else {
             return;
         };
+        let before = window.clone();
+        let mut choice = None;
         let unit = self.unit_label();
         let factor = self.metres_per_unit();
         let pivot = self.resting_pivot();
@@ -373,6 +657,7 @@ impl ViewportApp {
                             ui,
                             text_src::label(labels::replicate::PLANE_NORMAL),
                             &mut window.direction,
+                            None,
                         );
                         point_rows(
                             ui,
@@ -389,10 +674,11 @@ impl ViewportApp {
                             ui,
                             text_src::label(labels::replicate::DIRECTION),
                             &mut window.direction,
+                            None,
                         );
                         ui.horizontal(|ui| {
                             ui.label(text_src::label(labels::replicate::COPIES));
-                            ui.add(egui::DragValue::new(&mut window.copies).range(1..=MAX_COPIES));
+                            ui.add(NumberField::new(&mut window.copies).range(1..=MAX_COPIES));
                         });
                         ui.checkbox(
                             &mut window.is_one_instance,
@@ -405,10 +691,11 @@ impl ViewportApp {
                                 let mut shown = window.spacing / factor;
                                 if ui
                                     .add(
-                                        egui::DragValue::new(&mut shown)
+                                        NumberField::new(&mut shown)
                                             .speed(0.01)
                                             .max_decimals(6)
-                                            .suffix(format!(" {unit}")),
+                                            .suffix(format!(" {unit}"))
+                                            .length(),
                                     )
                                     .changed()
                                 {
@@ -418,66 +705,88 @@ impl ViewportApp {
                         }
                     }
                     ReplicateMode::Polar => {
-                        if window.axis_edge.is_some() {
-                            ui.label(
-                                egui::RichText::new(text_src::label(
-                                    labels::replicate::AXIS_FROM_PICKED_EDGE,
-                                ))
-                                .small()
-                                .weak(),
-                            );
-                        }
-                        direction_row(
+                        axis_rows(
                             ui,
-                            text_src::label(labels::replicate::AXIS),
-                            &mut window.direction,
-                        );
-                        point_rows(
-                            ui,
-                            &mut window,
-                            text_src::label(labels::replicate::AXIS_THROUGH),
+                            AxisRows {
+                                point: &mut window.point,
+                                direction: &mut window.direction,
+                                axis_edge: &mut window.axis_edge,
+                                is_picking: &mut window.is_picking_axis,
+                                is_edge_kept_on_move: true,
+                            },
+                            pivot,
+                            factor,
+                            &unit,
                         );
                         ui.horizontal(|ui| {
                             ui.label(text_src::label(labels::replicate::COPIES));
-                            ui.add(egui::DragValue::new(&mut window.copies).range(1..=MAX_COPIES));
+                            ui.add(NumberField::new(&mut window.copies).range(1..=MAX_COPIES));
                         });
-                        ui.checkbox(
-                            &mut window.is_full_circle,
-                            text_src::label(labels::replicate::FULL_CIRCLE),
-                        )
-                        .help(help::replicate::FULL_CIRCLE);
-                        if !window.is_full_circle {
-                            ui.horizontal(|ui| {
-                                ui.label(text_src::label(labels::common::ANGLE));
-                                ui.add(
-                                    egui::DragValue::new(&mut window.angle_deg)
-                                        .range(-360.0..=360.0)
-                                        .speed(0.5)
-                                        .suffix("°"),
-                                );
-                            });
-                        }
+                        turn_rows(
+                            ui,
+                            TurnRows {
+                                is_full_rotation: &mut window.is_full_rotation,
+                                angle_deg: &mut window.angle_deg,
+                                count: window.copies,
+                                full_angle_deg: full_circle_angle(window.copies).to_degrees(),
+                                max_angle_deg: 360.0,
+                                between: labels::replicate::ANGLE_BETWEEN_COPIES,
+                                to_last: labels::replicate::ANGLE_TO_LAST_COPY,
+                            },
+                        );
                     }
                 }
-                ui.horizontal(|ui| {
-                    is_applied = ui.button(text_src::label(labels::common::APPLY)).clicked();
-                    is_cancelled = ui.button(text_src::label(labels::common::CANCEL)).clicked();
-                });
+                if window.mismatches.is_empty() {
+                    ui.horizontal(|ui| {
+                        is_applied = ui.button(text_src::label(labels::common::APPLY)).clicked();
+                        is_cancelled = ui.button(text_src::label(labels::common::CANCEL)).clicked();
+                    });
+                } else {
+                    choice = show_mismatches(ui, &window.mismatches);
+                    if choice.is_none()
+                        && ui.button(text_src::label(labels::common::CANCEL)).clicked()
+                    {
+                        // Back to the settings.
+                        window.mismatches.clear();
+                    }
+                }
             },
         );
         if !is_open || is_cancelled {
             self.replicate_window = None;
             return;
         }
+        // A changed setting makes the found mismatches stale.
+        let mut settings = before.clone();
+        settings.mismatches = window.mismatches.clone();
+        settings.grabbed = window.grabbed;
+        if settings != window {
+            window.mismatches.clear();
+        }
         self.replicate_window = Some(window);
         if is_applied {
             self.apply_replicate_window();
+        } else if let Some(choice) = choice {
+            self.apply_replicate_window_resolving(choice);
         }
     }
 
-    /// Applies the Replicate window as one undo step and selects the copies; the window
-    /// closes. A problem leaves it open with a warning.
+    /// Applies the Pattern window as one undo step and selects the copies; the window
+    /// closes. A problem leaves it open with a warning. If the copies would join existing
+    /// blocks on faces with different cell counts, nothing is applied: the window lists
+    /// those faces and asks how to resolve them (`apply_replicate_window_resolving`).
     pub(super) fn apply_replicate_window(&mut self) {
+        self.apply_replicate_with(None);
+    }
+
+    /// Applies the Pattern window, resolving faces with different cell counts by `choice`.
+    pub(super) fn apply_replicate_window_resolving(&mut self, choice: JoinChoice) {
+        self.apply_replicate_with(Some(choice));
+    }
+
+    /// [`Self::apply_replicate_window`], with the resolution of mismatched faces if one was
+    /// chosen.
+    fn apply_replicate_with(&mut self, choice: Option<JoinChoice>) {
         let (Some(window), Some(document)) = (self.replicate_window.clone(), &self.document) else {
             return;
         };
@@ -507,6 +816,51 @@ impl ViewportApp {
                     return;
                 }
             };
+        let mut after = model.clone();
+        if crate::editing::apply_to_scratch(&mut after, &replica.commands).is_ok() {
+            let mismatches = cell_mismatches(&after, &replica.blocks);
+            if !mismatches.is_empty() {
+                let resolved = match choice {
+                    None => {
+                        window.mismatches = mismatches;
+                        self.replicate_window = Some(window);
+                        return;
+                    }
+                    Some(JoinChoice::ThinWall) => {
+                        let apart = points_to_keep_apart(&after, &replica.blocks, &mismatches);
+                        commands_to_replicate_keeping_apart(
+                            model,
+                            &window.source,
+                            &replication,
+                            tolerance,
+                            &apart,
+                        )
+                        .map(|walled| {
+                            replica = walled;
+                        })
+                    }
+                    Some(choice) => commands_to_resolve_mismatches(&after, &replica.blocks, choice)
+                        .map(|fix| replica.commands.extend(fix)),
+                };
+                if let Err(problem) = resolved {
+                    self.notices.post(
+                        Severity::Warning,
+                        Message::new(report::replicate::NOT_REPLICATED)
+                            .with_text("problem", problem),
+                    );
+                    return;
+                }
+                if choice == Some(JoinChoice::ThinWall) {
+                    self.notices.post(
+                        Severity::Note,
+                        Message::new(report::replicate::THIN_WALLS).with_text(
+                            "faces",
+                            Message::new(report::count::FACES).with("n", mismatches.len()),
+                        ),
+                    );
+                }
+            }
+        }
         if window.mode == ReplicateMode::Mirror && window.removes_original {
             let mut after = model.clone();
             if crate::editing::apply_to_scratch(&mut after, &replica.commands).is_ok() {
@@ -526,7 +880,13 @@ impl ViewportApp {
             .with("family", text_src::label(labels::tools::PATTERN))
             .with("mode", window.mode.label().to_lowercase());
         self.replicate_window = None;
-        if self.apply_edit_selecting(label, replica.commands, selection) {
+        let is_done = if self.has_step_tree {
+            let step = window.step(model, choice);
+            self.take_step(step)
+        } else {
+            self.apply_edit_selecting(label, replica.commands, selection)
+        };
+        if is_done {
             let copies = Message::new(report::count::COPIES).with("n", replica.n_copies);
             let message = if replica.n_shared > 0 {
                 Message::new(report::replicate::REPLICATED_SHARED).with_text(
@@ -557,52 +917,101 @@ impl ViewportApp {
         }
     }
 
-    /// The plane or axis being set, from the Replicate window (mirror, polar) or the Split
-    /// window: its point, its unit direction and how long its arrow is drawn.
-    fn active_guide(&self) -> Option<(DVec3, DVec3, f64)> {
+    /// The plane or axis being set, in whichever window sets one: Split (a plane), Revolve
+    /// (an axis) or Pattern (Mirror's plane, Polar's axis; Linear has none). The one place
+    /// that knows which window holds the guide.
+    fn open_guide(&self) -> Option<GuideView> {
         if let Some(window) = &self.split_window {
-            let length = self.replicate_tip_length(ReplicateMode::Mirror);
-            return Some((window.point, window.direction.vector(), length));
+            return Some(GuideView {
+                point: window.point,
+                direction: window.direction.vector(),
+                mode: ReplicateMode::Mirror,
+                grabbed: window.grabbed,
+            });
+        }
+        if let Some(window) = &self.revolve_window {
+            return Some(GuideView {
+                point: window.point,
+                direction: window.direction.vector(),
+                mode: ReplicateMode::Polar,
+                grabbed: window.grabbed,
+            });
         }
         let window = self.replicate_window.as_ref()?;
+        (window.mode != ReplicateMode::Linear).then(|| GuideView {
+            point: window.point,
+            direction: window.direction.vector(),
+            mode: window.mode,
+            grabbed: window.grabbed,
+        })
+    }
+
+    /// The guide of [`Self::open_guide`], to change.
+    fn open_guide_mut(&mut self) -> Option<GuideMut<'_>> {
+        if let Some(window) = &mut self.split_window {
+            return Some(GuideMut {
+                point: &mut window.point,
+                direction: &mut window.direction,
+                grabbed: &mut window.grabbed,
+                axis_edge: None,
+                is_edge_kept_on_move: false,
+            });
+        }
+        if let Some(window) = &mut self.revolve_window {
+            return Some(GuideMut {
+                point: &mut window.point,
+                direction: &mut window.direction,
+                grabbed: &mut window.grabbed,
+                axis_edge: Some(&mut window.axis_edge),
+                is_edge_kept_on_move: false,
+            });
+        }
+        let window = self.replicate_window.as_mut()?;
         if window.mode == ReplicateMode::Linear {
             return None;
         }
-        let length = self.replicate_tip_length(window.mode);
-        Some((window.point, window.direction.vector(), length))
+        Some(GuideMut {
+            point: &mut window.point,
+            direction: &mut window.direction,
+            grabbed: &mut window.grabbed,
+            axis_edge: Some(&mut window.axis_edge),
+            is_edge_kept_on_move: true,
+        })
+    }
+
+    /// The open guide: its point, its unit direction and the length of its tip handle.
+    fn active_guide(&self) -> Option<(DVec3, DVec3, f64)> {
+        let guide = self.open_guide()?;
+        let length = self.replicate_tip_length(guide.mode);
+        Some((guide.point, guide.direction, length))
     }
 
     /// The handle of the guide being dragged.
     fn guide_grabbed(&self) -> Option<ReplicateHandle> {
-        match (&self.split_window, &self.replicate_window) {
-            (Some(window), _) => window.grabbed,
-            (None, Some(window)) => window.grabbed,
-            (None, None) => None,
-        }
+        self.open_guide()?.grabbed
     }
 
     /// Sets the handle of the guide being dragged.
     fn set_guide_grabbed(&mut self, grabbed: Option<ReplicateHandle>) {
-        if let Some(window) = &mut self.split_window {
-            window.grabbed = grabbed;
-        } else if let Some(window) = &mut self.replicate_window {
-            window.grabbed = grabbed;
+        if let Some(guide) = self.open_guide_mut() {
+            *guide.grabbed = grabbed;
         }
     }
 
-    /// Moves the guide's point by `delta` or points it along `direction`.
+    /// Moves the guide's point by `delta` or points it along `direction`; the edge an axis
+    /// came from is forgotten once the axis no longer lies along it.
     fn change_guide(&mut self, delta: DVec3, direction: Option<DVec3>) {
-        if let Some(window) = &mut self.split_window {
-            window.point += delta;
-            if let Some(direction) = direction {
-                window.direction = DirectionChoice::Typed(direction);
-            }
-        } else if let Some(window) = &mut self.replicate_window {
-            window.point += delta;
-            if let Some(direction) = direction {
-                window.direction = DirectionChoice::Typed(direction);
-                window.axis_edge = None;
-            }
+        let Some(guide) = self.open_guide_mut() else {
+            return;
+        };
+        *guide.point += delta;
+        if let Some(direction) = direction {
+            *guide.direction = DirectionChoice::Typed(direction);
+        }
+        if let Some(edge) = guide.axis_edge
+            && (direction.is_some() || !guide.is_edge_kept_on_move)
+        {
+            *edge = None;
         }
     }
 
@@ -818,7 +1227,11 @@ impl ViewportApp {
             .map(|v| v.world_position)
             .sum::<DVec3>()
             / points.len() as f64;
-        let tolerance = self.shared_position_tolerance() * 1e6;
+        let tolerance = self
+            .document
+            .as_ref()
+            .map_or(1.0, |document| mesh_model::model_scale(&document.model))
+            * MERGE_DISTANCE_SHARE;
         self.close_tool_windows();
         self.merge_window = Some(MergeWindow {
             points,
@@ -900,11 +1313,12 @@ impl ViewportApp {
                     let mut shown = window.tolerance / factor;
                     if ui
                         .add(
-                            egui::DragValue::new(&mut shown)
+                            NumberField::new(&mut shown)
                                 .range(0.0..=f64::MAX)
                                 .speed(0.001)
                                 .max_decimals(9)
-                                .suffix(format!(" {unit}")),
+                                .suffix(format!(" {unit}"))
+                                .length(),
                         )
                         .changed()
                     {
@@ -976,11 +1390,16 @@ impl ViewportApp {
         let mut selection = Selection::default();
         let kept: Vec<Vec<VertexId>> = merge.kept.iter().map(|p| vec![*p]).collect();
         selection.replace_all(ElementKind::Point, &kept);
-        if self.apply_edit_selecting(
-            Message::new(status::step::MERGE_POINTS),
-            merge.commands,
-            selection,
-        ) {
+        let is_done = if self.has_step_tree {
+            self.take_step(window.step())
+        } else {
+            self.apply_edit_selecting(
+                Message::new(status::step::MERGE_POINTS),
+                merge.commands,
+                selection,
+            )
+        };
+        if is_done {
             self.notices.post(
                 Severity::Note,
                 Message::new(report::replicate::POINTS_MERGED).with_text(
@@ -990,4 +1409,68 @@ impl ViewportApp {
             );
         }
     }
+}
+
+/// The faces where the copies would join existing blocks with different cell counts, and
+/// the three ways to resolve them; the way clicked, if any.
+fn show_mismatches(ui: &mut egui::Ui, mismatches: &[CellMismatch]) -> Option<JoinChoice> {
+    /// The most faces listed; more are counted.
+    const MAX_LISTED: usize = 4;
+    ui.label(
+        egui::RichText::new(
+            Message::new(labels::replicate::CELLS_DIFFER)
+                .with_text(
+                    "faces",
+                    Message::new(report::count::FACES).with("n", mismatches.len()),
+                )
+                .resolve(),
+        )
+        .color(ui.visuals().warn_fg_color),
+    );
+    let pair = |cells: [u32; 2]| format!("{} × {}", cells[0], cells[1]);
+    for mismatch in mismatches.iter().take(MAX_LISTED) {
+        ui.label(
+            egui::RichText::new(
+                Message::new(labels::replicate::MISMATCH_ROW)
+                    .with("copy", pair(mismatch.copy_cells))
+                    .with("existing", pair(mismatch.existing_cells))
+                    .resolve(),
+            )
+            .small(),
+        );
+    }
+    if mismatches.len() > MAX_LISTED {
+        ui.label(
+            egui::RichText::new(
+                Message::new(labels::replicate::MORE_MISMATCHES)
+                    .with("n", mismatches.len() - MAX_LISTED)
+                    .resolve(),
+            )
+            .small()
+            .weak(),
+        );
+    }
+    let mut choice = None;
+    for (label, hint, way) in [
+        (
+            labels::replicate::ADAPT_COPY,
+            help::replicate::ADAPT_COPY,
+            JoinChoice::AdaptCopy,
+        ),
+        (
+            labels::replicate::ADAPT_EXISTING,
+            help::replicate::ADAPT_EXISTING,
+            JoinChoice::AdaptExisting,
+        ),
+        (
+            labels::replicate::THIN_WALL,
+            help::replicate::THIN_WALL,
+            JoinChoice::ThinWall,
+        ),
+    ] {
+        if ui.button(text_src::label(label)).help(hint).clicked() {
+            choice = Some(way);
+        }
+    }
+    choice
 }

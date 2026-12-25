@@ -1,4 +1,4 @@
-//! The Edit edge window and Edit element.
+//! The edge editor and Edit element.
 //!
 //! Edit edge shows one picked edge: its shape (straight, arc, spline, poly-line, B-spline,
 //! projected; see [`super::edge_shape_fields`]) and, for an edge of blocks, its grading: the
@@ -28,6 +28,7 @@ use crate::editing::edge_shapes::{
     outward_direction,
 };
 use crate::editing::edges::{blocks_on_edge, edge_changes, edge_grading};
+use crate::editing::step_adjustments::{Adjustment, EdgeFrom, curve};
 use crate::selection::{ElementKind, element_key};
 use crate::viewport::camera::CameraState;
 use crate::viewport::screen_position;
@@ -37,7 +38,7 @@ use text_src::{Message, help, labels, report, status};
 /// Width of the edge arrow, in pixels (its dark halo is wider).
 const EDGE_ARROW_WIDTH_PX: f32 = 2.5;
 
-/// The Edit edge window: the edge, its shape and its grading as edited and as they were.
+/// The edge editor: the edge, its shape and its grading as edited and as they were.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct EdgeWindow {
     /// The edge's start: the grading runs from here (as the first block using it runs it),
@@ -112,7 +113,7 @@ impl ViewportApp {
         })
     }
 
-    /// Mesh > Edit edge…: opens the Edit edge window on the one edge selected (picked, or
+    /// Mesh > Edit edge…: opens the edge editor on the one edge selected (picked, or
     /// else implied by its two points); a note if there is not exactly one.
     pub(super) fn open_edge_window(&mut self) {
         let edges = self.selected_edges();
@@ -333,16 +334,21 @@ impl ViewportApp {
         };
         let model = &document.model;
         let mut commands: Vec<ModelCommand> = Vec::new();
+        // The same as steps, for the step tree.
+        let mut steps: Vec<Adjustment> = Vec::new();
+        let edge = EdgeFrom::between(model, window.start, window.end);
         let mut scratch = model.clone();
         if let Some(command) = command_to_set_shape(model, window.start, window.end, &shape) {
             let _ = command.apply(&mut scratch);
             commands.push(command);
+            steps.extend(curve(model, window.start, window.end, &shape));
         }
         let mut n_copied = 0;
         if window.copies_to_matching {
             let (copies, n) = commands_to_copy_to_matching(&scratch, window.start, window.end);
             commands.extend(copies);
             n_copied = n;
+            steps.extend(edge.filter(|_| n > 0).map(Adjustment::CopyShape));
         }
         let mut n_graded = 0;
         if let Some(grading) = &window.grading
@@ -351,6 +357,7 @@ impl ViewportApp {
         {
             let changes = edge_changes(model, window.start, window.end, &entry);
             n_graded = changes.len();
+            steps.extend(edge.map(|edge| Adjustment::Grade { edge, entry }));
             commands.extend(
                 changes
                     .into_iter()
@@ -361,7 +368,13 @@ impl ViewportApp {
         if commands.is_empty() {
             return;
         }
-        if self.apply_edit(Message::new(status::step::EDIT_EDGE), commands) {
+        let label = Message::new(status::step::EDIT_EDGE);
+        let is_done = if self.has_step_tree {
+            self.take_edited(label, steps)
+        } else {
+            self.apply_edit(label, commands)
+        };
+        if is_done {
             let mut parts = Vec::new();
             if n_graded > 0 {
                 let summary = window
@@ -390,7 +403,7 @@ impl ViewportApp {
         }
     }
 
-    /// Draws the edge the Edit edge window edits: an arrow from its start to its end, with
+    /// Draws the edge the edge editor edits: an arrow from its start to its end, with
     /// the grading as a label (an edge in no block has no label).
     pub(super) fn draw_edge_direction(
         &self,

@@ -1,6 +1,6 @@
 //! Generates the id constants and the text tables from the language folders.
 //!
-//! Every language folder (`en`, later `de`, …) holds the categories `help`, `labels`,
+//! Every language folder (`en`, `de`, …) holds the categories `help`, `labels`,
 //! `report` and `status`; each `.md` file in a category is a family, each subfolder a further
 //! level. The English texts define the ids: one constant per entry, such as
 //! `report::create::BLOCK_EXISTS`. Other languages may only translate English entries.
@@ -21,7 +21,7 @@ mod entry_file;
 #[path = "src/links.rs"]
 mod links;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -64,9 +64,9 @@ struct Text {
 }
 
 impl Text {
-    /// Every template of the entry: title, tip, hint, body, one, other.
+    /// Every template of the entry: title, tip, hint, needs, body, one, other.
     fn templates(&self) -> impl Iterator<Item = &str> {
-        ["title", "tip", "hint", "one", "other"]
+        ["title", "tip", "hint", "needs", "one", "other"]
             .into_iter()
             .filter_map(|key| self.entry.field(key))
             .chain((!self.entry.body.is_empty()).then_some(self.entry.body.as_str()))
@@ -106,13 +106,15 @@ fn main() {
         let texts = read_language(&root, language, &mut problems);
         tables.push((language.clone(), texts));
     }
+    let mut families = Vec::new();
     if let Some((_, english)) = tables.iter().find(|(code, _)| code == ENGLISH) {
+        families = report_families(english, &mut problems);
         for (_, texts) in &tables {
             check_links(english, texts, &mut problems);
         }
         for (code, texts) in &tables {
             if code != ENGLISH {
-                check_translation(english, texts, &mut problems);
+                check_translation(code, english, texts, &mut problems);
             }
         }
     }
@@ -124,7 +126,50 @@ fn main() {
         );
     }
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("set by cargo")).join("texts.rs");
-    fs::write(&out, generated_code(&tables)).expect("OUT_DIR is writable");
+    let code = generated_code(&tables) + &report_family_code(&families);
+    fs::write(&out, code).expect("OUT_DIR is writable");
+}
+
+/// The families of report explanations (the files and folders under `help/report`), sorted;
+/// each must have its heading in the help window's contents, `labels.help_window.reports_<family>`.
+fn report_families(english: &[Text], problems: &mut Vec<String>) -> Vec<String> {
+    let help = CATEGORIES.iter().position(|(name, _)| *name == "help");
+    let mut families: Vec<String> = english
+        .iter()
+        .filter(|text| {
+            Some(text.category) == help
+                && text.families.first().map(String::as_str) == Some("report")
+        })
+        .filter_map(|text| text.families.get(1).cloned())
+        .collect();
+    families.sort();
+    families.dedup();
+    for family in &families {
+        let heading = format!("labels.help_window.reports_{family}");
+        if !english.iter().any(|text| text.key == heading) {
+            problems.push(format!(
+                "the report explanations `help/report/{family}` have no heading `{heading}`"
+            ));
+        }
+    }
+    families
+}
+
+/// The function that gives each family of report explanations its heading.
+fn report_family_code(families: &[String]) -> String {
+    let mut code = String::from(
+        "\n/// The heading of a family of report explanations in the help window's contents\n\
+         /// (`check` for `help.report.check.…`); `None` for a family that has none.\n\
+         pub fn report_family_heading(family: &str) -> Option<LabelId> {\n    match family {\n",
+    );
+    for family in families {
+        code += &format!(
+            "        \"{family}\" => Some(labels::help_window::REPORTS_{}),\n",
+            family.to_uppercase()
+        );
+    }
+    code += "        _ => None,\n    }\n}\n";
+    code
 }
 
 /// The language folders of the crate (two lower-case letters), sorted; English must be one.
@@ -273,7 +318,7 @@ fn check_entry(text: &Text, problems: &mut Vec<String>) {
         }
         return;
     }
-    for key in ["title", "tip", "hint"] {
+    for key in ["title", "tip", "hint", "needs"] {
         if has(key) {
             complain(format!("only help entries take a `{key}:` field"));
         }
@@ -319,6 +364,7 @@ fn check_links(english: &[Text], texts: &[Text], problems: &mut Vec<String>) {
             .entry
             .field("hint")
             .into_iter()
+            .chain(text.entry.field("needs"))
             .chain((!text.entry.body.is_empty()).then_some(text.entry.body.as_str()));
         for part in checked {
             let pieces = links::link_pieces(part);
@@ -370,8 +416,28 @@ fn check_links(english: &[Text], texts: &[Text], problems: &mut Vec<String>) {
     }
 }
 
-/// Checks a translation against English: only English entries, the same values.
-fn check_translation(english: &[Text], translated: &[Text], problems: &mut Vec<String>) {
+/// Checks a translation against English: every English entry and no other, with the same
+/// values.
+fn check_translation(
+    language: &str,
+    english: &[Text],
+    translated: &[Text],
+    problems: &mut Vec<String>,
+) {
+    // A language translates a family (one file) whole or not at all, so no window or
+    // menu shows half in English; a family it has not started shows in English.
+    let family_of = |text: &Text| (text.category, text.families.clone());
+    let started: BTreeSet<(usize, Vec<String>)> = translated.iter().map(family_of).collect();
+    for original in english {
+        if started.contains(&family_of(original))
+            && !translated.iter().any(|t| t.key == original.key)
+        {
+            problems.push(format!(
+                "`{language}` lacks `{}` ({}); a translated file translates every entry",
+                original.key, original.source
+            ));
+        }
+    }
     for text in translated {
         let Some(original) = english.iter().find(|e| e.key == text.key) else {
             problems.push(format!(

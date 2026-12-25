@@ -14,8 +14,9 @@
 
 use glam::DVec3;
 
-use crate::editing::{Axis, TransformConstraint};
+use crate::editing::TransformConstraint;
 pub use crate::viewport::gizmos::axes::axis_colour;
+use mesh_model::Axis;
 
 /// The length of an axis of the gizmo on screen, in pixels.
 pub const TRANSFORM_GIZMO_RADIUS_PX: f32 = 72.0;
@@ -105,17 +106,6 @@ pub struct TransformGizmo {
 /// vectors, for a gizmo of `radius` pixels.
 fn screen_offset(direction: DVec3, right: DVec3, up: DVec3, radius: f32) -> egui::Vec2 {
     egui::vec2(direction.dot(right) as f32, -direction.dot(up) as f32) * radius
-}
-
-/// The distance from `p` to the segment from `a` to `b`.
-fn distance_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
-    let along = b - a;
-    let length_sq = along.length_sq();
-    if length_sq <= f32::EPSILON {
-        return p.distance(a);
-    }
-    let t = ((p - a).dot(along) / length_sq).clamp(0.0, 1.0);
-    p.distance(a + along * t)
 }
 
 /// True if `p` lies inside the convex quad `corners` (either winding).
@@ -250,10 +240,12 @@ impl TransformGizmo {
         let is_on = |shape: &HandleShape| match shape {
             HandleShape::Disc(centre) => pointer.distance(*centre) <= centre_radius + 2.0,
             HandleShape::Quad(corners) => is_inside_quad(pointer, corners),
-            HandleShape::Axis { from, to } => distance_to_segment(pointer, *from, *to) <= grab,
-            HandleShape::Arc(points) => points
-                .windows(2)
-                .any(|pair| distance_to_segment(pointer, pair[0], pair[1]) <= grab),
+            HandleShape::Axis { from, to } => {
+                crate::viewport::distance_to_segment(pointer, *from, *to) <= grab
+            }
+            HandleShape::Arc(points) => points.windows(2).any(|pair| {
+                crate::viewport::distance_to_segment(pointer, pair[0], pair[1]) <= grab
+            }),
             HandleShape::Ring { centre, radius } => {
                 (pointer.distance(*centre) - radius).abs() <= grab
             }

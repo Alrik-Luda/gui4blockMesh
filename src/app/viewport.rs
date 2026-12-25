@@ -225,6 +225,13 @@ impl ViewportApp {
         hovered: Option<&Hovered>,
     ) {
         let is_shift_held = response.ctx.input(|i| i.modifiers.shift);
+        // While a dialog waits for a picked axis, the click goes to it, whatever the tool.
+        if self.is_picking_pattern_axis() {
+            if response.clicked_by(egui::PointerButton::Primary) {
+                self.pick_pattern_axis(hovered);
+            }
+            return;
+        }
         match self.mouse_tool {
             MouseTool::Move | MouseTool::Rotate | MouseTool::Scale => {
                 let is_on_gizmo = response
@@ -261,8 +268,11 @@ impl ViewportApp {
             (Some(element), true) => {
                 self.selection.toggle(element.kind(), &element.points());
             }
-            (None, false) => self.selection.clear(),
-            (None, true) => {}
+            (None, is_shift_held) => {
+                if !self.click_reference(is_shift_held) && !is_shift_held {
+                    self.selection.clear();
+                }
+            }
         }
     }
 
@@ -351,7 +361,7 @@ impl ViewportApp {
             MouseTool::Subdivide => Message::new(status::bar::TOOL_SUBDIVIDE)
                 .with(
                     "tool",
-                    family_tool(labels::tools::TRANSFORM, labels::tools::SUBDIVIDE),
+                    family_tool(labels::tools::SHAPE, labels::tools::SUBDIVIDE),
                 )
                 .resolve(),
         };
@@ -560,7 +570,9 @@ impl ViewportApp {
         // While an undo or redo runs, the viewport is drawn but takes no input.
         let is_input_blocked = self.is_busy();
         let visuals = ui.visuals().clone();
+        self.refresh_plane_views();
         let mut hovered = None;
+        let mut hovered_reference = None;
         let mut chosen_up_axis = None;
         // A grading preview draws the cell divisions, whatever Display says.
         let mut view_options = self.view_options;
@@ -568,6 +580,7 @@ impl ViewportApp {
             view_options.show_divisions = true;
         }
         self.pointer_in_pane = None;
+        let pane_rects: Vec<egui::Rect> = shown.iter().map(|(_, rect)| *rect).collect();
         for (pane, pane_rect) in shown {
             // One id for the single layout, whichever pane it shows, so a drag goes on when
             // a side pane hands over to the 3D pane mid-drag.
@@ -606,6 +619,7 @@ impl ViewportApp {
                 None
             };
             draw_world_guides(&painter, &camera, pane_rect, &view_options, &visuals);
+            self.draw_work_grid(&painter, &camera, pane_rect, &visuals);
             let pane_hovered = self.scene.draw(
                 pane.index(),
                 &painter,
@@ -622,6 +636,15 @@ impl ViewportApp {
                     geometry: geometry_shape.as_ref(),
                 },
             );
+            // A reference answers the pointer only where no mesh element does.
+            let pane_reference = match (&pane_hovered, response.hover_pos()) {
+                (None, Some(at)) if !is_over_disc => self.reference_at(&camera, pane_rect, at),
+                _ => None,
+            };
+            let lit = pane_reference.as_deref().or(self.lit_reference.as_deref());
+            self.draw_references(&painter, &camera, pane_rect, lit);
+            self.hovered_reference = pane_reference.clone();
+            hovered_reference = hovered_reference.or(pane_reference);
             if !is_input_blocked
                 && !is_over_disc
                 && !self.handle_replicate_drag(pane, &response)
@@ -659,6 +682,9 @@ impl ViewportApp {
             self.draw_block_directions(&painter, &camera, pane_rect, visuals.strong_text_color());
             self.draw_edge_direction(&painter, &camera, pane_rect, visuals.strong_text_color());
             let mark_text = self.draw_relation_marks(pane, &painter, &camera, pane_rect);
+            if !is_input_blocked {
+                self.show_dimensions(ui, pane.index(), &camera, pane_rect);
+            }
             if let Some(text) = mark_text
                 && !is_input_blocked
             {
@@ -666,6 +692,8 @@ impl ViewportApp {
             }
             self.draw_edge_handles(pane, &painter, &camera, pane_rect);
             self.draw_replicate_preview(&painter, &camera, pane_rect);
+            self.draw_revolve_preview(&painter, &camera, pane_rect);
+            self.draw_reference_preview(&painter, &camera, pane_rect);
             self.draw_project_preview(&painter, &camera, pane_rect);
             self.draw_subdivide_preview(&painter, &camera, pane_rect);
             self.draw_split_preview(&painter, &camera, pane_rect, &visuals);
@@ -674,7 +702,20 @@ impl ViewportApp {
             let mut controls = OverlayLayout::new(pane_rect, preferences.has_controls_on_right)
                 .with_gizmo_scale(self.gizmo_scale());
             if is_quad || pane != PaneId::Main {
-                draw_pane_label(&painter, &mut controls, &self.panes.label(pane), &visuals);
+                let place =
+                    draw_pane_label(&painter, &mut controls, &self.panes.label(pane), &visuals);
+                if pane != PaneId::Main && !is_input_blocked {
+                    // A side pane's name chooses what it shows.
+                    let response = ui
+                        .interact(
+                            place,
+                            ui.id().with(("pane_label", pane.index())),
+                            egui::Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::ContextMenu)
+                        .help(text_src::help::view_gizmos::PANE_VIEW);
+                    response.context_menu(|ui| self.pane_view_menu(ui, pane));
+                }
             }
             let shows_cube = preferences.shows_view_cube && (!is_quad || pane == PaneId::Main);
             if shows_cube
@@ -732,10 +773,12 @@ impl ViewportApp {
                 );
             }
         }
+        self.remember_pointer(ui.input(|i| i.pointer.latest_pos()), &pane_rects);
         if let Some(axis) = chosen_up_axis {
             self.set_up_axis(axis);
         }
         self.hovered = hovered;
+        self.hovered_reference = hovered_reference;
         let mut overlay = OverlayLayout::new(rect, preferences.has_controls_on_right);
         if !self.docks_dialogs() {
             if let Some(event) = show_legend(
@@ -766,12 +809,13 @@ impl ViewportApp {
 }
 
 /// Draws a pane's name (its view and projection) at the top of its controls side.
+/// Draws a pane's name in its corner; returns where.
 fn draw_pane_label(
     painter: &egui::Painter,
     overlay: &mut OverlayLayout,
     text: &str,
     visuals: &egui::Visuals,
-) {
+) -> egui::Rect {
     let galley = painter.layout_no_wrap(
         text.to_string(),
         egui::FontId::proportional(12.0),
@@ -785,6 +829,7 @@ fn draw_pane_label(
     );
     painter.rect_filled(place, 3.0, visuals.extreme_bg_color.gamma_multiply(0.75));
     painter.galley(place.min + padding, galley, visuals.text_color());
+    place
 }
 
 /// `word` with its first letter in upper case.

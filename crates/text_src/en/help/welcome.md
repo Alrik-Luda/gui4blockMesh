@@ -15,7 +15,7 @@ tip: Choose the case folder; its blockMesh dictionaries are found for you.
 tip: An empty dictionary, written where you choose; then build it with Mesh > Create.
 
 ## new_from_template
-tip: A box, channel, O-grid, pipe or wedge to start from, written where you choose.
+tip: A box, channel, O-grid or wedge to start from, written where you choose.
 
 ## view_constant_later
 tip: Planned: reading meshes from constant/polyMesh.

@@ -70,7 +70,7 @@ fn menu_path_text(action: InputAction) -> String {
 
 /// The keys of `action` as text, `none` without any.
 fn keys_text(keymap: &Keymap, action: InputAction) -> String {
-    let keys: Vec<String> = keymap.keys_of(action).map(|c| c.to_text()).collect();
+    let keys: Vec<String> = keymap.keys_of(action).map(|c| c.display_text()).collect();
     if keys.is_empty() {
         Message::new(status::window::key_bindings::NO_KEYS).resolve()
     } else {
@@ -297,7 +297,7 @@ impl ViewportApp {
             Severity::Note,
             Message::new(report::keys::KEY_ASSIGNED)
                 .with("action", action.menu_item())
-                .with("key", chord.to_text()),
+                .with("key", chord.display_text()),
         );
         true
     }

@@ -23,9 +23,6 @@ Assign group
 ## empty
 (empty)
 
-## close
-Close
-
 ## unassign_u
 Unassign (U)
 
@@ -58,3 +55,6 @@ none
 
 ## at_pivot
 at the pivot
+
+## typed
+typed

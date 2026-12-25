@@ -9,7 +9,8 @@ use std::collections::HashMap;
 use glam::DVec3;
 use mesh_model::{BlockMeshModel, FaceId, VertexId};
 
-use super::surface::{CoonsPatch, Polyline, blocks_by_face, face_key};
+use super::surface::{blocks_by_face, face_key};
+use mesh_model::{CoonsPatch, Polyline};
 
 /// Most divisions of a face side; finer curves are resampled to this many.
 const MAX_FACE_DIVISIONS: usize = 24;

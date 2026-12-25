@@ -1,5 +1,5 @@
 //! The shots of the user documentation: one or two per tool in use, named after the section
-//! of `docs/user/tools.md` they illustrate (`view-…`, `select-…`, `transform-…`, …).
+//! of `docs/user/en/tools.md` they illustrate (`view-…`, `select-…`, `transform-…`, …).
 
 use glam::DVec3;
 use mesh_model::{BlockMeshModel, VertexId};
@@ -13,6 +13,7 @@ use crate::viewport::scene::DisplayMode;
 use crate::viewport::scene::FaceRole;
 use crate::viewport::scene::legend::LegendEvent;
 
+mod step_tree;
 mod turbine;
 use turbine::turbine;
 
@@ -52,6 +53,18 @@ fn open_flat(fixture: &'static str) -> Vec<Step> {
         act(InputAction::FitAll),
         Step::Wait(0.4),
     ]
+}
+
+/// Scrolls the side panel to its end, where the Inventory is.
+fn scroll_side_panel_to_end() -> Step {
+    with(|stage| {
+        if let Some(id) = stage.app.side_panel_scroll_id {
+            let mut state = egui::scroll_area::State::load(stage.ctx, id).unwrap_or_default();
+            // egui clamps it to the content.
+            state.offset.y = 1.0e5;
+            state.store(stage.ctx, id);
+        }
+    })
 }
 
 /// The `n`th longest straight edge.
@@ -206,6 +219,28 @@ pub fn all() -> Vec<Shot> {
         steps(vec![open(MIXER), act(InputAction::ToggleQuadView)]),
     );
     shot(
+        "view-quad-plane",
+        steps(vec![
+            open(MIXER),
+            act(InputAction::ToggleQuadView),
+            with(|stage| {
+                // The Top pane looks straight onto a plane turned 30° about x instead.
+                let normal = DVec3::new(0.0, 30f64.to_radians().sin(), 30f64.to_radians().cos());
+                let plane = mesh_model::Reference::plane("Plane1", DVec3::ZERO, normal).unwrap();
+                put_in(stage, plane);
+                stage.app.selection.clear();
+                let view = stage
+                    .app
+                    .plane_side_view(Some("Plane1"), DVec3::Z)
+                    .expect("the plane");
+                stage
+                    .app
+                    .show_side_view(crate::viewport::panes::PaneId::Top, view);
+            }),
+            Step::Wait(0.6),
+        ]),
+    );
+    shot(
         "view-skeleton",
         steps(vec![
             open(MIXER),
@@ -295,6 +330,33 @@ pub fn all() -> Vec<Shot> {
         ]),
     );
     shot(
+        "transform-move-apply",
+        steps(vec![
+            open(MIXER),
+            with(|stage| {
+                // Only for this case, not saved: typed values wait for Apply.
+                stage.app.project_overrides.applies_typed_at_once = Some(false);
+            }),
+            pick_block(2),
+            act(InputAction::ToggleMoveTool),
+            with(|stage| {
+                stage.app.transform.dialog.pending =
+                    [Some("0.02".into()), Some("0.01".into()), None];
+                stage.app.transform.dialog.pending_for =
+                    Some(crate::viewport::gizmos::transform::GizmoKind::Move);
+            }),
+        ]),
+    );
+    shot(
+        "transform-pivot",
+        steps(vec![
+            open(MIXER),
+            pick_block(2),
+            act(InputAction::ToggleMoveTool),
+            act(InputAction::TogglePivotEditing),
+        ]),
+    );
+    shot(
         "transform-rotate-locked",
         steps(vec![
             open(MIXER),
@@ -343,6 +405,190 @@ pub fn all() -> Vec<Shot> {
             pick_patch("outlet"),
             act(InputAction::ExtrudeFaces),
         ]),
+    );
+    shot(
+        "create-revolve",
+        steps(vec![
+            open(PITZ),
+            act(InputAction::SetSelectionFilter(SelectionFilter::Only(
+                ElementKind::Face,
+            ))),
+            pick_patch("outlet"),
+            act(InputAction::RevolveFaces),
+            with(|stage| {
+                // About z through the outlet's bottom edge (it runs along z): that edge is
+                // on the axis, so the blocks are wedges.
+                let faces = patch_faces(stage, "outlet");
+                let model = model(stage);
+                let at: Vec<DVec3> = faces
+                    .iter()
+                    .flatten()
+                    .map(|id| position(model, *id))
+                    .collect();
+                let x = at.iter().map(|p| p.x).sum::<f64>() / at.len() as f64;
+                let y = at.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+                if let Some(window) = &mut stage.app.revolve_window {
+                    window.point = DVec3::new(x, y, 0.0);
+                    window.direction = super::super::replicate_window::DirectionChoice::Axis(2);
+                    window.is_full_rotation = false;
+                    // Toward the channel: the whole preview stays in the fitted view.
+                    window.angle_deg = 30.0;
+                    window.segments = 3;
+                }
+            }),
+            act(InputAction::FitAll),
+            Step::Wait(0.4),
+        ]),
+    );
+    shot(
+        "reference-geometry",
+        steps(vec![
+            open(PITZ),
+            with(|stage| {
+                // An axis already there, and one outlet face picked: the dialog offers an
+                // offset plane from it, previewed.
+                let axis = mesh_model::Reference::axis("Axis1", DVec3::ZERO, DVec3::X).unwrap();
+                put_in(stage, axis);
+                let face = patch_faces(stage, "outlet")[0].clone();
+                stage.app.selection.replace(ElementKind::Face, &face);
+            }),
+            act(InputAction::ReferenceGeometry),
+            with(|stage| {
+                // Back into the channel, so the whole plane is in view.
+                if let Some(window) = &mut stage.app.reference_window {
+                    window.offset = -0.15;
+                }
+            }),
+            act(InputAction::FitAll),
+            Step::Wait(0.4),
+        ]),
+    );
+    shot(
+        "variables",
+        steps(vec![
+            open(PITZ),
+            with(|stage| {
+                // Three variables, one point's x given by one of them, then the dialog open.
+                use crate::app::variables_window::VariableEdit;
+                let rows = [("H", "25.4"), ("L", "290"), ("nInlet", "round(H/2)")];
+                for (index, (name, expression)) in rows.into_iter().enumerate() {
+                    for edit in [
+                        VariableEdit::Add,
+                        VariableEdit::Name(index, name.to_string()),
+                        VariableEdit::Expression(index, expression.to_string()),
+                    ] {
+                        stage.app.apply_variable_edit(edit);
+                    }
+                }
+                let outlet = patch_faces(stage, "outlet")[0][0];
+                stage
+                    .app
+                    .apply_element_edit(crate::app::element_section::Edit::BindCoordinate(
+                        outlet,
+                        0,
+                        "L".into(),
+                    ));
+                stage.app.selection.replace(ElementKind::Point, &[outlet]);
+            }),
+            act(InputAction::Variables),
+            act(InputAction::FitAll),
+            Step::Wait(0.4),
+        ]),
+    );
+    shot(
+        "work-plane",
+        steps(vec![
+            open(PITZ),
+            with(|stage| {
+                // A plane through the step, turned 30° about x: the work plane, its grid on it.
+                let normal = DVec3::new(0.0, 30f64.to_radians().sin(), 30f64.to_radians().cos());
+                let plane = mesh_model::Reference::plane("Plane1", DVec3::ZERO, normal).unwrap();
+                put_in(stage, plane);
+            }),
+            act(InputAction::SetWorkPlane(
+                crate::input::shortcuts::WorkPlaneChoice::PickedPlane,
+            )),
+            with(|stage| stage.app.selection.clear()),
+            act(InputAction::FitAll),
+            Step::Wait(0.4),
+        ]),
+    );
+    shot(
+        "work-plane-view",
+        steps(vec![
+            open(PITZ),
+            with(|stage| {
+                // A plane through the step, turned 30° about x: the work plane, its grid on it.
+                let normal = DVec3::new(0.0, 30f64.to_radians().sin(), 30f64.to_radians().cos());
+                let plane = mesh_model::Reference::plane("Plane1", DVec3::ZERO, normal).unwrap();
+                put_in(stage, plane);
+            }),
+            act(InputAction::SetWorkPlane(
+                crate::input::shortcuts::WorkPlaneChoice::PickedPlane,
+            )),
+            with(|stage| stage.app.selection.clear()),
+            act(InputAction::LookAtWorkPlane),
+            Step::Wait(0.4),
+        ]),
+    );
+    shot(
+        "transform-local",
+        steps(vec![
+            open(MIXER),
+            with(|stage| {
+                // A face of a cyclic patch, at an angle: the gizmo along its own axes.
+                let face = patch_faces(stage, "cyclic_half0")[0].clone();
+                stage.app.selection.replace(ElementKind::Face, &face);
+            }),
+            act(InputAction::ToggleMoveTool),
+            act(InputAction::ToggleLocalFrame),
+            Step::Wait(0.4),
+        ]),
+    );
+    shot(
+        "dimensions",
+        steps(
+            [
+                open_flat(PITZ),
+                vec![
+                    with(|stage| {
+                        // Across the step, along x over the first block, and the angle at
+                        // the taper's corner.
+                        let first = block_corners(stage, 0);
+                        let last = block_corners(stage, 4);
+                        stage.app.relations.shows_marks = true;
+                        stage.app.select_explicitly(
+                            ElementKind::Point,
+                            &[vec![first[0]], vec![first[2]]],
+                        );
+                        stage.app.add_relation(mesh_model::RelationKind::Distance);
+                        stage.app.select_explicitly(
+                            ElementKind::Point,
+                            &[vec![first[0]], vec![first[1]]],
+                        );
+                        stage
+                            .app
+                            .add_relation(mesh_model::RelationKind::DistanceAlong(
+                                mesh_model::Axis::X,
+                            ));
+                        stage.app.select_explicitly(
+                            ElementKind::Line,
+                            &[
+                                crate::selection::element_key(&[last[1], last[0]]),
+                                crate::selection::element_key(&[last[1], last[2]]),
+                            ],
+                        );
+                        stage.app.add_relation(mesh_model::RelationKind::Angle);
+                        stage.app.selection.clear();
+                        stage.quiet();
+                    }),
+                    Step::Wait(0.4),
+                ],
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+        ),
     );
     shot(
         "create-block",
@@ -404,6 +650,31 @@ pub fn all() -> Vec<Shot> {
             .collect(),
         ),
     );
+    for (name, is_tree) in [("inventory-by-type", false), ("inventory-tree", true)] {
+        shot(
+            name,
+            steps(
+                [
+                    open_flat(CUBE),
+                    vec![
+                        with(move |stage| {
+                            stage.app.is_inventory_by_hierarchy = is_tree;
+                            stage.app.is_inventory_open = true;
+                            // A corner of the first block: the reveal opens its way.
+                            let corner = block_corners(stage, 0)[6];
+                            stage.app.selection.add(ElementKind::Point, &[corner]);
+                        }),
+                        Step::Wait(0.4),
+                        scroll_side_panel_to_end(),
+                        Step::Wait(0.4),
+                    ],
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
+            ),
+        );
+    }
     shot(
         "edit-face",
         steps(vec![
@@ -517,6 +788,31 @@ pub fn all() -> Vec<Shot> {
             act(InputAction::ZoomOut),
             act(InputAction::ZoomOut),
             act(InputAction::ZoomOut),
+        ]),
+    );
+    shot(
+        "tools-pattern-cells-differ",
+        steps(vec![
+            open("variant_core_and_outer.blockMeshDict"),
+            with(|stage| {
+                let outer = block_corners(stage, 1);
+                stage.app.select_explicitly(
+                    ElementKind::Block,
+                    &[crate::selection::element_key(&outer)],
+                );
+            }),
+            act(InputAction::Replicate(ReplicateKind::Mirror)),
+            with(|stage| {
+                if let Some(window) = stage.app.replicate_window.as_mut() {
+                    window.point = DVec3::ZERO;
+                    window.direction = super::super::replicate_window::DirectionChoice::Typed(
+                        DVec3::new(1.0, -1.0, 0.0),
+                    );
+                }
+            }),
+            with(|stage| stage.app.apply_replicate_window()),
+            act(InputAction::SetStandardView(StandardView::Front)),
+            act(InputAction::FitAll),
         ]),
     );
     shot(
@@ -775,10 +1071,18 @@ pub fn all() -> Vec<Shot> {
     );
 
     // The turbine tutorial: inlet, blade ring and outlet, from one point to the export.
-    shot("turbine", turbine());
+    // Without the step tree: the tutorial still describes the tools as they were before it.
+    shot("turbine", {
+        let mut steps = turbine();
+        steps.insert(0, with(|stage| stage.app.has_step_tree = false));
+        steps
+    });
 
     // Create a basic mesh: one duct that grows from step to step, a picture at each.
     shot("basic-mesh", basic_mesh());
+
+    // The step tree, while it is built up.
+    shot("step-tree", step_tree::step_tree());
 
     shots
 }
@@ -1168,6 +1472,17 @@ fn is_outside(stage: &Stage<'_>, face: &[VertexId]) -> bool {
         == 1
 }
 
+/// Puts `reference` into the opened model, as if the file had it, and picks it.
+fn put_in(stage: &mut Stage<'_>, reference: mesh_model::Reference) {
+    let name = reference.name.clone();
+    let document = stage.app.document.as_mut().expect("open");
+    crate::editing::references::command_to_add_reference(&document.model, reference)
+        .apply(&mut document.model)
+        .expect("applied");
+    stage.app.selection.replace_reference(&name);
+    stage.app.refresh_after_model_change();
+}
+
 /// Gives one of the mixer's blocks four cells more than its neighbours along x1: an error.
 fn break_mixer_cells(stage: &mut Stage<'_>) {
     let document = stage.app.document.as_mut().expect("open");
@@ -1512,31 +1827,6 @@ fn projection() -> Vec<Step> {
             let edge = edge_nearest_origin(stage);
             stage.app.selection.add(ElementKind::Line, &edge);
         }),
-        // Pan the sphere to the left, out from under the window.
-        Step::Events(Box::new(|stage| {
-            let from = stage.app.viewport_rect.center();
-            vec![
-                egui::Event::PointerMoved(from),
-                egui::Event::PointerButton {
-                    pos: from,
-                    button: egui::PointerButton::Middle,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ]
-        })),
-        pointer(|stage| stage.app.viewport_rect.center() + egui::vec2(-150.0, 0.0)),
-        pointer(|stage| stage.app.viewport_rect.center() + egui::vec2(-300.0, 0.0)),
-        Step::Events(Box::new(|stage| {
-            let to = stage.app.viewport_rect.center() + egui::vec2(-300.0, 0.0);
-            vec![egui::Event::PointerButton {
-                pos: to,
-                button: egui::PointerButton::Middle,
-                pressed: false,
-                modifiers: egui::Modifiers::NONE,
-            }]
-        })),
-        Step::Events(Box::new(|_| vec![egui::Event::PointerGone])),
         act(InputAction::SetEdgeShape(EdgeShapeChoice::Project)),
     ]);
     steps.extend(snap_both("edge-project", "workflow/edges-06-project"));

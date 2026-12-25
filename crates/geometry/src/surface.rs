@@ -12,7 +12,7 @@ use glam::DVec3;
 
 use crate::index::SurfaceIndex;
 use crate::tri_surface::TriSurface;
-use text_src::{Message, ReportId, labels, report};
+use text_src::{Message, ReportId, report};
 
 /// A surface in space, in metres.
 #[derive(Clone, Debug, PartialEq)]
@@ -122,17 +122,6 @@ impl Surface {
     /// takes a moment for a large surface.
     pub fn from_triangles(triangles: TriSurface) -> Self {
         Self::Triangles(Arc::new(SurfaceIndex::new(Arc::new(triangles))))
-    }
-
-    /// What kind of surface this is, for the user interface.
-    pub fn kind_label(&self) -> &'static str {
-        match self {
-            Surface::Box { .. } => text_src::label(labels::geometry::BOX),
-            Surface::Sphere { .. } => text_src::label(labels::geometry::SPHERE),
-            Surface::Cylinder { .. } => text_src::label(labels::geometry::CYLINDER),
-            Surface::Plane { .. } => text_src::label(labels::geometry::PLANE),
-            Surface::Triangles(_) => text_src::label(labels::geometry::TRIANGULATED_SURFACE),
-        }
     }
 
     /// The smallest and largest corner of the box around the surface. `None` for a plane,

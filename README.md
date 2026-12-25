@@ -1,6 +1,6 @@
 # gui4blockMesh
 
-_Last changed: 2026-12-08_
+_Last changed: 2026-12-24_
 
 A graphical editor for OpenFOAM `blockMeshDict` files. Open an existing dictionary or start
 from a template, build and shape blocks with the mouse, set cell counts, grading and
@@ -15,12 +15,20 @@ OpenFOAM program, and it does not need OpenFOAM to be installed.
 | System | Download |
 |---|---|
 | Windows 10 and 11 (64-bit) | [gui4blockMesh-windows-x86_64.zip](https://github.com/Alrik-Luda/gui4blockMesh/releases/latest/download/gui4blockMesh-windows-x86_64.zip) |
+| macOS 11 or newer (Apple Silicon and Intel), from 0.4.0 on | [gui4blockMesh-macos-universal.zip](https://github.com/Alrik-Luda/gui4blockMesh/releases/latest/download/gui4blockMesh-macos-universal.zip) |
 | Linux (64-bit, glibc 2.35 or newer, X11 or Wayland) | [gui4blockMesh-linux-x86_64.tar.gz](https://github.com/Alrik-Luda/gui4blockMesh/releases/latest/download/gui4blockMesh-linux-x86_64.tar.gz) |
 
 These links always point to the newest release. Older versions, release notes and
 checksums are on the [releases page](https://github.com/Alrik-Luda/gui4blockMesh/releases).
-Unpack the archive and start the program; there is nothing to install.
-[Getting started](docs/user/getting-started.md) explains the first steps.
+Unpack the archive and start the program; there is nothing to install. The programs are not
+signed, so Windows asks once before the first start. macOS refuses to start the app until it
+is cleared once: move `gui4blockMesh.app` to Applications and run, in a terminal,
+
+```sh
+xattr -dr com.apple.quarantine /Applications/gui4blockMesh.app
+```
+
+[Getting started](docs/user/en/getting-started.md) explains the first steps.
 
 ## What it does
 
@@ -31,6 +39,8 @@ Unpack the archive and start the program; there is nothing to install.
 - **Edits** with create, extrude, move, rotate, scale, subdivide, join, split, mirror and
   pattern tools, edge shapes (arcs, splines), grading, patches, regions, coupled patches,
   and CAD-like relations between edges.
+- **Remembers** every edit as a step: click one to change its values, suppress it or bring it
+  back, and the steps that build on it follow. The steps are kept in the dictionary.
 - **Checks** the mesh as you work, with the errors blockMesh would stop on and warnings
   about poor cells.
 - **Writes** a clean dictionary, keeping a backup of the file it replaces, and keeps
@@ -43,21 +53,23 @@ What works today, what is coming and what is not planned:
 
 ## Documentation
 
-- [Getting started](docs/user/getting-started.md): installing, opening, exporting
-- [Workflows](docs/user/workflows.md): step-by-step ways to build common meshes
-- [Tutorial: a small turbine](docs/user/tutorial.md): a first walk through the program
-- [Tools](docs/user/tools.md): every tool and window, with its commands
-- [Reference](docs/user/reference.md): the full text of every window and command
-- [Glossary](docs/user/glossary.md): the words of blockMesh and of the program
-- [Reports](docs/user/reports.md): what each report means and how to fix it
-- [Keys and menus](docs/user/keys.md): all commands with their keys
+- [Getting started](docs/user/en/getting-started.md): installing, opening, exporting
+- [Workflows](docs/user/en/workflows.md): step-by-step ways to build common meshes
+- [Tutorial: a small turbine](docs/user/en/tutorial.md): a first walk through the program
+- [Tools](docs/user/en/tools.md): every tool and window, with its commands
+- [Reference](docs/user/en/reference.md): the full text of every window and command
+- [Glossary](docs/user/en/glossary.md): the words of blockMesh and of the program
+- [Reports](docs/user/en/reports.md): what each report means and how to fix it
+- [Keys and menus](docs/user/en/keys.md): all commands with their keys
+- [Deutsch](docs/user/de/tools.md): Werkzeuge, Referenz, Glossar, Meldungen, Tasten und Menüs
 - [Coupled patches](docs/coupled-patches.md): cyclic and mapped patches in OpenFOAM 14
 - [Building from source and contributing](docs/development.md)
 
 ## Licence
 
 GPL-3.0-only (see [`LICENSE`](LICENSE)). The dictionaries and meshes you create with the
-program belong to you; the licence covers the program, not its output.
+program belong to you; the licence covers the program, not its output. The licences of the
+libraries inside the program are in `THIRD-PARTY-LICENSES.txt` in each download.
 
 ## Trademarks
 

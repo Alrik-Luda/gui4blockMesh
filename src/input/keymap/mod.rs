@@ -98,6 +98,29 @@ impl KeyChord {
         parts.join("+")
     }
 
+    /// The chord as the program shows it on this computer: [`Self::to_text`], but `Cmd` and
+    /// `Option` for `Ctrl` and `Alt` on macOS, as Mac keyboards name them. The files and the
+    /// generated docs keep [`Self::to_text`], so they read the same on every computer.
+    pub fn display_text(&self) -> String {
+        self.text_for(cfg!(target_os = "macos"))
+    }
+
+    /// [`Self::display_text`] for a Mac (`is_mac`) or any other computer.
+    fn text_for(&self, is_mac: bool) -> String {
+        let text = self.to_text();
+        if !is_mac {
+            return text;
+        }
+        text.split('+')
+            .map(|part| match part {
+                "Ctrl" => "Cmd",
+                "Alt" => "Option",
+                other => other,
+            })
+            .collect::<Vec<_>>()
+            .join("+")
+    }
+
     /// Reads a chord written by [`Self::to_text`]; modifier names ignore case and may come in
     /// any order (`Cmd` and `Command` mean `Ctrl`, `Option` means `Alt`). `None` if a part
     /// is not a known modifier or key.
@@ -275,7 +298,7 @@ impl Keymap {
                 .collect();
             problems.push(
                 Message::new(report::keys::KEY_CLASH)
-                    .with("key", clash.chord.to_text())
+                    .with("key", clash.chord.display_text())
                     .with_text(
                         "actions",
                         text_src::joined_names(&names, report::common::LIST_AND)
@@ -761,6 +784,14 @@ mod tests {
     }
 
     #[test]
+    fn a_mac_shows_cmd_and_option_and_reads_them_back() {
+        let chord = KeyChord::parse("Ctrl+Alt+Shift+O").unwrap();
+        assert_eq!(chord.text_for(true), "Cmd+Option+Shift+O");
+        assert_eq!(chord.text_for(false), "Ctrl+Alt+Shift+O");
+        assert_eq!(KeyChord::parse(&chord.text_for(true)), Some(chord));
+    }
+
+    #[test]
     fn chords_read_back_as_written() {
         for text in [
             "Ctrl+Shift+O",
@@ -788,40 +819,47 @@ mod key_reference {
     use super::*;
     use crate::input::shortcuts::{MENU_ENTRIES, MENU_TITLES};
 
-    /// The generated file, relative to the package root.
-    const KEY_REFERENCE_PATH: &str = "docs/user/keys.md";
-    /// Set to `1` to rewrite the file instead of checking it.
+    use text_src::{Language, labels};
+
+    /// Set to `1` to rewrite the files instead of checking them.
     const UPDATE_VARIABLE: &str = "GUI4BLOCKMESH_UPDATE_DOCS";
 
-    /// The reference as markdown: one table per menu, in menu order.
-    fn key_reference_text() -> String {
+    /// The generated file in `lang`, relative to the package root:
+    /// `docs/user/<code>/keys.md`.
+    fn key_reference_path(lang: Language) -> String {
+        format!("docs/user/{}/keys.md", lang.code())
+    }
+
+    /// The reference in `lang` as markdown: one table per menu, in menu order.
+    fn key_reference_text(lang: Language) -> String {
+        let label = |id| text_src::label_in(id, lang);
         let keymap = Keymap::default();
         let mut text = format!(
-            "# Keys and menus\n\n_Generated for gui4blockMesh {version}_\n\n\
+            "# {title}\n\n_{generated_for} {version}_\n\n\
              <!-- Generated from the program by a test; do not edit by hand. Rewrite with\n\
              `GUI4BLOCKMESH_UPDATE_DOCS=1 cargo test -p gui4blockmesh key_reference`. -->\n\n\
-             Every command with its menu and its keys in the default gui4blockMesh keymap.\n\
-             Edit > Preferences > Keys switches to the Blender or ParaView keymap and rebinds\n\
-             single keys; the menus always show the keys in use. `Ctrl` is `Cmd` on macOS.\n\
-             Commands marked \"keys only\" have no menu item.\n",
+             {intro}\n",
+            title = label(labels::user_docs::KEYS_TITLE),
+            generated_for = label(labels::user_docs::GENERATED_FOR),
             version = env!("CARGO_PKG_VERSION"),
+            intro = label(labels::user_docs::KEYS_INTRO),
         );
         for title in MENU_TITLES {
-            let title_text = text_src::label(title);
             text.push_str(&format!(
-                "\n## {title_text}\n\n| Command | Keys |\n|---|---|\n"
+                "\n## {}\n\n| {} | {} |\n|---|---|\n",
+                label(title),
+                label(labels::user_docs::COMMAND),
+                label(labels::user_docs::KEYS),
             ));
             for entry in MENU_ENTRIES.iter().filter(|e| e.menu_path.0 == title) {
                 let mut name = match entry.submenu {
-                    Some(submenu) => format!(
-                        "{} > {}",
-                        text_src::label(submenu),
-                        text_src::label(entry.menu_path.1)
-                    ),
-                    None => text_src::label(entry.menu_path.1).to_string(),
+                    Some(submenu) => {
+                        format!("{} > {}", label(submenu), label(entry.menu_path.1))
+                    }
+                    None => label(entry.menu_path.1).to_string(),
                 };
                 if !entry.is_listed {
-                    name.push_str(" (keys only)");
+                    name.push_str(&format!(" ({})", label(labels::user_docs::KEYS_ONLY)));
                 }
                 let keys: Vec<String> = keymap
                     .keys_of(entry.action)
@@ -840,16 +878,20 @@ mod key_reference {
 
     #[test]
     fn the_key_reference_in_the_docs_is_current() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(KEY_REFERENCE_PATH);
-        let expected = key_reference_text();
-        if std::env::var(UPDATE_VARIABLE).as_deref() == Ok("1") {
-            std::fs::write(&path, &expected).unwrap();
+        for lang in Language::ALL {
+            let relative = key_reference_path(lang);
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(&relative);
+            let expected = key_reference_text(lang);
+            if std::env::var(UPDATE_VARIABLE).as_deref() == Ok("1") {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, &expected).unwrap();
+            }
+            let written = std::fs::read_to_string(&path).unwrap_or_default();
+            assert!(
+                written == expected,
+                "{relative} is out of date; rewrite it with \
+                 {UPDATE_VARIABLE}=1 cargo test -p gui4blockmesh key_reference"
+            );
         }
-        let written = std::fs::read_to_string(&path).unwrap_or_default();
-        assert!(
-            written == expected,
-            "{KEY_REFERENCE_PATH} is out of date; rewrite it with \
-             {UPDATE_VARIABLE}=1 cargo test -p gui4blockmesh key_reference"
-        );
     }
 }

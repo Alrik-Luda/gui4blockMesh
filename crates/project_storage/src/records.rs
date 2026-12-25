@@ -195,10 +195,28 @@ pub struct EditingPreferences {
     /// True to run the check on every change while dragging (on by default); false to run
     /// it when the drag ends.
     pub has_live_check: bool,
+    /// True if a value typed in a transform tool's dialog applies when its field is left
+    /// (on by default); false to keep the typed values until Apply.
+    pub applies_typed_at_once: bool,
     /// Cells per direction of a new block where no neighbour decides (10 by default).
     pub default_block_cells: u32,
     /// What happens to an edit that the relations between edges do not allow.
     pub relation_conflicts: RelationConflictSetting,
+    /// The largest aspect ratio an area relation may stretch a face to (100 by default).
+    pub max_face_aspect_ratio: u32,
+    /// The smallest corner angle, in degrees, an area relation may close a face to (10 by
+    /// default).
+    pub min_face_corner_angle: u32,
+}
+
+impl EditingPreferences {
+    /// How far the area relations may reshape a face, as the solver takes it.
+    pub fn area_limits(&self) -> mesh_model::AreaLimits {
+        mesh_model::AreaLimits {
+            max_aspect_ratio: f64::from(self.max_face_aspect_ratio.max(1)),
+            min_corner_angle_deg: f64::from(self.min_face_corner_angle.min(89)),
+        }
+    }
 }
 
 impl Default for EditingPreferences {
@@ -208,8 +226,11 @@ impl Default for EditingPreferences {
             merges_coincident_points: false,
             anchors_placed_points: true,
             has_live_check: true,
+            applies_typed_at_once: true,
             default_block_cells: crate::preferences::DEFAULT_BLOCK_CELLS,
             relation_conflicts: RelationConflictSetting::default(),
+            max_face_aspect_ratio: mesh_model::AreaLimits::default().max_aspect_ratio as u32,
+            min_face_corner_angle: mesh_model::AreaLimits::default().min_corner_angle_deg as u32,
         }
     }
 }
@@ -315,6 +336,9 @@ pub struct ProjectRecord {
     /// The settings this project sets differently from the user.
     #[serde(default)]
     pub overrides: ProjectOverrides,
+    /// The reports dismissed in this project, by their dismissal keys.
+    #[serde(default)]
+    pub dismissed_reports: Vec<String>,
 }
 
 impl Versioned for ProjectRecord {
@@ -333,6 +357,7 @@ impl ProjectRecord {
             working_model: None,
             undo_history: None,
             overrides: ProjectOverrides::default(),
+            dismissed_reports: Vec::new(),
         }
     }
 }

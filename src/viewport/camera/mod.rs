@@ -301,6 +301,12 @@ impl CameraState {
         self.orientation = DQuat::from_mat3(&DMat3::from_cols(right, up, back)).normalize();
     }
 
+    /// Turns the camera so screen right, screen up and the way toward the eye are `right`,
+    /// `up` and `back` (unit, at right angles): a view onto a plane, such as the work plane.
+    pub fn set_view_axes(&mut self, right: DVec3, up: DVec3, back: DVec3) {
+        self.orientation = DQuat::from_mat3(&DMat3::from_cols(right, up, back)).normalize();
+    }
+
     /// The standard view whose viewing direction the camera has (whatever its turn about
     /// that direction), if any.
     pub fn standard_view_facing(&self) -> Option<StandardView> {
@@ -697,11 +703,7 @@ mod tests {
         }
     }
 
-    fn front_camera() -> CameraState {
-        let mut camera = CameraState::home();
-        camera.set_standard_view(StandardView::Front);
-        camera
-    }
+    use crate::test_support::front_camera;
 
     fn close(a: DVec3, b: DVec3) -> bool {
         (a - b).length() < 1e-9

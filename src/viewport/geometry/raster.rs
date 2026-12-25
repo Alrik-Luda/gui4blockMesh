@@ -452,17 +452,10 @@ fn shade_band(band: &mut Band, surfaces: &[RasterSurface], forward: [f32; 3]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::viewport::camera::StandardView;
 
     const WHITE: egui::Color32 = egui::Color32::WHITE;
 
-    fn front_camera(distance: f64) -> CameraState {
-        let mut camera = CameraState::home();
-        camera.set_standard_view(StandardView::Front);
-        camera.world_target = DVec3::ZERO;
-        camera.distance = distance;
-        camera
-    }
+    use crate::test_support::front_camera_at as front_camera;
 
     fn rect(width: f32, height: f32) -> egui::Rect {
         egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))

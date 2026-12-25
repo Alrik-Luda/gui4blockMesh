@@ -195,7 +195,14 @@ impl ScreenshotDriver {
     fn start_shot(&mut self) {
         let store = self.scratch().join(".gui4blockMesh");
         let _ = std::fs::remove_dir_all(&store);
-        self.app = ViewportApp::new(Some(StoreRoot::at(store)));
+        self.app = ViewportApp::new(Some(StoreRoot::at(store))).with_step_tree();
+        // The language of the pictures, over the fresh store's English default.
+        if let Some(language) = std::env::var("SCREENSHOT_LANGUAGE")
+            .ok()
+            .and_then(|code| text_src::Language::from_code(&code))
+        {
+            text_src::set_language(language);
+        }
         self.progress.step = 0;
         self.progress.frames = 0;
         self.progress.started = Instant::now();
@@ -261,6 +268,13 @@ impl ScreenshotDriver {
                 }
             }
             Step::Snap | Step::SnapAs(_) => {
+                // A view drawn coarsely while it moved is drawn in full once it rests.
+                if stage.app.scene.has_coarse_view()
+                    || stage.app.geometry_layer.has_stand_in_drawn()
+                {
+                    ctx.request_repaint();
+                    return;
+                }
                 if self.progress.requested.is_none() {
                     let name = match &shot.steps[self.progress.step] {
                         Step::SnapAs(name) => name,

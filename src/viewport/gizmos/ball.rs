@@ -16,9 +16,9 @@ use text_src::{HelpMessage, help};
 
 use super::axes::axis_colour;
 use super::{GizmoEvent, show_turn_arrows};
-use crate::editing::Axis;
 use crate::ui::overlay::{OverlayEdge, OverlayLayout, OverlaySide};
 use crate::viewport::camera::CameraState;
+use mesh_model::Axis;
 
 /// Diameter of the ball's disc, in points.
 pub const VIEW_BALL_SIZE_PX: f32 = 92.0;
@@ -204,13 +204,8 @@ pub fn show_view_ball(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::viewport::camera::StandardView;
 
-    fn front_camera() -> CameraState {
-        let mut camera = CameraState::home();
-        camera.set_standard_view(StandardView::Front);
-        camera
-    }
+    use crate::test_support::front_camera;
 
     #[test]
     fn the_bubbles_sit_where_their_axes_point_and_the_nearest_is_drawn_last() {

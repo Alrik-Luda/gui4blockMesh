@@ -45,21 +45,30 @@ pub mod element;
 pub mod history;
 pub mod ids;
 pub mod model;
+pub mod references;
 pub mod relations;
+mod scale;
+pub mod surface;
 pub mod vector;
 
 pub use command::{CommandError, FlagUpdate, ModelCommand};
 pub use curve::{
     ArcGeometry, arc_geometry, end_direction, end_handle, handle_points, interior_points,
-    points_along, sample_line_shape, with_handle_moved, with_interior_points,
+    points_along, sample_line_shape, sample_line_shape_evenly, with_handle_moved,
+    with_interior_points,
 };
 pub use element::{
-    Block, ChangeState, CoupleTransform, DefaultPatch, ElementState, Face, FaceKind, Grading,
-    GradingEntry, GradingSegment, Line, LineShape, MappedCoupling, MappedOffset,
-    NonConformalCouple, NonConformalSetup, Patch, PatchType, Scaling, Settings, Vertex,
+    Block, Bound, ChangeState, CoupleTransform, DefaultPatch, ElementState, Face, FaceKind,
+    Grading, GradingEntry, GradingSegment, Line, LineShape, MappedCoupling, MappedOffset,
+    NonConformalCouple, NonConformalSetup, Patch, PatchType, Scaling, Settings, Variable, Vertex,
 };
 pub use history::{History, HistoryStep, StepError};
 pub use ids::{BlockId, ElementKey, FaceId, LineId, VertexId};
 pub use model::{BlockMeshModel, HEX_EDGE_CORNERS, HEX_FACE_CORNERS, hex_face_loops, is_same_loop};
-pub use relations::{LockAxes, LockedElement, RelatedElement, Relation, RelationKind};
+pub use references::{Reference, ReferenceShape, new_reference_name, plane_basis};
+pub use relations::{
+    AreaLimits, LockAxes, LockedElement, RelatedElement, Relation, RelationKind, ValueUnit,
+};
+pub use scale::{SAME_POSITION_SHARE, model_scale, same_position_tolerance};
+pub use surface::{CoonsPatch, Polyline};
 pub use vector::{Axis, loop_normal};

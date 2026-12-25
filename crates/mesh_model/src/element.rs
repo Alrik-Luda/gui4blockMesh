@@ -673,6 +673,39 @@ pub struct Settings {
     /// The locked elements and what each keeps, kept like the relations.
     #[serde(default)]
     pub locks: BTreeMap<crate::relations::LockedElement, crate::relations::LockAxes>,
+    /// The reference planes and axes. blockMesh never sees them; the export keeps them as
+    /// marked comments.
+    #[serde(default)]
+    pub references: Vec<crate::references::Reference>,
+    /// The variables, in the order they are listed: written at the top of the dictionary.
+    #[serde(default)]
+    pub variables: Vec<Variable>,
+    /// Point coordinates given by an expression, by point and axis (x, y, z).
+    #[serde(default)]
+    pub point_expressions: BTreeMap<crate::ids::VertexId, [Option<Bound>; 3]>,
+    /// Cell counts given by an expression, by block and direction (x1, x2, x3).
+    #[serde(default)]
+    pub cell_expressions: BTreeMap<crate::ids::BlockId, [Option<Bound>; 3]>,
+}
+
+/// A named value: a number or an expression over the variables before it
+/// (`foam_dict::expressions`), in dictionary units.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Variable {
+    /// Its name, a dictionary word.
+    pub name: String,
+    /// Its expression: a number, or `#calc` syntax with plain variable names.
+    pub expression: String,
+}
+
+/// Something given by an expression, with the value it gave last (metres for a coordinate,
+/// the count for cells): an edit that leaves it at another value ends the binding.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Bound {
+    /// The expression, in dictionary units.
+    pub expression: String,
+    /// What it gave when last applied.
+    pub value: f64,
 }
 
 /// A non-conformal couple: createNonConformalCouples adds a `nonConformalCyclic` pair
@@ -747,6 +780,10 @@ impl Default for Settings {
             non_conformal: NonConformalSetup::default(),
             relations: Vec::new(),
             locks: BTreeMap::new(),
+            references: Vec::new(),
+            variables: Vec::new(),
+            point_expressions: BTreeMap::new(),
+            cell_expressions: BTreeMap::new(),
         }
     }
 }

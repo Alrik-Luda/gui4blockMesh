@@ -23,6 +23,9 @@ use crate::editing::edge_shapes::{
     converted, edge_shape, flipped_arc, handle_points, interior_points, with_handle_moved,
     with_point_inserted, with_point_removed,
 };
+use crate::editing::step_adjustments::{
+    Adjustment, EdgeFrom, NEW_SPLINE_POINTS, PointEdit, curves_of_commands, without_points,
+};
 use crate::input::shortcuts::EdgeShapeChoice;
 use crate::selection::{ControlPoint, ElementKind};
 use crate::viewport::camera::{CameraState, DEFAULT_FOCAL_LENGTH_PX};
@@ -34,9 +37,6 @@ use text_src::{Message, labels, report, status};
 
 /// Half the width of a handle diamond, in points (times the gizmo size).
 const HANDLE_HALF_WIDTH_PX: f32 = 5.5;
-
-/// The interior points a new spline, poly-line or B-spline gets along the edge.
-pub(super) const NEW_SPLINE_POINTS: usize = 3;
 
 /// Width of the dashed lines through a spline's points, in points.
 const GUIDE_WIDTH_PX: f32 = 1.5;
@@ -188,10 +188,19 @@ impl ViewportApp {
             );
             return;
         }
-        if self.apply_edit(
-            Message::new(status::step::EDGE_SHAPE).with("shape", kind.label()),
-            commands,
-        ) {
+        let label = Message::new(status::step::EDGE_SHAPE).with("shape", kind.label());
+        let is_done = if self.has_step_tree {
+            let step = Adjustment::Shape {
+                edges: Self::lines_of(&document.model, edges),
+                kind,
+                geometry: Vec::new(),
+                side: self.view_side(),
+            };
+            self.take_adjustments(label, vec![step])
+        } else {
+            self.apply_edit(label, commands)
+        };
+        if is_done {
             let message_id = if kind == ShapeKind::Straight {
                 report::edges::SHAPE_MADE
             } else {
@@ -231,7 +240,15 @@ impl ViewportApp {
             );
             return;
         }
-        if self.apply_edit(Message::new(status::step::COPY_EDGE_SHAPE), commands) {
+        let label = Message::new(status::step::COPY_EDGE_SHAPE);
+        let is_done = if self.has_step_tree {
+            let edge = EdgeFrom::between(&document.model, *a, *b);
+            let steps = edge.map(Adjustment::CopyShape).into_iter().collect();
+            self.take_adjustments(label, steps)
+        } else {
+            self.apply_edit(label, commands)
+        };
+        if is_done {
             self.notices.post(
                 Severity::Note,
                 Message::new(report::edges::SHAPE_COPIED).with_text(
@@ -470,7 +487,22 @@ impl ViewportApp {
             DVec3::Z,
         );
         let n = commands.len();
-        if n > 0 && self.apply_edit(Message::new(status::step::PROJECT_EDGES), commands) {
+        if n == 0 {
+            return;
+        }
+        let label = Message::new(status::step::PROJECT_EDGES);
+        let is_done = if self.has_step_tree {
+            let step = Adjustment::Shape {
+                edges: Self::lines_of(&document.model, &window.edges),
+                kind,
+                geometry: names.clone(),
+                side: DVec3::Z,
+            };
+            self.take_adjustments(label, vec![step])
+        } else {
+            self.apply_edit(label, commands)
+        };
+        if is_done {
             self.notices.post(
                 Severity::Note,
                 Message::new(report::edges::EDGES_PROJECTED)
@@ -764,6 +796,7 @@ impl ViewportApp {
     /// straight in the model (not in the history).
     fn show_handle_preview(&mut self, to: DVec3) {
         let policy = self.relation_policy();
+        let limits = self.area_limits();
         let Some(drag) = &mut self.edge_tools.drag else {
             return;
         };
@@ -780,7 +813,10 @@ impl ViewportApp {
             command_to_set_shape(&document.model, drag.edge.0, drag.edge.1, &shape)
                 .into_iter()
                 .collect();
-        if drag.preview.show(&mut document.model, commands, policy) {
+        if drag
+            .preview
+            .show(&mut document.model, commands, policy, limits)
+        {
             drag.shape_now = shape;
         }
         let refusal = (!was_refused)
@@ -817,11 +853,15 @@ impl ViewportApp {
             command_to_set_shape(&document.model, drag.edge.0, drag.edge.1, &drag.shape_now)
                 .into_iter()
                 .collect();
-        self.apply_edit_with_policy(
-            Message::new(status::step::SHAPE_EDGE),
-            commands,
-            drag.preview.policy,
-        );
+        let label = Message::new(status::step::SHAPE_EDGE);
+        if self.has_step_tree {
+            let curves = curves_of_commands(&document.model, &commands);
+            self.under_policy(drag.preview.policy, |app| {
+                app.take_adjustments(label, curves);
+            });
+        } else {
+            self.apply_edit_with_policy(label, commands, drag.preview.policy);
+        }
         if let Some(refusal) = &drag.preview.refusal {
             let message = Message::new(report::relations::STOPPED_WHERE_ALLOWED).with_text(
                 "refusal",
@@ -1018,6 +1058,18 @@ impl ViewportApp {
     /// Inserts or deletes a point at handle `index` of `edge`, or flips its arc; one undo
     /// step.
     fn change_handle(&mut self, edge: EdgeEnds, index: usize, choice: EdgeMenuChoice) {
+        if self.has_step_tree {
+            self.take_point_edit(
+                edge,
+                match choice {
+                    EdgeMenuChoice::InsertBefore => PointEdit::Insert(index),
+                    EdgeMenuChoice::InsertAfter => PointEdit::Insert(index + 1),
+                    EdgeMenuChoice::Delete => PointEdit::Remove(index),
+                    _ => PointEdit::Flip,
+                },
+            );
+            return;
+        }
         let Some(document) = &self.document else {
             return;
         };
@@ -1057,27 +1109,28 @@ impl ViewportApp {
         let mut edges: Vec<[VertexId; 2]> = picked.iter().map(|p| p.edge).collect();
         edges.dedup();
         let mut commands = Vec::new();
+        let mut removed = Vec::new();
         for edge in edges {
-            let Some((_, _, mut shape)) = edge_shape(model, edge[0], edge[1]) else {
+            let (Some((_, _, shape)), Some(from)) = (
+                edge_shape(model, edge[0], edge[1]),
+                EdgeFrom::between(model, edge[0], edge[1]),
+            ) else {
                 continue;
             };
-            let mut indices: Vec<usize> = picked
-                .iter()
-                .filter(|p| p.edge == edge)
-                .map(|p| p.index)
-                .collect();
-            indices.sort_unstable_by(|a, b| b.cmp(a));
-            for index in indices {
-                shape = if interior_points(&shape).is_some() {
-                    with_point_removed(&shape, index)
-                } else {
-                    LineShape::Straight
-                };
-            }
+            let on_edge = picked.iter().filter(|p| p.edge == edge);
+            let indices: Vec<usize> = on_edge.map(|p| p.index).collect();
+            let shape = without_points(&shape, &indices);
             commands.extend(command_to_set_shape(model, edge[0], edge[1], &shape));
+            removed.push((from, indices));
         }
         let n = picked.len();
-        if self.apply_edit(Message::new(status::step::DELETE_CONTROL_POINTS), commands) {
+        let label = Message::new(status::step::DELETE_CONTROL_POINTS);
+        let is_done = if self.has_step_tree {
+            self.take_adjustments(label, vec![Adjustment::RemovePoints(removed)])
+        } else {
+            self.apply_edit(label, commands)
+        };
+        if is_done {
             self.selection.clear();
             self.notices.post(
                 Severity::Note,

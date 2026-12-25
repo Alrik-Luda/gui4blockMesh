@@ -1,9 +1,12 @@
 # Tools
 
-Notices of the tool dialog.
+Notices of the tool dialog and of number fields.
 
-## not_a_number
-"{text}" is not a number.
+## input_refused
+"{text}" is neither a number, a variable nor a valid expression: {reason}. The field keeps its previous value.
+
+## variable_refused
+{name} was not changed: {reason}
 
 ## scale_factor_minimum
 Scale factors stay at {minimum} or more: nothing collapses or mirrors.

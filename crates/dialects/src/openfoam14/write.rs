@@ -14,18 +14,33 @@ use super::{ExportPlan, LOOSE_GEOMETRY_MARKER, LooseGeometry};
 
 /// Renders the whole dictionary.
 pub(crate) fn render(model: &BlockMeshModel, plan: &ExportPlan) -> String {
-    let mut out = String::from(BANNER);
-    out.push('\n');
+    format!("{BANNER}\n{}\n{FOOTER}", render_entries(model, plan))
+}
+
+/// Renders the entries, without the banner and the closing line.
+pub(crate) fn render_entries(model: &BlockMeshModel, plan: &ExportPlan) -> String {
+    let mut out = String::new();
+    let written = if plan.evaluates_expressions {
+        None
+    } else {
+        super::variables::written_expressions(model, plan)
+    };
+    if let Some(written) = &written {
+        out.push_str(&written.header);
+    }
     write_header_entries(&mut out, model, plan);
     write_geometry(&mut out, model, plan);
-    write_vertices(&mut out, model, plan);
-    write_blocks(&mut out, model, plan);
+    write_vertices(&mut out, model, plan, written.as_ref());
+    write_blocks(&mut out, model, plan, written.as_ref());
     write_edges(&mut out, model, plan);
     write_faces(&mut out, model, plan);
     write_default_patch(&mut out, model);
     write_boundary(&mut out, model, plan);
     write_merge_pairs(&mut out, model);
     write_passthrough(&mut out, model);
+    if plan.leaves_comments_out {
+        return out;
+    }
     let loose = plan
         .keeps_loose_geometry
         .then(|| plan.loose_geometry(model));
@@ -33,8 +48,6 @@ pub(crate) fn render(model: &BlockMeshModel, plan: &ExportPlan) -> String {
         write_loose_geometry(&mut out, loose, plan);
     }
     super::relation_comments::write(&mut out, model, plan, loose.as_ref());
-    out.push('\n');
-    out.push_str(FOOTER);
     out
 }
 
@@ -148,7 +161,12 @@ fn write_geometry(out: &mut String, model: &BlockMeshModel, plan: &ExportPlan) {
 }
 
 /// The `vertices` list, in file order; projected points use `project`.
-fn write_vertices(out: &mut String, model: &BlockMeshModel, plan: &ExportPlan) {
+fn write_vertices(
+    out: &mut String,
+    model: &BlockMeshModel,
+    plan: &ExportPlan,
+    written: Option<&super::variables::WrittenExpressions>,
+) {
     out.push_str("vertices\n(\n");
     for id in &plan.vertex_order {
         let Some(vertex) = model.vertex(*id) else {
@@ -158,7 +176,8 @@ fn write_vertices(out: &mut String, model: &BlockMeshModel, plan: &ExportPlan) {
         if vertex.name.is_some() && !plan.vertices_with_unusable_name.contains(id) {
             let _ = write!(out, "name {} ", plan.label(*id));
         }
-        let position = point(vertex.world_position, plan.factor);
+        let position =
+            super::variables::point_text(vertex.world_position, plan.factor, *id, written);
         if vertex.projection_geometry.is_empty() {
             let _ = writeln!(out, "{position}");
         } else {
@@ -194,7 +213,12 @@ fn grading_entry_text(entry: &GradingEntry) -> String {
 }
 
 /// The `blocks` list.
-fn write_blocks(out: &mut String, model: &BlockMeshModel, plan: &ExportPlan) {
+fn write_blocks(
+    out: &mut String,
+    model: &BlockMeshModel,
+    plan: &ExportPlan,
+    expressions: Option<&super::variables::WrittenExpressions>,
+) {
     out.push_str("blocks\n(\n");
     let mut used_names = BTreeSet::new();
     for written in &plan.blocks {
@@ -212,8 +236,15 @@ fn write_blocks(out: &mut String, model: &BlockMeshModel, plan: &ExportPlan) {
         if let Some(zone) = block.zone.as_ref().filter(|z| is_valid_word(z)) {
             let _ = write!(out, " {zone}");
         }
-        let [nx, ny, nz] = block.cells;
-        let _ = write!(out, " ({nx} {ny} {nz})");
+        let counts: Vec<String> = (0..3)
+            .map(|direction| {
+                expressions
+                    .and_then(|w| w.cells.get(&(written.id, direction)))
+                    .cloned()
+                    .unwrap_or_else(|| block.cells[direction].to_string())
+            })
+            .collect();
+        let _ = write!(out, " ({})", counts.join(" "));
         match &block.grading {
             Grading::Simple(entries) => {
                 let parts: Vec<String> = entries.iter().map(grading_entry_text).collect();

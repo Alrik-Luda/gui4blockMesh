@@ -14,7 +14,10 @@ use text_src::{Message, labels, report, status};
 
 use super::ViewportApp;
 use crate::editing::history::EditHistory;
+use crate::editing::steps::StepTree;
 use crate::project::session::{Recovery, describe_age};
+use crate::project::step_comments;
+use foam_dict::NoIncludes;
 
 /// Width of the recovery dialog, in points.
 const RECOVERY_WIDTH: f32 = 420.0;
@@ -27,12 +30,16 @@ impl ViewportApp {
             return;
         };
         let problem = if self.history.is_modified() {
-            self.session
-                .write_autosave(&document.path, &document.fingerprint, &document.model)
+            self.session.write_autosave(
+                &document.path,
+                &document.fingerprint,
+                &document.model,
+                self.history.steps(),
+            )
         } else {
             self.session.discard_autosave(&document.path)
         };
-        self.reports.extend(problem);
+        self.settle_save(report::program::AUTOSAVE_NOT_SAVED, problem);
         self.autosave_due_at = None;
     }
 
@@ -55,9 +62,12 @@ impl ViewportApp {
             return;
         }
         if let Some(document) = &self.document
-            && let Some(problem) =
-                self.session
-                    .write_autosave(&document.path, &document.fingerprint, &document.model)
+            && let Some(problem) = self.session.write_autosave(
+                &document.path,
+                &document.fingerprint,
+                &document.model,
+                self.history.steps(),
+            )
         {
             self.notices
                 .post(Severity::Warning, problem.message.clone());
@@ -153,6 +163,14 @@ impl ViewportApp {
         self.history = EditHistory::new(&self.selection);
         self.history
             .set_limit(self.session.settings().history_limit);
+        let mut steps = StepTree::default();
+        if let Some(read) = step_comments::read(&recovery.steps, &document.model, &NoIncludes) {
+            document.model = read.model;
+            steps = read.tree;
+        }
+        let model = document.model.clone();
+        self.start_with_steps(steps, &model);
+        self.step_tree = Default::default();
         self.history.mark_unsaved();
         self.refresh_after_model_change();
         self.is_fit_pending = true;

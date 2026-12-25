@@ -69,6 +69,8 @@ tip: Any other OpenFOAM 14 type word, written as typed.
 ## window
 title: Patch editor
 tip: The name, type and groups of one patch
+needs: The patch, and a free name if you change it; a coupled type also needs the partner
+  patch. The step needs the patch.
 
 The patch editor changes one [[help::glossary::PATCH|patch]]: its name, its
 [[help::glossary::PATCH_TYPE|type]] and the groups it belongs to. Open it from the legend:

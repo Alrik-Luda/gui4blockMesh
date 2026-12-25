@@ -331,36 +331,19 @@ fn recovery_is_offered_only_when_an_autosave_exists_and_flags_a_changed_dictiona
     let temp = TempFolder::new();
     let store = temp.store();
     let id = ProjectId::untitled("t");
-    assert_eq!(
-        store.check_recovery(&id, None).unwrap(),
-        RecoveryOffer::Nothing
-    );
+    assert_eq!(store.read_autosave(&id).unwrap(), None);
 
     let base = fingerprint_bytes(b"v1");
     let autosave = AutosaveFile::new(BlockMeshModel::new(), None, Some(base.clone()), 42);
     store.write_autosave(&id, &autosave).unwrap();
-    assert_eq!(
-        store.check_recovery(&id, Some(&base)).unwrap(),
-        RecoveryOffer::Available {
-            saved_unix_seconds: 42,
-            dict_changed_since: false
-        }
-    );
-    assert_eq!(
-        store
-            .check_recovery(&id, Some(&fingerprint_bytes(b"v2")))
-            .unwrap(),
-        RecoveryOffer::Available {
-            saved_unix_seconds: 42,
-            dict_changed_since: true
-        }
-    );
+    let found = store.read_autosave(&id).unwrap().expect("offered");
+    assert_eq!(found.saved_unix_seconds, 42);
+    assert!(!found.is_dict_changed_since(Some(&base)));
+    assert!(found.is_dict_changed_since(Some(&fingerprint_bytes(b"v2"))));
+    assert!(found.is_dict_changed_since(None), "the file is gone");
     store.discard_autosave(&id).unwrap();
     store.discard_autosave(&id).unwrap();
-    assert_eq!(
-        store.check_recovery(&id, Some(&base)).unwrap(),
-        RecoveryOffer::Nothing
-    );
+    assert_eq!(store.read_autosave(&id).unwrap(), None);
 }
 
 #[test]
@@ -382,13 +365,10 @@ fn a_damaged_autosave_is_moved_aside_and_recovery_then_offers_nothing() {
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, &text[..text.len() / 2]).unwrap();
     assert!(matches!(
-        store.check_recovery(&id, None),
+        store.read_autosave(&id),
         Err(StoreError::Corrupt { .. })
     ));
-    assert_eq!(
-        store.check_recovery(&id, None).unwrap(),
-        RecoveryOffer::Nothing
-    );
+    assert_eq!(store.read_autosave(&id).unwrap(), None);
 }
 
 #[test]

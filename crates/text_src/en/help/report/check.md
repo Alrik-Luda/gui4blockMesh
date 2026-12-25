@@ -445,3 +445,20 @@ tip: A point belongs to no block
 
 blockMesh ignores points no block uses. It is harmless, but it may be left over from an
 edit. Delete it with [[help::command::edit::DELETE]] if it isn't needed.
+
+## symmetry_plane_not_planar
+tip: A symmetry plane that is not flat
+
+blockMesh needs every face of a `symmetryPlane` patch to lie in one plane, and stops with
+"not planar" otherwise; a patch on two sides of a domain is the usual cause. Split it into
+one patch per plane with the [[help::patch_editor::ASSIGN_PATCH_WINDOW|Assign patch window]], or give it the type `symmetry`,
+which allows any shape.
+
+## high_aspect_ratio
+tip: Cells far longer than they are wide
+
+checkMesh fails a mesh whose cells are more than 1000 times longer than wide, and most
+solvers lose accuracy before that. Such cells usually come from strong grading toward a
+wall in a block that is long the other way. Grade less steeply, or give the block more cells
+along its long side, in the [[help::edit_block::WINDOW|block editor]]. A direction with a
+single cell, the thickness of a 2D mesh, is not counted, as checkMesh does not count it.

@@ -36,6 +36,12 @@ pub const STAND_IN_TRIANGLES: usize = 60_000;
 /// A full drawing slower than this (seconds) makes moving views use the stand-ins: 30 ms
 /// leaves room for the rest of a frame at 20 frames a second, the hardware floor.
 const FULL_DRAW_BUDGET_S: f64 = 0.030;
+/// A full drawing slower than this (seconds) makes moving views draw at a coarser
+/// resolution ([`MOVING_RESOLUTION`]): zoomed in, a surface covers most of the pane and its
+/// pixels, not its triangles, are what take the time.
+const COARSE_DRAW_BUDGET_S: f64 = 0.008;
+/// The share of the resolution (per direction) a moving view is drawn at, when coarse.
+const MOVING_RESOLUTION: f32 = 0.5;
 /// Seconds a view must rest before the stand-ins are replaced by the full surfaces.
 const REST_BEFORE_FULL_S: f64 = 0.15;
 /// The most image pixels drawn per pane; a larger pane is drawn coarser and stretched.
@@ -317,6 +323,11 @@ impl GeometryLayer {
         })
     }
 
+    /// True if any pane's image is a stand-in drawing (coarser, for a moving view).
+    pub fn has_stand_in_drawn(&self) -> bool {
+        self.drawn.iter().flatten().any(|drawn| drawn.is_stand_in)
+    }
+
     /// True if the image drawn last in `slot` used stand-ins for large surfaces.
     pub fn is_stand_in_drawn(&self, slot: usize) -> bool {
         self.drawn
@@ -352,12 +363,15 @@ impl GeometryLayer {
         let is_full_slow = self
             .last_full_draw_s
             .is_some_and(|seconds| seconds > FULL_DRAW_BUDGET_S);
+        let is_full_coarse_worthy = self
+            .last_full_draw_s
+            .is_some_and(|seconds| seconds > COARSE_DRAW_BUDGET_S);
         let state = self.drawn[slot]
             .as_ref()
             .map(|drawn| (drawn.key == key, drawn.is_stand_in, drawn.changed_at));
         let draw_stand_in = match state {
             // The view changed: stand-ins if the full surfaces are known to be too slow.
-            Some((false, _, _)) => Some(has_stand_ins && is_full_slow),
+            Some((false, _, _)) => Some((has_stand_ins && is_full_slow) || is_full_coarse_worthy),
             // The view rests on stand-ins: the full surfaces once it has rested long enough.
             Some((true, true, changed_at)) => {
                 if now - changed_at >= REST_BEFORE_FULL_S {
@@ -404,15 +418,21 @@ impl GeometryLayer {
         Some(egui::Shape::mesh(mesh))
     }
 
-    /// Draws the shown surfaces for `key`, stand-ins in place of large ones if asked, and
-    /// notes how long a full drawing took.
+    /// Draws the shown surfaces for `key`, and notes how long a full drawing took. A stand-in
+    /// drawing (for a moving view) is at a coarser resolution, with the thinned-out
+    /// stand-ins of large surfaces in place of them when full drawings are very slow.
     fn render(&mut self, key: &LayerKey, is_stand_in: bool) -> egui::ColorImage {
-        let (width, height, scale) = image_size(key.rect, key.pixels_per_point);
+        let resolution = if is_stand_in { MOVING_RESOLUTION } else { 1.0 };
+        let (width, height, scale) = image_size(key.rect, key.pixels_per_point * resolution);
+        let thins = is_stand_in
+            && self
+                .last_full_draw_s
+                .is_some_and(|seconds| seconds > FULL_DRAW_BUDGET_S);
         let view = RasterView::new(&key.camera, key.rect, scale);
         let meshes: Vec<(Arc<DrawMesh>, egui::Color32)> = self
             .shown()
             .map(|(index, surface)| {
-                let mesh = match (&surface.stand_in, is_stand_in) {
+                let mesh = match (&surface.stand_in, thins) {
                     (Some(stand_in), true) => stand_in,
                     _ => &surface.mesh,
                 };
@@ -458,7 +478,6 @@ mod tests {
     use geometry::{GeometryEntry, GeometryShape};
 
     use super::*;
-    use crate::viewport::camera::StandardView;
 
     /// The geometry of a dictionary with a sphere, a box and a plane, no files.
     fn shapes() -> CaseGeometry {
@@ -500,11 +519,7 @@ mod tests {
     }
 
     fn front_camera() -> CameraState {
-        let mut camera = CameraState::home();
-        camera.set_standard_view(StandardView::Front);
-        camera.world_target = DVec3::ZERO;
-        camera.distance = 10.0;
-        camera
+        crate::test_support::front_camera_at(10.0)
     }
 
     const PANE: egui::Rect = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(640.0, 480.0));

@@ -22,6 +22,16 @@ pub(super) enum Ref {
     Name(String),
 }
 
+impl std::fmt::Display for Ref {
+    /// The point as the file names it: its number or its name.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Ref::Index(i) => write!(f, "{i}"),
+            Ref::Name(name) => write!(f, "{name}"),
+        }
+    }
+}
+
 impl Ref {
     /// Reads an integer index or a name word.
     pub(super) fn of(value: &Value) -> Option<Self> {
@@ -266,7 +276,16 @@ pub(super) fn parse_blocks(
         let cells = match (items.get(i), items.get(i + 1), items.get(i + 2)) {
             (Some(Value::List(c)), _, _) if c.len() == 3 => {
                 i += 1;
-                let n = |v: &Value| v.as_usize().and_then(|n| u32::try_from(n).ok());
+                if c.iter().any(|v| matches!(v, Value::Float(_))) {
+                    problems.push(
+                        Message::new(report::import::COUNT_DECIMAL).with("block", blocks.len()),
+                    );
+                }
+                // blockMesh refuses a decimal count; the nearest whole one is what it means.
+                let n = |v: &Value| match v {
+                    Value::Float(f) if *f >= 0.5 => u32::try_from(f.round() as i64).ok(),
+                    _ => v.as_usize().and_then(|n| u32::try_from(n).ok()),
+                };
                 n(&c[0])
                     .zip(n(&c[1]))
                     .zip(n(&c[2]))

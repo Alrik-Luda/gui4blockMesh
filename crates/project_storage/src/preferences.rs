@@ -26,8 +26,7 @@ pub enum UnitSetting {
     Unit(String),
 }
 
-/// Units: what the user sees and types, what the dictionary gets on export, and how many
-/// significant digits its numbers keep.
+/// Units and numbers: what the user sees and types, and how an export writes them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UnitPreferences {
@@ -39,6 +38,12 @@ pub struct UnitPreferences {
     /// Significant digits of written coordinates (12 by default; relative, so small
     /// geometry keeps its detail in any unit).
     pub significant_digits: u32,
+    /// True to export the numbers the variables and expressions give, without the variables;
+    /// off by default. The Export dialog starts with it.
+    pub exports_numbers_only: bool,
+    /// True to export without the comments gui4blockMesh writes for itself (steps, relations,
+    /// locks, loose geometry); off by default. The Export dialog starts with it.
+    pub exports_without_comments: bool,
 }
 
 impl Default for UnitPreferences {
@@ -47,6 +52,8 @@ impl Default for UnitPreferences {
             display: UnitSetting::AsDictionary,
             write_back: UnitSetting::AsDictionary,
             significant_digits: DEFAULT_SIGNIFICANT_DIGITS,
+            exports_numbers_only: false,
+            exports_without_comments: false,
         }
     }
 }
@@ -117,6 +124,10 @@ pub struct ProjectOverrides {
     pub write_back_unit: Option<UnitSetting>,
     /// Significant digits on export.
     pub significant_digits: Option<u32>,
+    /// Export numbers only, without the variables.
+    pub exports_numbers_only: Option<bool>,
+    /// Export without the program's own comments.
+    pub exports_without_comments: Option<bool>,
     /// The dialect.
     pub dialect: Option<DialectSetting>,
     /// Close faces and blocks automatically.
@@ -127,10 +138,16 @@ pub struct ProjectOverrides {
     pub anchors_placed_points: Option<bool>,
     /// The check while dragging.
     pub has_live_check: Option<bool>,
+    /// Typed values in the transform tools' dialogs apply at once.
+    pub applies_typed_at_once: Option<bool>,
     /// Cells per direction of a new block.
     pub default_block_cells: Option<u32>,
     /// What happens to edits the relations do not allow.
     pub relation_conflicts: Option<RelationConflictSetting>,
+    /// The largest aspect ratio an area relation may stretch a face to.
+    pub max_face_aspect_ratio: Option<u32>,
+    /// The smallest corner angle (degrees) an area relation may close a face to.
+    pub min_face_corner_angle: Option<u32>,
 }
 
 impl ProjectOverrides {
@@ -148,6 +165,12 @@ impl ProjectOverrides {
         if let Some(digits) = self.significant_digits {
             units.significant_digits = digits;
         }
+        if let Some(value) = self.exports_numbers_only {
+            units.exports_numbers_only = value;
+        }
+        if let Some(value) = self.exports_without_comments {
+            units.exports_without_comments = value;
+        }
         if let Some(dialect) = self.dialect {
             settings.dialect = dialect;
         }
@@ -164,11 +187,20 @@ impl ProjectOverrides {
         if let Some(value) = self.has_live_check {
             editing.has_live_check = value;
         }
+        if let Some(value) = self.applies_typed_at_once {
+            editing.applies_typed_at_once = value;
+        }
         if let Some(value) = self.default_block_cells {
             editing.default_block_cells = value;
         }
         if let Some(value) = self.relation_conflicts {
             editing.relation_conflicts = value;
+        }
+        if let Some(value) = self.max_face_aspect_ratio {
+            editing.max_face_aspect_ratio = value;
+        }
+        if let Some(value) = self.min_face_corner_angle {
+            editing.min_face_corner_angle = value;
         }
         settings
     }
@@ -191,11 +223,13 @@ mod tests {
         let overrides = ProjectOverrides {
             display_unit: Some(UnitSetting::Unit("in".into())),
             has_live_check: Some(false),
+            exports_numbers_only: Some(true),
             ..ProjectOverrides::default()
         };
         let settings = overrides.applied_to(&user);
         assert_eq!(settings.units.display, UnitSetting::Unit("in".into()));
         assert!(!settings.editing.has_live_check);
+        assert!(settings.units.exports_numbers_only);
         assert_eq!(settings.editing.default_block_cells, 20, "not overridden");
         assert!(ProjectOverrides::default().is_empty());
         assert!(!overrides.is_empty());

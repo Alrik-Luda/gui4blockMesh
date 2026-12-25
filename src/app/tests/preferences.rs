@@ -398,3 +398,24 @@ fn lengths_are_always_shown_in_a_named_unit_metres_unless_one_is_named() {
     assert_eq!(app.shown_unit(), "cm");
     assert_eq!(app.unit_label(), "cm");
 }
+
+#[test]
+fn an_export_starts_with_the_preference_for_variables_and_can_differ_once() {
+    let ctx = egui::Context::default();
+    let mut app = app_with_open_fixture(&ctx);
+    app.apply_variable_edit(crate::app::variables_window::VariableEdit::Add);
+    let has_variable = |app: &mut ViewportApp| {
+        app.begin_export(None);
+        let text = &app.export_preview.as_ref().unwrap().text;
+        text.contains("var1 1;")
+    };
+    assert!(has_variable(&mut app), "written by default");
+    app.set_project_overrides(ProjectOverrides {
+        exports_numbers_only: Some(true),
+        ..ProjectOverrides::default()
+    });
+    assert!(!has_variable(&mut app), "the preference");
+    // The dialog's own choice holds until the dialog is done.
+    app.evaluates_expressions = Some(false);
+    assert!(has_variable(&mut app));
+}

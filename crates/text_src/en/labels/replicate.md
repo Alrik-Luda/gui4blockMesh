@@ -17,8 +17,14 @@ into one of them, where it is
 ## merge_points
 Merge points
 
-## full_circle
-full circle
+## full_rotation
+Full rotation
+
+## angle_between_copies
+Angle between copies
+
+## angle_to_last_copy
+Angle between original and last copy
 
 ## copies
 Copies
@@ -53,3 +59,27 @@ Axis
 
 ## axis_through
 Axis through
+
+## cells_differ
+Different cell counts where the copies meet existing blocks: {faces}
+
+## mismatch_row
+copy {copy}, existing {existing}
+
+## more_mismatches
+and {n} more
+
+## adapt_copy
+Adapt the copies
+
+## adapt_existing
+Adapt the existing blocks
+
+## thin_wall
+Don't join: thin wall
+
+## pick_axis
+pick
+
+## pick_axis_hint
+Click a straight edge, an arc or a reference axis in the view.

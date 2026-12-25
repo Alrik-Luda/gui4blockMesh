@@ -25,7 +25,7 @@ use text_src::{Message, ReportId, labels, report};
 /// `tan(22.5°)`: the sagitta of a quarter circle is half the chord times this.
 const QUARTER_ARC_SAGITTA_SHARE: f64 = 0.414_213_562_373_095;
 
-/// The kinds of shape offered, as the menus and the Edit edge window name them.
+/// The kinds of shape offered, as the menus and the edge editor name them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ShapeKind {
     /// `line` (no entry).
@@ -175,7 +175,8 @@ pub fn outward_direction(model: &BlockMeshModel, a: VertexId, b: VertexId) -> Op
     let (start, end) = (position(a)?, position(b)?);
     let chord = (end - start).try_normalize()?;
     let mut corners = BTreeSet::new();
-    for (_, block) in model.iter_blocks() {
+    let blocks = model.blocks_at(a).into_iter();
+    for block in blocks.filter_map(|id| model.block(id)) {
         let uses = HEX_EDGE_CORNERS.iter().any(|[i, j]| {
             let (x, y) = (block.vertices[*i], block.vertices[*j]);
             (x, y) == (a, b) || (x, y) == (b, a)
@@ -224,7 +225,7 @@ pub fn arc_point_for_radius(
     let half_chord = start.distance(end) / 2.0;
     if radius.is_nan() || radius < half_chord {
         return Err(Message::new(report::edges::RADIUS_TOO_SMALL)
-            .with("half_chord", format!("{:.6}", half_chord)));
+            .with("half_chord", text_src::numbers::decimals(half_chord, 6)));
     }
     let rest = (radius * radius - half_chord * half_chord).max(0.0).sqrt();
     let sagitta = if is_long {

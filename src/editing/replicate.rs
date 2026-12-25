@@ -13,6 +13,12 @@
 //! ([`super::merge`]), which is how a linear pattern spaced "one instance" apart or a full
 //! circle forms one connected run. A face that ends up between two blocks leaves its patch.
 //! Everything is one list of commands, so one undo step.
+//!
+//! A copy can join a block that was already there on a face whose cell counts differ
+//! ([`cell_mismatches`]); blockMesh cannot mesh that. Each such join is resolved one of
+//! three ways ([`JoinChoice`]): the copies take the existing counts, the existing blocks
+//! take the copies' counts (either through the chain of blocks sharing that direction), or
+//! the face is not joined and stays a thin wall ([`commands_to_replicate_keeping_apart`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,10 +28,29 @@ use mesh_model::{
     Patch, Vertex, VertexId, sample_line_shape,
 };
 
-use super::apply_to_scratch;
-use super::merge::{commands_to_merge_coincident, merge_point_into};
+use super::merge::{merge_coincident_on, merge_point_into};
+use super::{NewPoint, apply_to_scratch};
 use crate::selection::element_key;
 use text_src::{Message, ReportId, report};
+
+/// How close (absolute) an entry of a turn's or mirror's matrix must be to 0, ±½ or ±1 to
+/// be taken as exactly that.
+const EXACT_ENTRY_TOLERANCE: f64 = 1e-14;
+
+/// The matrix of a turn or mirror with the entries that are 0, ±½ or ±1 but for rounding
+/// (a quarter turn's cos 90° = 6e-17, a 45° mirror's 0.9999999999999998) set exactly, so
+/// copies of exact coordinates stay exact and the written dictionary carries no noise.
+pub fn exact_linear(linear: DMat3) -> DMat3 {
+    let snap = |x: f64| {
+        let doubled = (2.0 * x).round();
+        if doubled.abs() <= 2.0 && (2.0 * x - doubled).abs() < 2.0 * EXACT_ENTRY_TOLERANCE {
+            doubled / 2.0
+        } else {
+            x
+        }
+    };
+    DMat3::from_cols_array(&linear.to_cols_array().map(snap))
+}
 
 /// A rigid map, a reflection or a combination: `p → linear · p + offset`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,7 +73,10 @@ impl PointMapping {
     /// The turn by `angle` (radians, right-handed) about the axis through `point` along
     /// `direction`.
     pub fn rotation(point: DVec3, direction: DVec3, angle: f64) -> Self {
-        let linear = DMat3::from_quat(DQuat::from_axis_angle(direction.normalize(), angle));
+        let linear = exact_linear(DMat3::from_quat(DQuat::from_axis_angle(
+            direction.normalize(),
+            angle,
+        )));
         Self {
             linear,
             offset: point - linear * point,
@@ -58,7 +86,8 @@ impl PointMapping {
     /// The mirror image across the plane through `point` with normal `normal`.
     pub fn reflection(point: DVec3, normal: DVec3) -> Self {
         let n = normal.normalize();
-        let linear = DMat3::IDENTITY - 2.0 * DMat3::from_cols(n * n.x, n * n.y, n * n.z);
+        let linear =
+            exact_linear(DMat3::IDENTITY - 2.0 * DMat3::from_cols(n * n.x, n * n.y, n * n.z));
         Self {
             linear,
             offset: point - linear * point,
@@ -257,6 +286,9 @@ pub struct Replica {
     pub points: BTreeSet<VertexId>,
     /// The blocks of the copies, by their corners.
     pub blocks: Vec<[VertexId; 8]>,
+    /// The copied points, those merged since too: each from the point it was copied from, by
+    /// the number of its copy.
+    pub origins: Vec<NewPoint>,
     /// How many copies.
     pub n_copies: usize,
     /// How many points of the copies were merged into points already there.
@@ -329,8 +361,12 @@ fn mapped_shape(shape: &LineShape, mapping: &PointMapping) -> LineShape {
     }
 }
 
-/// One copy as laid out: its commands, its new points and its blocks' corners.
-type LaidOutCopy = (Vec<ModelCommand>, BTreeSet<VertexId>, Vec<[VertexId; 8]>);
+/// One copy as laid out: its commands, the new point for each point, and its blocks' corners.
+type LaidOutCopy = (
+    Vec<ModelCommand>,
+    BTreeMap<VertexId, VertexId>,
+    Vec<[VertexId; 8]>,
+);
 
 /// Lays out one copy of `source` under `mapping` on `scratch`: new points, lines, faces and
 /// blocks, and the copied faces added to their patches. Returns the commands, the new points
@@ -422,7 +458,7 @@ fn lay_out_copy(
     }
     apply_to_scratch(scratch, &patch_commands)?;
     commands.extend(patch_commands);
-    Ok((commands, new_of.into_values().collect(), blocks))
+    Ok((commands, new_of, blocks))
 }
 
 /// The commands that take every face between two blocks that touches one of `points` out
@@ -463,6 +499,210 @@ pub fn commands_to_replicate(
     commands_to_copy_from(model, model, source, &replication.mappings(), tolerance)
 }
 
+/// [`commands_to_replicate`], except that no copied point is merged into a point of
+/// `keep_apart` (or one within `tolerance` of where it is): the faces there stay apart, as
+/// thin walls.
+///
+/// # Errors
+/// A command that cannot run, in words.
+pub fn commands_to_replicate_keeping_apart(
+    model: &BlockMeshModel,
+    source: &ReplicaSource,
+    replication: &Replication,
+    tolerance: f64,
+    keep_apart: &BTreeSet<VertexId>,
+) -> Result<Replica, Message<ReportId>> {
+    let apart: Vec<DVec3> = keep_apart
+        .iter()
+        .filter_map(|id| model.vertex(*id).map(|v| v.world_position))
+        .collect();
+    copy_from(
+        model,
+        model,
+        source,
+        &replication.mappings(),
+        tolerance,
+        &apart,
+    )
+}
+
+/// A face where a copied block meets a block that was there before with different cell
+/// counts: blockMesh needs the same counts on both sides of a shared face.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CellMismatch {
+    /// The copied block.
+    pub copy_block: mesh_model::BlockId,
+    /// The block that was there before.
+    pub existing_block: mesh_model::BlockId,
+    /// The face's corners.
+    pub face: Vec<VertexId>,
+    /// Two edges of the face, one in each of its directions.
+    pub edges: [(VertexId, VertexId); 2],
+    /// The copy's counts along those two edges.
+    pub copy_cells: [u32; 2],
+    /// The existing block's counts along them.
+    pub existing_cells: [u32; 2],
+}
+
+/// How a join of faces with different cell counts is resolved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinChoice {
+    /// The copies take the counts of the blocks they join.
+    AdaptCopy,
+    /// The blocks that were there take the copies' counts.
+    AdaptExisting,
+    /// The face is not joined: the copy keeps its own points there, a thin wall.
+    ThinWall,
+}
+
+/// The direction of `block` along the edge from `a` to `b`, if it has that edge.
+fn direction_along(block: &Block, a: VertexId, b: VertexId) -> Option<usize> {
+    HEX_EDGE_CORNERS
+        .iter()
+        .position(|&[i, j]| {
+            let (p, q) = (block.vertices[i], block.vertices[j]);
+            (p == a && q == b) || (p == b && q == a)
+        })
+        .map(|edge| edge / 4)
+}
+
+/// The faces of `model_after` (the model with a replica applied) where one of `copies` (the
+/// replica's blocks, by their corners) meets another block with different cell counts.
+pub fn cell_mismatches(
+    model_after: &BlockMeshModel,
+    copies: &[[VertexId; 8]],
+) -> Vec<CellMismatch> {
+    let copy_keys: BTreeSet<Vec<VertexId>> = copies.iter().map(|c| element_key(c)).collect();
+    let (copied, others): (Vec<_>, Vec<_>) = model_after
+        .iter_blocks()
+        .partition(|(_, b)| copy_keys.contains(&element_key(&b.vertices)));
+    let mut faces_of_others: BTreeMap<Vec<VertexId>, Vec<(mesh_model::BlockId, &Block)>> =
+        BTreeMap::new();
+    for (id, block) in &others {
+        for face in mesh_model::hex_face_loops(&block.vertices) {
+            if face.len() == 4 {
+                faces_of_others
+                    .entry(element_key(&face))
+                    .or_default()
+                    .push((*id, block));
+            }
+        }
+    }
+    let mut mismatches = Vec::new();
+    for (copy_id, copy) in &copied {
+        for face in mesh_model::hex_face_loops(&copy.vertices) {
+            if face.len() != 4 {
+                continue;
+            }
+            let Some(joined) = faces_of_others.get(&element_key(&face)) else {
+                continue;
+            };
+            let edges = [(face[0], face[1]), (face[1], face[2])];
+            let counts = |block: &Block| {
+                edges.map(|(a, b)| direction_along(block, a, b).map_or(0, |d| block.cells[d]))
+            };
+            for (existing_id, existing) in joined {
+                let (copy_cells, existing_cells) = (counts(copy), counts(existing));
+                if copy_cells != existing_cells {
+                    mismatches.push(CellMismatch {
+                        copy_block: *copy_id,
+                        existing_block: *existing_id,
+                        face: face.clone(),
+                        edges,
+                        copy_cells,
+                        existing_cells,
+                    });
+                }
+            }
+        }
+    }
+    mismatches
+}
+
+/// The commands that make the counts agree on every face of `cell_mismatches`, after the
+/// replica is applied (`model_after`): with [`JoinChoice::AdaptCopy`] the copies take the
+/// existing counts, with [`JoinChoice::AdaptExisting`] the existing blocks take the copies'.
+/// A count goes on through every block sharing its direction, so one change can settle
+/// several faces. [`JoinChoice::ThinWall`] needs the replica made again instead, see
+/// [`points_to_keep_apart`]; here it changes nothing.
+///
+/// # Errors
+/// A count change that cannot be made, in words.
+pub fn commands_to_resolve_mismatches(
+    model_after: &BlockMeshModel,
+    copies: &[[VertexId; 8]],
+    choice: JoinChoice,
+) -> Result<Vec<ModelCommand>, Message<ReportId>> {
+    let mut scratch = model_after.clone();
+    let mut commands = Vec::new();
+    if choice == JoinChoice::ThinWall {
+        return Ok(commands);
+    }
+    // Each round settles at least one face; a chain that cannot agree stops the rounds.
+    for _ in 0..copies.len().max(1) * 6 + 1 {
+        let Some(mismatch) = cell_mismatches(&scratch, copies).into_iter().next() else {
+            break;
+        };
+        let (target, values) = match choice {
+            JoinChoice::AdaptCopy => (mismatch.copy_block, mismatch.existing_cells),
+            _ => (mismatch.existing_block, mismatch.copy_cells),
+        };
+        let Some(block) = scratch.block(target).cloned() else {
+            break;
+        };
+        let mut cells = block.cells;
+        for ((a, b), value) in mismatch.edges.iter().zip(values) {
+            if let Some(direction) = direction_along(&block, *a, *b) {
+                cells[direction] = value;
+            }
+        }
+        let changes = super::blocks::block_changes(&scratch, target, cells, &[None, None, None])?;
+        if changes.is_empty() {
+            break;
+        }
+        let step: Vec<ModelCommand> = changes
+            .into_iter()
+            .map(|(id, block)| ModelCommand::set_block(id, block))
+            .collect();
+        apply_to_scratch(&mut scratch, &step)?;
+        commands.extend(step);
+    }
+    Ok(commands)
+}
+
+/// For [`JoinChoice::ThinWall`]: the points (of the model before the replica) that the
+/// copies must not be merged into, so that the faces of `mismatches` stay apart: their
+/// corners, except those also on a face the copies join with agreeing counts.
+pub fn points_to_keep_apart(
+    model_after: &BlockMeshModel,
+    copies: &[[VertexId; 8]],
+    mismatches: &[CellMismatch],
+) -> BTreeSet<VertexId> {
+    let mismatched: BTreeSet<Vec<VertexId>> =
+        mismatches.iter().map(|m| element_key(&m.face)).collect();
+    let copy_keys: BTreeSet<Vec<VertexId>> = copies.iter().map(|c| element_key(c)).collect();
+    let mut faces_of_others: BTreeSet<Vec<VertexId>> = BTreeSet::new();
+    for (_, block) in model_after.iter_blocks() {
+        if !copy_keys.contains(&element_key(&block.vertices)) {
+            for face in mesh_model::hex_face_loops(&block.vertices) {
+                faces_of_others.insert(element_key(&face));
+            }
+        }
+    }
+    let joined_well: BTreeSet<VertexId> = copies
+        .iter()
+        .flat_map(mesh_model::hex_face_loops)
+        .map(|f| element_key(&f))
+        .filter(|key| faces_of_others.contains(key) && !mismatched.contains(key))
+        .flatten()
+        .collect();
+    mismatches
+        .iter()
+        .flat_map(|m| m.face.iter().copied())
+        .filter(|p| !joined_well.contains(p))
+        .collect()
+}
+
 /// The commands that copy `source` of `original` (the model itself, or another one, such as
 /// a template) into `model` once under each of `mappings`, sharing points within
 /// `tolerance` (metres) with what is there (see the module text).
@@ -476,15 +716,45 @@ pub fn commands_to_copy_from(
     mappings: &[PointMapping],
     tolerance: f64,
 ) -> Result<Replica, Message<ReportId>> {
+    copy_from(model, original, source, mappings, tolerance, &[])
+}
+
+/// [`commands_to_copy_from`], with no copied point merged that lands within `tolerance` of
+/// a position of `apart`.
+fn copy_from(
+    model: &BlockMeshModel,
+    original: &BlockMeshModel,
+    source: &ReplicaSource,
+    mappings: &[PointMapping],
+    tolerance: f64,
+    apart: &[DVec3],
+) -> Result<Replica, Message<ReportId>> {
     let mut scratch = model.clone();
     let mut replica = Replica::default();
     let mut copied_blocks: Vec<[VertexId; 8]> = Vec::new();
     let mut renamed: BTreeMap<VertexId, VertexId> = BTreeMap::new();
-    for mapping in mappings {
-        let (commands, new_points, blocks) = lay_out_copy(&mut scratch, source, original, mapping)?;
+    for (index, mapping) in (0..).zip(mappings) {
+        let (commands, new_of, blocks) = lay_out_copy(&mut scratch, source, original, mapping)?;
+        let copied = new_of.iter().map(|(from, id)| NewPoint {
+            id: *id,
+            from: vec![*from],
+            index,
+        });
+        replica.origins.extend(copied);
+        let new_points: BTreeSet<VertexId> = new_of.into_values().collect();
         replica.commands.extend(commands);
-        let merge = commands_to_merge_coincident(&scratch, &new_points, tolerance)?;
-        apply_to_scratch(&mut scratch, &merge.commands)?;
+        let mergeable: BTreeSet<VertexId> = new_points
+            .iter()
+            .copied()
+            .filter(|p| {
+                scratch.vertex(*p).is_none_or(|v| {
+                    apart
+                        .iter()
+                        .all(|a| a.distance(v.world_position) > tolerance)
+                })
+            })
+            .collect();
+        let merge = merge_coincident_on(&mut scratch, &mergeable, tolerance)?;
         replica.commands.extend(merge.commands);
         replica.n_shared += merge.pairs.len();
         renamed.extend(merge.pairs.iter().copied());
@@ -505,9 +775,9 @@ pub fn commands_to_copy_from(
         .collect();
     for copy in &replica.blocks {
         let key = element_key(copy);
-        let n_same = scratch
-            .iter_blocks()
-            .filter(|(_, b)| element_key(&b.vertices) == key)
+        let n_same = (scratch.blocks_at(copy[0]).into_iter())
+            .filter_map(|id| scratch.block(id))
+            .filter(|block| element_key(&block.vertices) == key)
             .count();
         if n_same > 1 {
             return Err(Message::new(report::replicate::COPY_ON_BLOCK));
@@ -561,6 +831,8 @@ pub fn commands_to_remove_original(
 /// The merge tool's result.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PointMerge {
+    /// Each point that went, and the one it went into.
+    pub pairs: Vec<(VertexId, VertexId)>,
     /// The commands, as one undo step.
     pub commands: Vec<ModelCommand>,
     /// The points kept.
@@ -625,6 +897,9 @@ pub fn commands_to_merge_points(
     let unpatch = commands_to_unpatch_internal(&scratch, &points_set);
     commands.extend(unpatch);
     Ok(PointMerge {
+        pairs: (rest.iter().filter(|other| *other != keep))
+            .map(|other| (*other, *keep))
+            .collect(),
         commands,
         kept: vec![*keep],
         n_merged: rest.len(),
@@ -653,6 +928,7 @@ pub fn commands_to_merge_within(
                 result
                     .commands
                     .extend(merge_point_into(&mut scratch, *id, target)?);
+                result.pairs.push((*id, target));
                 result.n_merged += 1;
             }
             None => kept.push((*id, at)),
@@ -669,14 +945,8 @@ pub fn commands_to_merge_within(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dialects::Dialect;
 
-    fn model_of(text: &str) -> BlockMeshModel {
-        dialects::openfoam14::OpenFoam14
-            .read(text, &foam_dict::NoIncludes)
-            .unwrap()
-            .model
-    }
+    use crate::test_support::model_of;
 
     const CUBE: &str = "vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1));
         edges (arc 0 1 (0.5 -0.2 0));
@@ -867,5 +1137,122 @@ mod tests {
         assert!(too_much.is_err(), "a block flattened to a face is refused");
         let none = commands_to_merge_within(&model, &all_points(&model), 0.1).unwrap();
         assert_eq!(none.n_merged, 0);
+    }
+}
+
+#[cfg(test)]
+mod exact_tests {
+    use super::*;
+
+    #[test]
+    fn quarter_turns_and_a_45_degree_mirror_map_exact_points_exactly() {
+        let p = DVec3::new(0.017, 0.0, -0.1);
+        let quarter = PointMapping::rotation(DVec3::ZERO, DVec3::Z, std::f64::consts::FRAC_PI_2);
+        assert_eq!(quarter.apply(p), DVec3::new(0.0, 0.017, -0.1));
+        let mirror = PointMapping::reflection(DVec3::ZERO, DVec3::new(1.0, -1.0, 0.0));
+        assert_eq!(mirror.apply(p), DVec3::new(0.0, 0.017, -0.1));
+        // Other angles keep their exact matrix.
+        let turn = PointMapping::rotation(DVec3::ZERO, DVec3::Z, 0.3);
+        assert_eq!(turn.linear.x_axis.x, 0.3f64.cos());
+    }
+}
+
+#[cfg(test)]
+mod mismatch_tests {
+    use super::*;
+
+    /// A core of 6 × 10 cells and an outer block on its side along y (10 cells there), as in
+    /// the tutorial with the core changed to 6 × 10.
+    const CORE_AND_OUTER: &str = "vertices (
+        (0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1)
+        (2 0 0) (2 1 0) (2 0 1) (2 1 1));
+        blocks (hex (0 1 2 3 4 5 6 7) (6 10 1) simpleGrading (1 1 1)
+                hex (1 8 9 2 5 10 11 6) (3 10 1) simpleGrading (1 1 1));";
+
+    fn model() -> BlockMeshModel {
+        crate::test_support::model_of(CORE_AND_OUTER)
+    }
+
+    /// The outer block (the second) mirrored across the 45° plane through the axis.
+    fn mirror_outer(model: &BlockMeshModel) -> (ReplicaSource, Replication) {
+        let (_, outer) = model.iter_blocks().nth(1).unwrap();
+        let source = ReplicaSource::of(model, &outer.vertices.into_iter().collect());
+        let replication = Replication::Mirror {
+            point: DVec3::ZERO,
+            normal: DVec3::new(1.0, -1.0, 0.0),
+        };
+        (source, replication)
+    }
+
+    fn after(model: &BlockMeshModel, commands: &[ModelCommand]) -> BlockMeshModel {
+        let mut after = model.clone();
+        apply_to_scratch(&mut after, commands).unwrap();
+        after
+    }
+
+    fn counts(model: &BlockMeshModel) -> Vec<[u32; 3]> {
+        model.iter_blocks().map(|(_, b)| b.cells).collect()
+    }
+
+    #[test]
+    fn a_mirror_onto_a_side_with_other_counts_is_found() {
+        let model = model();
+        let (source, replication) = mirror_outer(&model);
+        let replica = commands_to_replicate(&model, &source, &replication, 1e-9).unwrap();
+        let joined = after(&model, &replica.commands);
+        let mismatches = cell_mismatches(&joined, &replica.blocks);
+        assert_eq!(mismatches.len(), 1, "{mismatches:#?}");
+        let m = &mismatches[0];
+        let mut copy = m.copy_cells;
+        let mut existing = m.existing_cells;
+        copy.sort_unstable();
+        existing.sort_unstable();
+        assert_eq!((copy, existing), ([1, 10], [1, 6]));
+    }
+
+    #[test]
+    fn adapting_the_copy_or_the_existing_block_makes_the_counts_agree() {
+        let model = model();
+        let (source, replication) = mirror_outer(&model);
+        let replica = commands_to_replicate(&model, &source, &replication, 1e-9).unwrap();
+        let joined = after(&model, &replica.commands);
+
+        let fix = commands_to_resolve_mismatches(&joined, &replica.blocks, JoinChoice::AdaptCopy)
+            .unwrap();
+        let fixed = after(&joined, &fix);
+        assert!(cell_mismatches(&fixed, &replica.blocks).is_empty());
+        assert_eq!(counts(&fixed)[0], [6, 10, 1], "the core keeps its counts");
+
+        let fix =
+            commands_to_resolve_mismatches(&joined, &replica.blocks, JoinChoice::AdaptExisting)
+                .unwrap();
+        let fixed = after(&joined, &fix);
+        assert!(cell_mismatches(&fixed, &replica.blocks).is_empty());
+        assert_eq!(
+            counts(&fixed)[0],
+            [10, 10, 1],
+            "the core takes the copy's 10"
+        );
+    }
+
+    #[test]
+    fn a_thin_wall_keeps_the_face_apart() {
+        let model = model();
+        let (source, replication) = mirror_outer(&model);
+        let replica = commands_to_replicate(&model, &source, &replication, 1e-9).unwrap();
+        let joined = after(&model, &replica.commands);
+        let mismatches = cell_mismatches(&joined, &replica.blocks);
+        let apart = points_to_keep_apart(&joined, &replica.blocks, &mismatches);
+        assert_eq!(apart.len(), 4, "the four corners of the core's face");
+        let walled =
+            commands_to_replicate_keeping_apart(&model, &source, &replication, 1e-9, &apart)
+                .unwrap();
+        let separate = after(&model, &walled.commands);
+        assert!(cell_mismatches(&separate, &walled.blocks).is_empty());
+        assert_eq!(
+            separate.iter_vertices().count(),
+            model.iter_vertices().count() + 8,
+            "the copy has all eight points of its own"
+        );
     }
 }

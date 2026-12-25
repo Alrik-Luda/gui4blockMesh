@@ -852,7 +852,7 @@ fn cells_growing_by_more_than_one_and_a_half_from_one_to_the_next_get_a_note() {
     assert_eq!(found[0].severity, Severity::Note);
     assert!(
         found[0].message.to_string().contains("x1")
-            && found[0].message.to_string().contains("2.00")
+            && found[0].message.to_string().contains("a factor of 2;")
     );
     let gentle =
         format!("{CUBE_POINTS} blocks (hex (0 1 2 3 4 5 6 7) (9 2 2) simpleGrading (16 1 1));");
@@ -871,7 +871,7 @@ fn cells_jumping_in_size_across_a_shared_face_get_a_warning() {
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].severity, Severity::Warning);
     assert!(
-        found[0].message.to_string().contains("4.00"),
+        found[0].message.to_string().contains("a factor of 4 "),
         "{}",
         found[0].message
     );
@@ -1051,4 +1051,76 @@ geometry
         again.model.settings().geometry,
         read.model.settings().geometry
     );
+}
+
+#[test]
+fn rounding_left_over_by_turns_and_mirrors_is_not_written() {
+    let mut model = BlockMeshModel::new();
+    // A cube whose zeros are tiny leftovers, as a rotation leaves them.
+    let ids = cube_points(&mut model, DVec3::new(-2.87e-15, 6.1e-17, -1.0e-16));
+    add_block(&mut model, ids);
+    let text = write(&model).text;
+    let vertices = text
+        .split("vertices")
+        .nth(1)
+        .and_then(|rest| rest.split(");").next())
+        .expect("a vertices list");
+    assert!(
+        !vertices.contains('e') && !vertices.contains("0.0000000"),
+        "no rounding dust in:\n{vertices}"
+    );
+    assert!(vertices.contains("(0 0 0)"), "{vertices}");
+}
+
+#[test]
+fn a_symmetry_plane_over_two_planes_is_an_error() {
+    let with_faces = |faces: &str| {
+        let text = format!(
+            "{CUBE_POINTS} blocks (hex (0 1 2 3 4 5 6 7) (2 2 2) simpleGrading (1 1 1));
+             boundary (sides {{ type symmetryPlane; faces ({faces}); }});"
+        );
+        issues_of(&text, IssueKind::SymmetryPlaneNotPlanar)
+    };
+    let found = with_faces("(0 4 7 3) (1 2 6 5)");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].severity, Severity::Error);
+    assert!(with_faces("(0 4 7 3)").is_empty());
+}
+
+#[test]
+fn a_second_curved_edge_between_the_same_points_is_reported_and_left_out() {
+    let text = format!(
+        "{CUBE_POINTS} edges (arc 0 1 (0.5 -0.2 0) arc 0 1 (0.5 0.2 0));
+         blocks (hex (0 1 2 3 4 5 6 7) (2 2 2) simpleGrading (1 1 1));"
+    );
+    let imported = OpenFoam14.read(&text, &foam_dict::NoIncludes).unwrap();
+    let repeated: Vec<_> = imported
+        .issues
+        .iter()
+        .filter(|i| i.message.to_string().contains("second curved edge"))
+        .collect();
+    assert_eq!(repeated.len(), 1, "{:?}", imported.issues);
+    let arcs: Vec<_> = imported
+        .model
+        .iter_lines()
+        .filter(|(_, l)| !matches!(l.shape, mesh_model::LineShape::Straight))
+        .collect();
+    assert_eq!(arcs.len(), 1);
+    assert!(matches!(arcs[0].1.shape, mesh_model::LineShape::ArcThroughPoint(p) if p.y < 0.0));
+}
+
+#[test]
+fn cells_a_thousand_times_longer_than_wide_get_a_warning() {
+    let aspect_of = |cells: &str, grading: &str| {
+        let text = format!(
+            "{CUBE_POINTS} blocks (hex (0 1 2 3 4 5 6 7) ({cells}) simpleGrading ({grading}));"
+        );
+        issues_of(&text, IssueKind::HighAspectRatio)
+    };
+    let found = aspect_of("4 4 4", "1 5000 1");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].severity, Severity::Warning);
+    assert!(aspect_of("4 4 4", "1 50 1").is_empty());
+    // A direction with one cell, the thickness of a 2D mesh, does not count.
+    assert!(aspect_of("2000 2000 1", "1 1 1").is_empty());
 }

@@ -401,9 +401,8 @@ pub fn shell_around(model: &BlockMeshModel, face: FaceId) -> Option<Vec<Vec<Vert
     let shell = found.then_some(chosen)?;
     let hex = block_from_shell(&shell).ok()?;
     let key: BTreeSet<VertexId> = hex.iter().copied().collect();
-    let is_taken = model
-        .iter_blocks()
-        .any(|(_, b)| b.vertices.iter().copied().collect::<BTreeSet<_>>() == key);
+    let corners: Vec<VertexId> = key.into_iter().collect();
+    let is_taken = model.find_block_by_corners(&corners).is_some();
     (!is_taken).then_some(shell)
 }
 
@@ -468,6 +467,17 @@ pub fn commands_to_add_block(
     vertices: [VertexId; 8],
     default_cells: u32,
 ) -> Vec<ModelCommand> {
+    commands_to_add_block_with(model, vertices, default_cells, None)
+}
+
+/// [`commands_to_add_block`], with `cells_along_x3` cells along the block's x3 direction
+/// when given, whatever its neighbours have there (a revolve's segments).
+pub fn commands_to_add_block_with(
+    model: &mut BlockMeshModel,
+    vertices: [VertexId; 8],
+    default_cells: u32,
+    cells_along_x3: Option<u32>,
+) -> Vec<ModelCommand> {
     let now_internal: Vec<(FaceId, bool)> = hex_face_loops(&vertices)
         .iter()
         .filter(|loop_ids| loop_ids.len() >= 3)
@@ -476,7 +486,10 @@ pub fn commands_to_add_block(
         .map(|face| (face, true))
         .collect();
     let unassign = commands_to_unassign(model, &now_internal).commands;
-    let (cells, grading) = settings_for_new_block(model, &vertices, default_cells);
+    let (mut cells, grading) = settings_for_new_block(model, &vertices, default_cells);
+    if let Some(n) = cells_along_x3 {
+        cells[2] = n;
+    }
     let block = Block {
         vertices,
         cells,
@@ -559,11 +572,38 @@ fn turned(entry: &GradingEntry, is_reversed: bool) -> GradingEntry {
     }
 }
 
-/// The blocks of `model`, with their ids.
-fn blocks_of(model: &BlockMeshModel) -> Vec<(BlockId, Block)> {
-    model
-        .iter_blocks()
-        .map(|(id, block)| (id, block.clone()))
+/// The blocks of `model` that have to agree with one with `corners` in some direction: those
+/// on its edges, those on the edges of theirs in the same direction, and so on; with their
+/// ids, in order.
+fn blocks_linked_to(model: &BlockMeshModel, corners: &[VertexId; 8]) -> Vec<(BlockId, Block)> {
+    let pair = |corners: &[VertexId; 8], [a, b]: [usize; 2]| (corners[a], corners[b]);
+    let mut open: Vec<(VertexId, VertexId)> =
+        HEX_EDGE_CORNERS.map(|edge| pair(corners, edge)).to_vec();
+    let mut seen: BTreeSet<(VertexId, VertexId)> = BTreeSet::new();
+    let mut found: BTreeSet<BlockId> = BTreeSet::new();
+    while let Some((a, b)) = open.pop() {
+        if a == b || !seen.insert((a.min(b), a.max(b))) {
+            continue;
+        }
+        for id in model.blocks_at(a) {
+            let Some(block) = model.block(id) else {
+                continue;
+            };
+            for (edge, ends) in HEX_EDGE_CORNERS.iter().enumerate() {
+                let (c, d) = pair(&block.vertices, *ends);
+                if (c, d) == (a, b) || (c, d) == (b, a) {
+                    found.insert(id);
+                    let first = edge / 4 * 4;
+                    open.extend(
+                        (HEX_EDGE_CORNERS[first..first + 4].iter())
+                            .map(|edge| pair(&block.vertices, *edge)),
+                    );
+                }
+            }
+        }
+    }
+    (found.into_iter())
+        .filter_map(|id| Some((id, model.block(id)?.clone())))
         .collect()
 }
 
@@ -578,7 +618,7 @@ pub fn settings_for_new_block(
     corners: &[VertexId; 8],
     default_cells: u32,
 ) -> ([u32; 3], Grading) {
-    let blocks = blocks_of(model);
+    let blocks = blocks_linked_to(model, corners);
     let mut entries: [Option<GradingEntry>; 12] = Default::default();
     for (edge, [start, end]) in HEX_EDGE_CORNERS.iter().enumerate() {
         let (a, b) = (corners[*start], corners[*end]);
@@ -658,7 +698,10 @@ pub fn block_changes(
     cells: [u32; 3],
     gradings: &[Option<GradingEntry>; 3],
 ) -> Result<Vec<(BlockId, Block)>, Message<ReportId>> {
-    let blocks = blocks_of(model);
+    let Some(own) = model.block(block) else {
+        return Err(Message::new(report::blocks::BLOCK_GONE));
+    };
+    let blocks = blocks_linked_to(model, &own.vertices);
     let Some(target) = blocks.iter().position(|(id, _)| *id == block) else {
         return Err(Message::new(report::blocks::BLOCK_GONE));
     };
@@ -750,6 +793,7 @@ mod tests {
             cursor_ray: None,
             point: DVec3::ZERO,
             size: 2.0,
+            plane_axes: None,
         }
     }
 

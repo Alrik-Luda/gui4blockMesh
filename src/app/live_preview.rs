@@ -10,9 +10,9 @@
 //!
 //! [`ViewportApp::apply_edit`]: super::ViewportApp::apply_edit
 
-use mesh_model::{BlockMeshModel, ModelCommand};
+use mesh_model::{AreaLimits, BlockMeshModel, ModelCommand};
 
-use crate::editing::relations::{ConflictPolicy, Refusal, settle};
+use crate::editing::relations::{ConflictPolicy, Refusal, settle_within};
 
 /// What a drag shows in the model now.
 #[derive(Clone, Debug, Default)]
@@ -50,8 +50,9 @@ impl LivePreview {
         model: &mut BlockMeshModel,
         commands: Vec<ModelCommand>,
         policy: ConflictPolicy,
+        limits: AreaLimits,
     ) -> bool {
-        let is_allowed = match settle(model, commands, policy) {
+        let is_allowed = match settle_within(model, commands, policy, limits) {
             Ok(settled) => {
                 self.shown = settled.commands;
                 self.policy = policy;

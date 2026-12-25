@@ -1,4 +1,4 @@
-//! The edge tools: Mesh > Edge shape, the handles, the Edit edge window's
+//! The edge tools: Mesh > Edge shape, the handles, the edge editor's
 //! shape, copying to the matching edges and projecting.
 
 use mesh_model::LineShape;

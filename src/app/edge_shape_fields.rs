@@ -1,4 +1,4 @@
-//! The Shape part of the Edit edge window: the kind of shape and its fields.
+//! The Shape part of the edge editor: the kind of shape and its fields.
 //!
 //! An arc is through a point (the default) or by angle and axis, switchable without changing
 //! the curve; its radius can be typed (the arc keeps its side and the way round), and Flip
@@ -9,6 +9,7 @@
 //! seen from the window's start.
 
 use crate::ui::help::HelpHover;
+use crate::ui::number_field::{FieldUnit, number_text_field};
 use glam::DVec3;
 use mesh_model::{LineShape, arc_geometry, points_along};
 
@@ -273,7 +274,7 @@ impl ShapeFields {
             ArcForm::AngleAxis => {
                 ui.horizontal(|ui| {
                     ui.label(text_src::label(labels::common::ANGLE));
-                    ui.add(egui::TextEdit::singleline(&mut self.angle).desired_width(NUMBER_WIDTH));
+                    number_text_field(ui, &mut self.angle, NUMBER_WIDTH, FieldUnit::Plain);
                     ui.label("°");
                 });
                 vector_row(
@@ -302,8 +303,7 @@ impl ShapeFields {
             .and_then(|shape| arc_geometry(place.start, place.end, shape));
         ui.horizontal(|ui| {
             ui.label(text_src::label(labels::edit_edge::RADIUS));
-            let field =
-                ui.add(egui::TextEdit::singleline(&mut self.radius).desired_width(NUMBER_WIDTH));
+            let field = number_text_field(ui, &mut self.radius, NUMBER_WIDTH, FieldUnit::Length);
             ui.label(unit);
             let is_entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if (ui
@@ -359,7 +359,10 @@ impl ShapeFields {
         });
         let info = match geometry {
             Some(arc) => Message::new(status::window::edit_edge::ARC_TURNS)
-                .with("angle", format!("{:.2}", arc.angle_rad.to_degrees()))
+                .with(
+                    "angle",
+                    text_src::numbers::decimals(arc.angle_rad.to_degrees(), 2),
+                )
                 .with("x", field_text(arc.centre.x / self.factor))
                 .with("y", field_text(arc.centre.y / self.factor))
                 .with("z", field_text(arc.centre.z / self.factor))
@@ -383,7 +386,7 @@ impl ShapeFields {
             ui.horizontal(|ui| {
                 ui.label(format!("{}", index + 1));
                 for value in text.iter_mut() {
-                    ui.add(egui::TextEdit::singleline(value).desired_width(NUMBER_WIDTH));
+                    number_text_field(ui, value, NUMBER_WIDTH, FieldUnit::Length);
                 }
                 ui.label(unit);
                 if ui
@@ -414,7 +417,7 @@ impl ShapeFields {
                 }
             }
             ui.label(text_src::label(labels::edit_edge::SPREAD));
-            ui.add(egui::TextEdit::singleline(&mut self.n_spread).desired_width(30.0));
+            number_text_field(ui, &mut self.n_spread, 30.0, FieldUnit::Plain);
             if ui
                 .small_button(text_src::label(labels::edit_edge::POINTS_EVENLY))
                 .help(help::edge_shape::SPREAD_POINTS)

@@ -11,6 +11,7 @@
 //! legend: the target region (an existing one or a new name), Assign (`Enter`) and Unassign
 //! (`U`) for all picked blocks at once; `N` starts a new region at its name field.
 
+use crate::editing::step_marks::Mark;
 use mesh_model::{BlockId, VertexId};
 
 use super::ViewportApp;
@@ -179,7 +180,14 @@ impl ViewportApp {
             Some(region) => Message::new(status::step::ASSIGN_BLOCKS).with("region", region),
             None => Message::new(status::step::UNASSIGN_BLOCKS),
         };
-        let is_done = self.apply_edit(label, change.commands);
+        let is_done = if self.has_step_tree {
+            let mut blocks = blocks.to_vec();
+            blocks.sort();
+            let region = region.map(str::to_string);
+            self.take_mark(label, Mark::Region { blocks, region })
+        } else {
+            self.apply_edit(label, change.commands)
+        };
         if is_done {
             self.notices.post(Severity::Note, note);
         }
@@ -209,8 +217,7 @@ impl ViewportApp {
         if std::mem::take(&mut self.region_state.dialog.focus_name) {
             ctx.memory_mut(|m| m.request_focus(region_name_field_id()));
         }
-        let (mut is_assign_clicked, mut is_unassign_clicked, mut is_close_clicked) =
-            (false, false, false);
+        let (mut is_assign_clicked, mut is_unassign_clicked, mut is_open) = (false, false, true);
         super::side_panel::tool_frame(
             ctx,
             dock,
@@ -220,6 +227,7 @@ impl ViewportApp {
                 .with("family", text_src::label(labels::tools::ASSIGN))
                 .with("tool", text_src::label(labels::tools::REGION))
                 .resolve(),
+            &mut is_open,
             text_src::help::patch_editor::ASSIGN_REGION_WINDOW,
             |ui| {
                 let dialog = &mut self.region_state.dialog;
@@ -265,7 +273,6 @@ impl ViewportApp {
                     is_unassign_clicked |= ui
                         .button(text_src::label(labels::common::UNASSIGN_U))
                         .clicked();
-                    is_close_clicked = ui.button(text_src::label(labels::common::CLOSE)).clicked();
                 });
                 let status = if n_picked == 0 {
                     Message::new(status::window::regions::NONE_PICKED)
@@ -293,7 +300,7 @@ impl ViewportApp {
         if is_unassign_clicked {
             self.unassign_picked_blocks();
         }
-        if is_close_clicked {
+        if !is_open {
             self.close_assign_window();
         }
     }

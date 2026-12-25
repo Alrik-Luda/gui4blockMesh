@@ -470,7 +470,11 @@ fn the_element_section_shows_the_picked_block_and_its_typed_length_and_cells_app
     run_frames_from(&ctx, &mut app, 30, 2);
     assert_eq!(app.element_subject(), Ok(Subject::Block(id)));
     let before = block_lengths(&app.document().unwrap().model, id).unwrap();
-    app.apply_element_edit(Edit::BlockLength(id, 0, before[0] * 2.0));
+    app.apply_element_edit(Edit::BlockLength(
+        id,
+        0,
+        crate::editing::steps::StepValue::number(before[0] * 2.0),
+    ));
     let after = block_lengths(&app.document().unwrap().model, id).unwrap();
     assert!((after[0] - 2.0 * before[0]).abs() < 1e-12, "{after:?}");
     // Cells go through the block editor: pending until Apply.
@@ -498,4 +502,29 @@ fn the_element_section_shows_the_picked_block_and_its_typed_length_and_cells_app
     tap_and_wait(&ctx, &mut app, 90, egui::Key::Z, egui::Modifiers::COMMAND);
     let undone = block_lengths(&app.document().unwrap().model, id).unwrap();
     assert!((undone[0] - before[0]).abs() < 1e-12);
+}
+
+#[test]
+fn move_to_origin_puts_the_edited_pivot_at_the_origin_and_moves_nothing_else() {
+    let ctx = egui::Context::default();
+    let mut app = app_with_open_fixture(&ctx);
+    let (_, corners) = the_block(&app);
+    app.select_explicitly(
+        ElementKind::Block,
+        &[crate::selection::element_key(&corners)],
+    );
+    let before = app.document().unwrap().model.clone();
+    app.transform
+        .set_pivot(glam::DVec3::new(1.0, 2.0, 3.0), &app.selection.clone());
+    app.transform.is_pivot_editing = true;
+    // What the button does.
+    app.transform
+        .set_pivot(glam::DVec3::ZERO, &app.selection.clone());
+    run_frames_from(&ctx, &mut app, 20, 2);
+    assert_eq!(app.resting_pivot(), Some(glam::DVec3::ZERO));
+    assert_eq!(
+        app.document().unwrap().model,
+        before,
+        "only the pivot moves"
+    );
 }

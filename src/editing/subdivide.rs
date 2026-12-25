@@ -31,8 +31,7 @@ use mesh_model::{
     sample_line_shape,
 };
 
-use super::apply_to_scratch;
-use crate::selection::element_key;
+use super::{NewPoint, apply_to_scratch};
 use text_src::{Message, ReportId, report};
 
 /// Samples per span when measuring a curve by its length.
@@ -434,6 +433,8 @@ pub struct Subdivision {
     pub commands: Vec<ModelCommand>,
     /// The new points on the ring(s).
     pub new_points: Vec<VertexId>,
+    /// The same with the ends of the edge each one cuts.
+    pub origins: Vec<NewPoint>,
     /// How many blocks were cut (each into two).
     pub n_blocks: usize,
 }
@@ -473,6 +474,7 @@ pub fn commands_for_plan(
     // The cut points.
     let mut cut_of: BTreeMap<(VertexId, VertexId), VertexId> = BTreeMap::new();
     let mut new_points = Vec::new();
+    let mut origins = Vec::new();
     let mut batch = Vec::new();
     for cut in &plan.edges {
         let (a, b) = cut.ends;
@@ -500,6 +502,11 @@ pub fn commands_for_plan(
         ));
         cut_of.insert(cut.ends, id);
         new_points.push(id);
+        origins.push(NewPoint {
+            id,
+            from: vec![a.min(b), a.max(b)],
+            index: 0,
+        });
     }
     let cut_point = |a: VertexId, b: VertexId| cut_of.get(&pair(a, b)).copied();
 
@@ -645,6 +652,7 @@ pub fn commands_for_plan(
     Ok(Subdivision {
         commands,
         new_points,
+        origins,
         n_blocks: plan.blocks.len(),
     })
 }
@@ -720,6 +728,7 @@ pub fn commands_to_subdivide_evenly(
         far_end = new_on_edge;
         total.commands.extend(step.commands);
         total.new_points.extend(step.new_points);
+        total.origins.extend(step.origins);
         total.n_blocks = total.n_blocks.max(step.n_blocks);
     }
     Ok(total)
@@ -1194,22 +1203,11 @@ pub fn commands_to_join_blocks(
     })
 }
 
-/// The key of a block, for selecting it.
-pub fn block_key(block: &Block) -> Vec<VertexId> {
-    element_key(&block.vertices)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dialects::Dialect;
 
-    fn model_of(text: &str) -> BlockMeshModel {
-        dialects::openfoam14::OpenFoam14
-            .read(text, &foam_dict::NoIncludes)
-            .unwrap()
-            .model
-    }
+    use crate::test_support::model_of;
 
     fn apply(model: &mut BlockMeshModel, commands: &[ModelCommand]) {
         apply_to_scratch(model, commands).unwrap();

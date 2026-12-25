@@ -143,7 +143,8 @@ mod tests {
     use dialects::Dialect;
     use glam::DVec3;
     use mesh_model::ModelCommand;
-    use mesh_model::relations::measure::{is_met, model_scale};
+    use mesh_model::model_scale;
+    use mesh_model::relations::measure::is_met;
 
     use crate::editing::relations::{ConflictPolicy, command_to_change_relations, settle};
 

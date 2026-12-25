@@ -111,6 +111,7 @@ impl ViewportApp {
                     ui,
                     text_src::label(labels::split::PLANE_NORMAL),
                     &mut window.direction,
+                    None,
                 );
                 ui.horizontal(|ui| {
                     ui.label(text_src::label(labels::split::PLANE_THROUGH));
@@ -237,7 +238,12 @@ impl ViewportApp {
         };
         self.split_window = None;
         let selection = Selection::default();
-        if self.apply_edit_selecting(Message::new(status::step::SPLIT), split.commands, selection) {
+        let is_done = if self.has_step_tree {
+            self.take_step(window.step())
+        } else {
+            self.apply_edit_selecting(Message::new(status::step::SPLIT), split.commands, selection)
+        };
+        if is_done {
             self.notices.post(
                 Severity::Note,
                 Message::new(report::split::SPLIT_DONE)

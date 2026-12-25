@@ -3,7 +3,8 @@
 //! `screenshots [shot …]` writes every shot of `gui4blockmesh::app::screenshots::scenes`, or
 //! only those named, as PNG files into `docs/user/images/`. Run it on a screen of its own,
 //! for example `xvfb-run -a -s "-screen 0 1400x900x24" cargo run --features screenshots --bin
-//! screenshots`, so that nothing else covers the window.
+//! screenshots`, so that nothing else covers the window. `SCREENSHOT_LANGUAGE=de` shows the
+//! interface in that language and writes into `docs/user/images/de/`.
 
 use std::path::PathBuf;
 
@@ -18,6 +19,10 @@ const OUT_DIR: &str = "docs/user/images";
 fn main() -> eframe::Result {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let only: Vec<String> = std::env::args().skip(1).collect();
+    let out_dir = match std::env::var("SCREENSHOT_LANGUAGE") {
+        Ok(code) if code != "en" => root.join(OUT_DIR).join(code),
+        _ => root.join(OUT_DIR),
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size(WINDOW_SIZE)
@@ -32,7 +37,7 @@ fn main() -> eframe::Result {
         Box::new(move |_| {
             Ok(Box::new(ScreenshotDriver::new(
                 root.join(FIXTURES),
-                root.join(OUT_DIR),
+                out_dir.clone(),
                 &only,
             )))
         }),

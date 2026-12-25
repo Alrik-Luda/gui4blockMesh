@@ -5,6 +5,7 @@ use mesh_model::{Axis, LockedElement, RelationKind};
 use project_storage::RelationConflictSetting;
 
 use super::*;
+use crate::app::relations::RelationButton;
 use crate::app::transform::Placement;
 use crate::editing::PointMap;
 use crate::editing::relations::ConflictPolicy;
@@ -527,7 +528,7 @@ fn turning_both_ends_of_a_fixed_direction_edge_is_refused_unless_breaking() {
 
 #[test]
 fn every_relation_kind_has_a_category_and_greyed_buttons_follow_the_picks() {
-    use crate::app::relations::{RELATION_CATEGORIES, RelationButton, row_buttons};
+    use crate::app::relations::{RELATION_CATEGORIES, row_buttons};
     let shown: Vec<RelationButton> = RELATION_CATEGORIES
         .iter()
         .flat_map(|(_, rows)| rows.iter())
@@ -549,4 +550,173 @@ fn every_relation_kind_has_a_category_and_greyed_buttons_follow_the_picks() {
         !kinds.contains(&RelationKind::Midpoint),
         "no point picked: its button stays grey"
     );
+}
+
+#[test]
+fn a_distance_between_two_points_drives_them_to_its_value() {
+    let ctx = egui::Context::default();
+    let (mut app, c) = cube(&ctx);
+    app.select_explicitly(ElementKind::Point, &[vec![c[0]], vec![c[6]]]);
+    let kinds = app.applicable_relation_kinds();
+    assert!(kinds.contains(&RelationKind::Distance));
+    assert!(kinds.contains(&RelationKind::DistanceAlong(Axis::Z)));
+    app.add_relation(RelationKind::Distance);
+    let value = app.document().unwrap().model.settings().relations[0].value;
+    assert!(
+        (value - 0.01 * 3f64.sqrt()).abs() < 1e-12,
+        "the diagonal as it is"
+    );
+    app.set_relation_value(0, 0.05);
+    let apart = position(&app, c[0]).distance(position(&app, c[6]));
+    assert!((apart - 0.05).abs() < 1e-9, "driven to 50 mm: {apart}");
+
+    app.select_explicitly(ElementKind::Point, &[vec![c[0]], vec![c[1]]]);
+    app.add_relation(RelationKind::DistanceAlong(Axis::X));
+    app.set_relation_value(1, -0.02);
+    let dx = position(&app, c[1]).x - position(&app, c[0]).x;
+    assert!(
+        (dx + 0.02).abs() < 1e-9,
+        "Δx driven to −20 mm, sign and all: {dx}"
+    );
+}
+
+#[test]
+fn an_angle_between_two_edges_drives_them_to_its_value() {
+    let ctx = egui::Context::default();
+    let (mut app, c) = cube(&ctx);
+    app.select_explicitly(
+        ElementKind::Line,
+        &[
+            crate::selection::element_key(&[c[0], c[1]]),
+            crate::selection::element_key(&[c[0], c[3]]),
+        ],
+    );
+    assert!(
+        app.applicable_relation_kinds()
+            .contains(&RelationKind::Angle)
+    );
+    app.add_relation(RelationKind::Angle);
+    let value = app.document().unwrap().model.settings().relations[0].value;
+    assert!(
+        (value - std::f64::consts::FRAC_PI_2).abs() < 1e-9,
+        "a right angle now"
+    );
+    app.set_relation_value(0, 60f64.to_radians());
+    let along = |a, b| (position(&app, b) - position(&app, a)).normalize();
+    let angle = along(c[0], c[1])
+        .angle_between(along(c[0], c[3]))
+        .to_degrees();
+    assert!((angle - 60.0).abs() < 1e-6, "turned to 60°: {angle}");
+}
+
+#[test]
+fn a_dimension_typed_in_the_view_moves_the_model_on_enter() {
+    let ctx = egui::Context::default();
+    let (mut app, c) = cube(&ctx);
+    app.select_explicitly(ElementKind::Point, &[vec![c[0]], vec![c[1]]]);
+    app.add_relation(RelationKind::Distance);
+    app.relations.shows_marks = true;
+    run_frames(&ctx, &mut app, 2);
+    app.dimension_edit = Some(crate::app::dimension_view::DimensionEdit {
+        index: 0,
+        text: "50".to_string(),
+    });
+    app.dimension_edit_new = true;
+    run_frames_from(&ctx, &mut app, 2, 2);
+    run_frame_with(
+        &ctx,
+        &mut app,
+        4,
+        vec![key_press(egui::Key::Enter, egui::Modifiers::NONE)],
+    );
+    assert!(app.dimension_edit.is_none(), "Enter ends the typing");
+    let apart = position(&app, c[0]).distance(position(&app, c[1]));
+    assert!((apart - 0.05).abs() < 1e-9, "50 mm apart now: {apart}");
+}
+
+#[test]
+fn a_picked_face_takes_a_fixed_area_that_holds_and_refuses_squashing_the_face() {
+    let ctx = egui::Context::default();
+    let (mut app, c) = cube(&ctx);
+    let bottom = [c[0], c[1], c[2], c[3]];
+    app.select_explicitly(ElementKind::Face, &[crate::selection::element_key(&bottom)]);
+    let buttons = app.applicable_relation_buttons();
+    assert!(buttons.contains(&RelationButton::Kind(RelationKind::FixedArea)));
+    assert!(
+        !buttons.contains(&RelationButton::Kind(RelationKind::EqualArea)),
+        "equal takes two faces at least"
+    );
+    app.add_relation(RelationKind::FixedArea);
+    let model = &app.document().unwrap().model;
+    let relation = &model.settings().relations[0];
+    let area = |app: &ViewportApp| {
+        let model = &app.document().unwrap().model;
+        mesh_model::relations::measure::face_area(model, &model.settings().relations[0].points)
+            .unwrap()
+    };
+    let start = area(&app);
+    assert!((relation.value - start).abs() < 1e-15);
+    assert!((start - 1e-4).abs() < 1e-12, "10 mm × 10 mm");
+    // A small stretch keeps the area.
+    app.select_explicitly(ElementKind::Point, &[vec![c[1]]]);
+    let along = DVec3::new(0.002, 0.0, 0.0);
+    let before = position(&app, c[1]);
+    app.move_selection_by(along, Placement::Dragged, ConflictPolicy::Refuse);
+    assert!((position(&app, c[1]) - (before + along)).length() < 1e-12);
+    assert!((area(&app) - start).abs() < 1e-10);
+    // One that would squash the face is refused, saying where the limits are.
+    let before = position(&app, c[1]);
+    app.move_selection_by(
+        DVec3::new(5.0, 0.0, 0.0),
+        Placement::Dragged,
+        ConflictPolicy::Refuse,
+    );
+    assert_eq!(position(&app, c[1]), before, "refused");
+    let notice = app.notice_text().unwrap_or_default().to_string();
+    assert!(
+        notice.contains("Fixed area")
+            && notice.contains("limit")
+            && notice.contains("Preferences > Editing"),
+        "{notice}"
+    );
+    // The project's own limit lets it through.
+    app.project_overrides.max_face_aspect_ratio = Some(1_000_000);
+    app.project_overrides.min_face_corner_angle = Some(0);
+    app.move_selection_by(
+        DVec3::new(5.0, 0.0, 0.0),
+        Placement::Dragged,
+        ConflictPolicy::Refuse,
+    );
+    assert!((area(&app) - start).abs() < 1e-9);
+}
+
+#[test]
+fn a_move_step_takes_the_followers_along_each_time_it_is_done() {
+    let ctx = egui::Context::default();
+    let (mut app, c) = cube_with_top_along_x(&ctx);
+    app.has_step_tree = true;
+    let up = DVec3::new(0.0, 0.004, 0.0);
+    let (start3, start2) = (position(&app, c[3]), position(&app, c[2]));
+    for _ in 0..2 {
+        app.move_selection_by(up, Placement::Dragged, app.relation_policy());
+    }
+    let steps = app.history.steps().steps().len();
+    assert_eq!(steps, 1);
+    assert_eq!(position(&app, c[3]), start3 + 2.0 * up);
+    assert!((position(&app, c[2]) - (start2 + 2.0 * up)).length() < 1e-12);
+    super::step_tree::assert_steps_give_the_model(&app);
+    app.suppress_step(0, true);
+    assert_eq!(position(&app, c[2]), start2);
+
+    // A deletion takes the relation with it, and suppressed it brings it back.
+    app.select_explicitly(ElementKind::Point, &[vec![c[2]]]);
+    app.handle_action(InputAction::DeleteSelection, &ctx);
+    let n_relations = |app: &ViewportApp| {
+        let model = &app.document().unwrap().model;
+        model.settings().relations.len()
+    };
+    assert_eq!(n_relations(&app), 0);
+    super::step_tree::assert_steps_give_the_model(&app);
+    app.suppress_step(1, true);
+    assert_eq!(n_relations(&app), 1);
 }

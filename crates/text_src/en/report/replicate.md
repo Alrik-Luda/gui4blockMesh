@@ -52,3 +52,9 @@ No two of these points are that close; nothing merged.
 
 ## replicated_shared
 {mode}: {copies}; {points} shared with what was there.
+
+## thin_walls
+Left apart as thin walls: {faces}. Give them a wall patch.
+
+## pick_an_axis
+Not an axis: click a straight edge, an arc or a reference axis, or choose X, Y, Z or typed.

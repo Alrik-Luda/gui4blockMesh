@@ -281,6 +281,37 @@ fn rotate_about_axis(vector: DVec3, axis: DVec3, angle_rad: f64) -> DVec3 {
 }
 
 /// Number of points for an arc of `angle_rad`: `samples_per_span` per quarter circle.
+/// Points from `start` to `end` along `shape` like [`sample_line_shape`], but with a number
+/// of pieces that doubles exactly when `per_span` doubles: an arc gets `per_span` pieces
+/// per started quarter circle (a whole number of quarters, whatever the rounding of its
+/// angle), a spline `per_span` per segment. For measuring by extrapolation, which needs
+/// the pieces to halve exactly from one level to the next.
+pub fn sample_line_shape_evenly(
+    start: DVec3,
+    end: DVec3,
+    shape: &LineShape,
+    per_span: usize,
+) -> Vec<DVec3> {
+    let per_span = per_span.max(1);
+    match shape {
+        LineShape::ArcThroughPoint(_) | LineShape::ArcAngleAxis { .. } => {
+            arc_geometry(start, end, shape).map_or_else(
+                || vec![start, end],
+                |arc| {
+                    let quarters = (arc.angle_rad.abs() / (PI / 2.0) - 1e-9).ceil().max(1.0);
+                    let n = per_span * quarters as usize;
+                    let mut points: Vec<DVec3> = (0..n)
+                        .map(|k| arc.point_at(start, k as f64 / n as f64))
+                        .collect();
+                    points.push(end);
+                    points
+                },
+            )
+        }
+        _ => sample_line_shape(start, end, shape, per_span),
+    }
+}
+
 fn arc_point_count(angle_rad: f64, samples_per_span: usize) -> usize {
     let quarters = angle_rad.abs() / (PI / 2.0);
     ((quarters * samples_per_span as f64).ceil() as usize).max(2)

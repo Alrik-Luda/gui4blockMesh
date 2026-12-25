@@ -26,7 +26,7 @@ mod preferences;
 mod records;
 mod store;
 
-pub use autosave::{AutosaveFile, RecoveryOffer};
+pub use autosave::AutosaveFile;
 pub use error::StoreError;
 pub use fingerprint::{fingerprint_bytes, fingerprint_file};
 pub use paths::{ProjectId, StoreRoot, user_home_folder};

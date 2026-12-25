@@ -5,6 +5,7 @@
 //! surfaces (`Alt+G`) switches them all on or off; the Geometry window lists them with what
 //! they were read from and switches each one.
 
+use crate::editing::step_marks::Mark;
 use crate::ui::help::HelpHover;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -140,7 +141,9 @@ impl ViewportApp {
     /// put it, as far as the surfaces are read.
     pub(super) fn scene_of(&self, model: &mesh_model::BlockMeshModel) -> ModelScene {
         let preview = ProjectionPreview::new(&self.geometry, &self.projection_cache);
-        ModelScene::from_model_previewing(model, Some(&preview))
+        let mut scene = ModelScene::from_model_previewing(model, Some(&preview));
+        scene.hide(self.hidden_elements());
+        scene
     }
 
     /// Makes the geometry of `result` the geometry shown, with its reports as all there is
@@ -175,7 +178,11 @@ impl ViewportApp {
 
     /// The Geometry window: every geometry entry with its colour, what it was read from or
     /// why it is not shown, and a switch for each surface.
-    pub(super) fn show_geometry_window(&mut self, ctx: &egui::Context) {
+    pub(super) fn show_geometry_window(
+        &mut self,
+        ctx: &egui::Context,
+        dock: Option<&mut egui::Ui>,
+    ) {
         if !self.is_geometry_window_open || self.document.is_none() {
             return;
         }
@@ -184,13 +191,14 @@ impl ViewportApp {
         let mut shows_all = self.view_options.show_geometry;
         let mut switched: Vec<(usize, bool)> = Vec::new();
         let mut wants_file = false;
-        egui::Window::new(text_src::label(labels::geometry::GEOMETRY))
-            .id(egui::Id::new("geometry_window"))
-            .open(&mut is_open)
-            .collapsible(false)
-            .resizable(true)
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
-            .show(ctx, |ui| {
+        super::side_panel::dialog_frame(
+            ctx,
+            dock,
+            text_src::label(labels::geometry::GEOMETRY),
+            egui::Id::new("geometry_window"),
+            &mut is_open,
+            egui::Align2::RIGHT_BOTTOM,
+            |ui| {
                 crate::ui::help::window_area(ui, text_src::help::geometry::WINDOW);
                 ui.label(
                     egui::RichText::new(text_src::label(
@@ -299,7 +307,8 @@ impl ViewportApp {
                         });
                     }
                 }
-            });
+            },
+        );
         if shows_all != self.view_options.show_geometry {
             self.view_options.show_geometry = shows_all;
         }
@@ -363,11 +372,16 @@ impl ViewportApp {
         };
         let mut settings = settings.clone();
         let name = plan.entry.name.clone();
-        settings.geometry.push(plan.entry);
-        if self.apply_edit(
-            Message::new(status::step::ADD_GEOMETRY),
-            vec![mesh_model::ModelCommand::set_settings(settings)],
-        ) {
+        let entry = plan.entry;
+        settings.geometry.push(entry.clone());
+        let label = Message::new(status::step::ADD_GEOMETRY);
+        let is_done = if self.has_step_tree {
+            self.take_mark(label, Mark::Geometry(entry))
+        } else {
+            let command = mesh_model::ModelCommand::set_settings(settings);
+            self.apply_edit(label, vec![command])
+        };
+        if is_done {
             self.view_options.show_geometry = true;
             let added = Message::new(report::geometry::GEOMETRY_ADDED).with("name", name);
             let message = diagnostics::joined_sentences([added].into_iter().chain(copied));

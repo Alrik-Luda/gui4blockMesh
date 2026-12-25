@@ -11,22 +11,26 @@
 //! edit with the new selection is one undoable step.
 
 use glam::DVec2;
-use mesh_model::compose::commands_to_add_closed_face;
-use mesh_model::{FaceKind, Line, LineShape, ModelCommand, Vertex, VertexId};
+use mesh_model::VertexId;
 
 use super::ViewportApp;
 use crate::editing::create::{Corner, CreateFrame, plan_edge, plan_face, tidy_length};
-use crate::editing::joins::Created;
+use crate::editing::steps::{StepAction, StepCorner, plan_steps};
 use crate::selection::{ElementKind, Selection, SelectionFilter};
 use crate::viewport::camera::{CameraState, DEFAULT_FOCAL_LENGTH_PX};
 use crate::viewport::panes::PaneId;
 use crate::viewport::rect_centre;
 use diagnostics::Severity;
-use text_src::{Message, StatusId, report, status};
+use text_src::{Message, ReportId, report};
 
 /// The length of new edges and the side of new squares on screen, in pixels, before it is
 /// rounded to a tidy number of dictionary units.
 const DEFAULT_SIZE_PX: f64 = 100.0;
+
+/// Environment variable that, when set, logs to the console where each create command
+/// places and what the pointer was: for the Windows placing problem (build with the
+/// `console` feature there to see it).
+const POINTER_LOG_VARIABLE: &str = "GUI4BLOCKMESH_LOG_POINTER";
 
 impl ViewportApp {
     /// The middle of `pane` on screen as drawn last; half its size before the first frame.
@@ -55,7 +59,7 @@ impl ViewportApp {
     /// default size there. `None` without a dictionary.
     pub(super) fn create_frame(&self) -> Option<CreateFrame> {
         self.document.as_ref()?;
-        let (pane, cursor) = match self.pointer_in_pane {
+        let (pane, cursor) = match self.pointer_in_pane.or(self.remembered_pointer) {
             Some((pane, at)) => (pane, Some(at)),
             None => (self.panes.active(), None),
         };
@@ -76,16 +80,57 @@ impl ViewportApp {
             }),
             point: focus,
             size: 1.0,
+            plane_axes: None,
         };
+        let work_plane = self.placed_work_plane();
+        let on_work_plane = work_plane.map(|plane| {
+            // New geometry lines up with the work plane, and the cursor meets it.
+            let axes = plane.axes_facing(-basis.forward);
+            frame.right = axes[0];
+            frame.up = axes[1];
+            frame.forward = -axes[2];
+            frame.plane_axes = Some(axes);
+            let on_plane = frame
+                .cursor_on_plane(plane.origin)
+                .unwrap_or_else(|| focus - plane.normal * (focus - plane.origin).dot(plane.normal));
+            let step = self.grid_step_at(&camera, on_plane);
+            plane.snapped(on_plane, step)
+        });
         frame.point = self
             .resting_pivot()
+            .or(on_work_plane)
             .or_else(|| frame.cursor_on_plane(focus))
             .unwrap_or(focus);
         frame.size = self
             .default_size_at(&camera, frame.point)
             .or_else(|| self.default_size_at(&camera, focus))
             .unwrap_or_else(|| self.metres_per_unit());
+        if std::env::var_os(POINTER_LOG_VARIABLE).is_some() {
+            eprintln!(
+                "pointer log: live {:?}, remembered {:?}, pivot {:?}, placed at {:?}",
+                self.pointer_in_pane,
+                self.remembered_pointer,
+                self.resting_pivot(),
+                frame.point
+            );
+        }
         Some(frame)
+    }
+
+    /// Keeps the last pointer position over a pane for [`Self::create_frame`]: taken while a
+    /// pane reports one; kept while egui has no pointer position (`latest`, the pointer's
+    /// last known place, is `None`) or the pointer is inside a pane that does not count as
+    /// hovered; dropped once the pointer is known to be outside every pane (`pane_rects`).
+    pub(super) fn remember_pointer(
+        &mut self,
+        latest: Option<egui::Pos2>,
+        pane_rects: &[egui::Rect],
+    ) {
+        if self.pointer_in_pane.is_some() {
+            self.remembered_pointer = self.pointer_in_pane;
+        } else if latest.is_some_and(|at| !pane_rects.iter().any(|rect| rect.contains(at))) {
+            self.remembered_pointer = None;
+        }
     }
 
     /// The selected points with their positions, in id order.
@@ -115,17 +160,13 @@ impl ViewportApp {
     /// Create > Vertex (`Alt+V`): a new vertex at the placement point, selected. On a single
     /// selected vertex it is stacked on it.
     pub(super) fn create_vertex(&mut self) {
-        let (Some(frame), Some(document)) = (self.create_frame(), &mut self.document) else {
+        let Some(frame) = self.create_frame() else {
             return;
         };
-        let id = document.model.allocate_vertex_id();
-        let commands = vec![ModelCommand::add_vertex(id, Vertex::at(frame.point))];
-        self.finish_creation(
-            Message::new(status::step::CREATE_VERTEX),
-            commands,
-            ElementKind::Point,
-            &[id],
-        );
+        let Some(corner) = self.step_corner(Corner::New(frame.point)) else {
+            return;
+        };
+        self.take_step(StepAction::Vertex { corner });
     }
 
     /// Create > Edge (`Alt+E`): see [`plan_edge`]; the new edge is selected.
@@ -137,27 +178,9 @@ impl ViewportApp {
         let plan = plan_edge(&points, |a, b| self.are_joined(a, b), &frame);
         match plan {
             Ok(corners) => {
-                let Some(document) = &mut self.document else {
-                    return;
-                };
-                let mut commands = Vec::new();
-                let ends = corners.map(|corner| new_or_existing(corner, document, &mut commands));
-                let line_id = document.model.allocate_line_id();
-                commands.push(ModelCommand::add_line(
-                    line_id,
-                    Line {
-                        start: ends[0],
-                        end: ends[1],
-                        shape: LineShape::Straight,
-                    },
-                ));
-                self.finish_creation_joining(
-                    Message::new(status::step::CREATE_EDGE),
-                    commands,
-                    &Created::Edge(ends),
-                    ElementKind::Line,
-                    &ends,
-                );
+                if let Some(corners) = self.step_corners(corners) {
+                    self.take_step(StepAction::Edge { corners });
+                }
             }
             Err(note) => self.notices.post(Severity::Note, note),
         }
@@ -205,74 +228,138 @@ impl ViewportApp {
         let points = self.selected_positions();
         let plan = plan_face(&points, &edges, |a, b| self.are_joined(a, b), &frame);
         match plan {
-            Ok(corners) => self.create_face_through(&corners),
+            Ok(corners) => self.create_face_through(&corners, &edges),
             Err(note) => self.notices.post(Severity::Note, note),
         }
     }
 
     /// Creates the face through `corners` (new vertices first), with the edges it lacks, and
-    /// selects it; a face that exists already is selected with a note instead.
-    fn create_face_through(&mut self, corners: &[Corner]) {
-        let Some(document) = &mut self.document else {
+    /// selects it; a face that exists already is selected with a note instead. `edges` are
+    /// the picked edges it is made from, by their ends.
+    fn create_face_through(&mut self, corners: &[Corner], edges: &[(VertexId, VertexId)]) {
+        let corners: Option<Vec<StepCorner>> =
+            corners.iter().map(|c| self.step_corner(*c)).collect();
+        let (Some(corners), Some(document)) = (corners, &self.document) else {
             return;
         };
-        let mut commands = Vec::new();
-        let loop_ids: Vec<VertexId> = corners
-            .iter()
-            .map(|corner| new_or_existing(*corner, document, &mut commands))
-            .collect();
+        let loop_ids: Vec<VertexId> = corners.iter().map(|c| c.point).collect();
         if document.model.find_face_by_loop(&loop_ids).is_some() {
             self.select_explicitly(ElementKind::Face, &[loop_ids]);
             self.notices
                 .post(Severity::Note, Message::new(report::create::FACE_EXISTS));
             return;
         }
-        commands.extend(commands_to_add_closed_face(
-            &mut document.model,
-            &loop_ids,
-            FaceKind::Plain,
-        ));
-        self.finish_creation_joining(
-            Message::new(status::step::CREATE_FACE),
-            commands,
-            &Created::Face(loop_ids.clone()),
-            ElementKind::Face,
-            &loop_ids,
-        );
+        let edges = edges
+            .iter()
+            .filter_map(|(a, b)| document.model.find_line_between(*a, *b))
+            .collect();
+        self.take_step(StepAction::Face { corners, edges });
     }
 
-    /// Runs a create command's `commands` as one undoable step called `label` that selects
-    /// the new `element` of `kind` (in auto mode the active kind follows). Returns true if it
-    /// was done.
-    pub(super) fn finish_creation(
+    /// `corner` as a step has it, a new vertex with its id. `None` without a dictionary.
+    pub(super) fn step_corner(&mut self, corner: Corner) -> Option<StepCorner> {
+        Some(match corner {
+            Corner::Existing(id) => StepCorner::picked(id),
+            Corner::New(at) => {
+                let id = self.document.as_mut()?.model.allocate_vertex_id();
+                StepCorner::new(id, at)
+            }
+        })
+    }
+
+    /// [`Self::step_corner`] of several corners.
+    pub(super) fn step_corners<const N: usize>(
         &mut self,
-        label: Message<StatusId>,
-        commands: Vec<ModelCommand>,
-        kind: ElementKind,
-        element: &[VertexId],
-    ) -> bool {
+        corners: [Corner; N],
+    ) -> Option<[StepCorner; N]> {
+        let corners: Option<Vec<StepCorner>> =
+            corners.iter().map(|c| self.step_corner(*c)).collect();
+        corners?.try_into().ok()
+    }
+
+    /// Carries out a tool's `action`, with the faces and blocks that close
+    /// automatically if that is on, as one undoable step. What was made last is selected (in
+    /// auto mode the active kind follows). A block opens the block editor; with the step tree
+    /// on, the dialog of the step opens instead (none for a deletion). False if it is not done.
+    pub(super) fn take_step(&mut self, action: StepAction) -> bool {
+        let (default_cells, closes) = (self.default_block_cells(), self.closes_automatically());
+        let Some(document) = &self.document else {
+            return false;
+        };
+        let label = action.title();
+        let policy = self.relation_policy();
+        let new = match plan_steps(
+            &document.model,
+            action.clone(),
+            closes,
+            default_cells,
+            policy,
+        ) {
+            Ok(new) => new,
+            Err(problem) => {
+                self.note_refused(Severity::Note, action, problem);
+                return false;
+            }
+        };
+        let made: Vec<Vec<(ElementKind, Vec<Vec<VertexId>>)>> =
+            (new.steps.iter().map(|step| step.elements(&document.model))).collect();
+        let main = new.main;
+        let n_left_out = match &new.steps[main].action {
+            StepAction::Extrude { .. } => new.steps[main].n_left_out,
+            _ => 0,
+        };
+        let picks = made.last().cloned().unwrap_or_default();
+        let Some((kind, elements)) = picks.first().cloned() else {
+            // Nothing is there to go on with.
+            self.close_tool_windows();
+            return self.apply_steps(label, new, Selection::default());
+        };
         let mut selection = Selection::default();
-        selection.replace(kind, element);
-        let is_done = self.apply_edit_selecting(label, commands, selection);
-        if is_done && self.selection_filter == SelectionFilter::Auto {
+        selection.replace_all(kind, &elements);
+        for (kind, more) in &picks[1..] {
+            for key in more {
+                selection.add(*kind, key);
+            }
+        }
+        if !self.apply_steps(label, new, selection) {
+            return false;
+        }
+        if self.selection_filter == SelectionFilter::Auto {
             self.active_kind = kind;
         }
-        is_done
-    }
-}
-
-/// The vertex of `corner`: an existing one, or a new one whose command goes to `commands`.
-pub(super) fn new_or_existing(
-    corner: Corner,
-    document: &mut crate::project::OpenDictionary,
-    commands: &mut Vec<ModelCommand>,
-) -> VertexId {
-    match corner {
-        Corner::Existing(id) => id,
-        Corner::New(at) => {
-            let id = document.model.allocate_vertex_id();
-            commands.push(ModelCommand::add_vertex(id, Vertex::at(at)));
-            id
+        if self.has_step_tree {
+            self.open_step(self.history.steps().steps().len() - 1);
+        } else if let Ok(corners) = <[VertexId; 8]>::try_from(elements[0].as_slice()) {
+            self.open_block_window_on(corners);
         }
+        if n_left_out > 0 {
+            self.notices.post(
+                Severity::Note,
+                Message::new(report::create::SHARED_FACES_LEFT_OUT).with_text(
+                    "faces",
+                    Message::new(report::count::FACES).with("n", n_left_out),
+                ),
+            );
+        }
+        let count = |wanted| {
+            (made[main + 1..].iter().flatten())
+                .filter(|(kind, _)| *kind == wanted)
+                .count()
+        };
+        let closed: Vec<Message<ReportId>> = [
+            (report::count::FACES, count(ElementKind::Face)),
+            (report::count::BLOCKS, count(ElementKind::Block)),
+        ]
+        .into_iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(id, n)| Message::new(id).with("n", n))
+        .collect();
+        if let Some(closed) = text_src::joined(closed, report::common::LIST_COMMA) {
+            self.notices.post(
+                Severity::Note,
+                Message::new(report::create::CLOSED_AUTOMATICALLY).with_text("made", closed),
+            );
+        }
+        true
     }
 }

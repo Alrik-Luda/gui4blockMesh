@@ -49,3 +49,9 @@ it names a block that does not exist
 
 ## reason_value_not_number
 its value is no number
+
+## reason_reference_unreadable
+a reference needs plane or axis, a name, a point and a direction that is not zero
+
+## reason_reference_name_taken
+another reference has that name already

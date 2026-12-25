@@ -7,7 +7,20 @@ on:
 permissions:
   contents: write
 jobs:
+  licences:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Collect the licence texts of the libraries inside the programs
+        run: python3 licensing/third_party_licenses.py THIRD-PARTY-LICENSES.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: third-party-licences
+          path: THIRD-PARTY-LICENSES.txt
+          if-no-files-found: error
   build:
+    needs: licences
     strategy:
       matrix:
         include:
@@ -18,6 +31,10 @@ jobs:
           - os: windows-latest
             binary: gui4blockMesh.exe
             archive: gui4blockMesh-windows-x86_64.zip
+          # One app for Apple Silicon and Intel Macs (.github/scripts/macos_app.sh).
+          - os: macos-latest
+            binary: gui4blockMesh.app
+            archive: gui4blockMesh-macos-universal.zip
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -34,14 +51,23 @@ jobs:
             { echo "tag $GITHUB_REF_NAME does not match version $version"; exit 1; }
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev
-      - run: cargo build --release --locked
-      - name: Pack the program with its licence and readme
+      - if: runner.os != 'macOS'
+        run: cargo build --release --locked
+      - if: runner.os == 'macOS'
+        run: .github/scripts/macos_app.sh target/release
+      - uses: actions/download-artifact@v4
+        with:
+          name: third-party-licences
+      - name: Pack the program with its licence, the licences of its libraries and the readme
         run: |
           mkdir -p package
-          cp "target/release/${{ matrix.binary }}" LICENSE README.md package/
+          cp -R "target/release/${{ matrix.binary }}" LICENSE THIRD-PARTY-LICENSES.txt README.md package/
           cd package
           if [ "$RUNNER_OS" = Windows ]; then
             7z a "../${{ matrix.archive }}" ./*
+          elif [ "$RUNNER_OS" = macOS ]; then
+            # ditto keeps what a Mac app needs (permissions, attributes) in the zip.
+            ditto -c -k . "../${{ matrix.archive }}"
           else
             tar -czf "../${{ matrix.archive }}" ./*
           fi

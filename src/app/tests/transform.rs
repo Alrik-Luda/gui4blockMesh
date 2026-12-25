@@ -354,3 +354,186 @@ fn while_the_pivot_is_edited_only_move_is_open_to_it() {
         "back in Geometry mode"
     );
 }
+
+#[test]
+fn with_typed_values_waiting_for_apply_a_move_waits_and_applies_as_one_step() {
+    let ctx = egui::Context::default();
+    let mut app = app_with_open_fixture(&ctx);
+    let problem = app
+        .session
+        .update_editing_preferences(|p| p.applies_typed_at_once = false);
+    assert!(problem.is_none());
+    let points: Vec<Vec<mesh_model::VertexId>> = app.scene.elements_of(ElementKind::Point);
+    app.select_explicitly(ElementKind::Point, &points[..1]);
+    app.handle_action(InputAction::ToggleMoveTool, &ctx);
+    run_frames_from(&ctx, &mut app, 10, 3);
+    let id = points[0][0];
+    let before = app
+        .document()
+        .unwrap()
+        .model
+        .vertex(id)
+        .unwrap()
+        .world_position;
+    let steps = app.history.labels().len();
+    // Typed into x and y, as Tab would leave them.
+    app.transform.dialog.pending = [Some("2".into()), Some("3".into()), None];
+    app.transform.dialog.pending_for = Some(crate::viewport::gizmos::transform::GizmoKind::Move);
+    run_frames_from(&ctx, &mut app, 13, 3);
+    assert_eq!(
+        app.document()
+            .unwrap()
+            .model
+            .vertex(id)
+            .unwrap()
+            .world_position,
+        before,
+        "nothing moves before Apply"
+    );
+    app.apply_pending_dialog_values();
+    let factor = app.metres_per_unit();
+    let after = app
+        .document()
+        .unwrap()
+        .model
+        .vertex(id)
+        .unwrap()
+        .world_position;
+    assert!((after - before - DVec3::new(2.0, 3.0, 0.0) * factor).length() < 1e-12);
+    assert_eq!(app.history.labels().len(), steps + 1, "one step to undo");
+    assert!(app.transform.dialog.pending.iter().all(Option::is_none));
+}
+
+#[test]
+fn tab_after_the_last_field_reaches_apply_and_enter_applies() {
+    let ctx = egui::Context::default();
+    let mut app = app_with_open_fixture(&ctx);
+    let _ = app
+        .session
+        .update_editing_preferences(|p| p.applies_typed_at_once = false);
+    let points: Vec<Vec<mesh_model::VertexId>> = app.scene.elements_of(ElementKind::Point);
+    app.select_explicitly(ElementKind::Point, &points[..1]);
+    app.handle_action(InputAction::ToggleMoveTool, &ctx);
+    run_frames_from(&ctx, &mut app, 10, 3);
+    let id = points[0][0];
+    let before = app
+        .document()
+        .unwrap()
+        .model
+        .vertex(id)
+        .unwrap()
+        .world_position;
+    let mut frame = 13;
+    let mut step = |app: &mut ViewportApp, events: Vec<egui::Event>| {
+        run_frame_with(&ctx, app, frame, events);
+        frame += 1;
+        run_frame_with(&ctx, app, frame, vec![]);
+        frame += 1;
+    };
+    // Tab into the dialog, then: 2, Tab, 3, Tab, Tab past z.
+    step(
+        &mut app,
+        vec![key_press(egui::Key::Tab, egui::Modifiers::NONE)],
+    );
+    for events in [
+        vec![
+            egui::Event::Text("2".into()),
+            key_press(egui::Key::Tab, egui::Modifiers::NONE),
+        ],
+        vec![
+            egui::Event::Text("3".into()),
+            key_press(egui::Key::Tab, egui::Modifiers::NONE),
+        ],
+        vec![key_press(egui::Key::Tab, egui::Modifiers::NONE)],
+    ] {
+        step(&mut app, events);
+    }
+    assert_eq!(
+        app.document()
+            .unwrap()
+            .model
+            .vertex(id)
+            .unwrap()
+            .world_position,
+        before,
+        "nothing moved yet"
+    );
+    let apply = app.transform.dialog.apply_id;
+    assert!(
+        apply.is_some() && ctx.memory(|m| m.focused()) == apply,
+        "Apply has the focus"
+    );
+    step(
+        &mut app,
+        vec![key_press(egui::Key::Enter, egui::Modifiers::NONE)],
+    );
+    let factor = app.metres_per_unit();
+    let after = app
+        .document()
+        .unwrap()
+        .model
+        .vertex(id)
+        .unwrap()
+        .world_position;
+    assert!(
+        (after - before - DVec3::new(2.0, 3.0, 0.0) * factor).length() < 1e-9,
+        "moved by (2, 3, 0): {:?}",
+        (after - before) / factor
+    );
+}
+
+#[test]
+fn tab_goes_from_field_to_field_and_applies_each_at_once() {
+    let ctx = egui::Context::default();
+    let mut app = app_with_open_fixture(&ctx);
+    let points: Vec<Vec<mesh_model::VertexId>> = app.scene.elements_of(ElementKind::Point);
+    app.select_explicitly(ElementKind::Point, &points[..1]);
+    app.handle_action(InputAction::ToggleMoveTool, &ctx);
+    run_frames_from(&ctx, &mut app, 10, 3);
+    let id = points[0][0];
+    let before = app
+        .document()
+        .unwrap()
+        .model
+        .vertex(id)
+        .unwrap()
+        .world_position;
+    let mut frame = 13;
+    let mut step = |app: &mut ViewportApp, events: Vec<egui::Event>| {
+        run_frame_with(&ctx, app, frame, events);
+        run_frame_with(&ctx, app, frame + 1, vec![]);
+        frame += 2;
+    };
+    step(
+        &mut app,
+        vec![key_press(egui::Key::Tab, egui::Modifiers::NONE)],
+    );
+    step(
+        &mut app,
+        vec![
+            egui::Event::Text("2".into()),
+            key_press(egui::Key::Tab, egui::Modifiers::NONE),
+        ],
+    );
+    assert!(
+        ctx.memory(|m| m.has_focus(crate::app::tool_dialog::field_id(1))),
+        "Tab from x goes to y, not further"
+    );
+    step(
+        &mut app,
+        vec![
+            egui::Event::Text("3".into()),
+            key_press(egui::Key::Tab, egui::Modifiers::NONE),
+        ],
+    );
+    assert!(ctx.memory(|m| m.has_focus(crate::app::tool_dialog::field_id(2))));
+    let factor = app.metres_per_unit();
+    let after = app
+        .document()
+        .unwrap()
+        .model
+        .vertex(id)
+        .unwrap()
+        .world_position;
+    assert!((after - before - DVec3::new(2.0, 3.0, 0.0) * factor).length() < 1e-9);
+}

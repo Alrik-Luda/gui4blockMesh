@@ -7,9 +7,9 @@ use super::palette::{
     HIGHLIGHT_MIX, LOOSE_STRIPE_COLOUR, SURFACE_EDGE_COLOUR, XRAY_FACE_ALPHA,
     XRAY_INTERNAL_FACE_ALPHA, shaded, with_alpha,
 };
-use super::surface::CoonsPatch;
 use super::*;
 use crate::viewport::{clip_segment_at_near_plane, on_near_plane};
+use mesh_model::CoonsPatch;
 
 /// Radius of a drawn point, in pixels.
 const POINT_RADIUS_PX: f32 = 2.5;
@@ -62,6 +62,14 @@ const DIMMED_ALPHA: f32 = 0.25;
 /// Radius of the ring that marks a stack (elements exactly on top of each other), in pixels.
 const STACK_RING_RADIUS_PX: f32 = 6.0;
 
+/// A full drawing of a view slower than this (seconds) makes moving views use a coarse depth
+/// buffer: zoomed in, the faces cover the screen several layers deep and filling the buffer
+/// is most of a frame.
+const COARSE_ABOVE_S: f64 = 0.004;
+/// The share of the depth buffer's resolution (per direction) a moving view gets.
+const COARSE_FRACTION: f32 = 0.5;
+/// Seconds a view must rest before a coarse drawing is replaced by a full one.
+const REST_BEFORE_FULL_S: f64 = 0.15;
 impl ModelScene {
     /// Draws the scene into one pane and returns the element under the pointer that the pick
     /// kinds allow, if any. `slot` names the pane (from 0): each pane keeps its own drawn view.
@@ -103,7 +111,7 @@ impl ModelScene {
             let mut covered = BTreeSet::new();
             let mut implied = Vec::new();
             for (i, face) in self.faces.iter().enumerate() {
-                if !selection.contains_all(&face.corners) {
+                if self.is_face_hidden(i) || !selection.contains_all(&face.corners) {
                     continue;
                 }
                 if selection.is_covered(ElementKind::Face, &face.corners) {
@@ -125,11 +133,45 @@ impl ModelScene {
         if self.drawn.len() <= slot {
             self.drawn.resize(slot + 1, None);
         }
-        if self.drawn[slot]
-            .as_ref()
-            .is_none_or(|drawn| drawn.key != key)
-        {
-            let drawn = self.draw_view(key, &projector);
+        // A moving view (only its camera changed) is drawn with a coarse depth buffer when
+        // full drawings are slow, and again in full once it has rested.
+        let now = painter.ctx().input(|i| i.time);
+        let is_slow = self
+            .last_full_draw_s
+            .is_some_and(|seconds| seconds > COARSE_ABOVE_S);
+        let redraw = match self.drawn[slot].as_ref() {
+            None => Some((false, now)),
+            Some(drawn) if drawn.key != key => {
+                let is_moving = drawn.key.camera != key.camera
+                    && ViewKey {
+                        camera: key.camera,
+                        ..drawn.key.clone()
+                    } == key;
+                Some((is_moving && is_slow, now))
+            }
+            Some(drawn) if drawn.is_coarse => {
+                if now - drawn.changed_at >= REST_BEFORE_FULL_S {
+                    Some((false, drawn.changed_at))
+                } else {
+                    painter
+                        .ctx()
+                        .request_repaint_after_secs(REST_BEFORE_FULL_S as f32);
+                    None
+                }
+            }
+            Some(_) => None,
+        };
+        if let Some((is_coarse, changed_at)) = redraw {
+            let started = std::time::Instant::now();
+            let mut drawn = self.draw_view(key, &projector, is_coarse);
+            if is_coarse {
+                painter
+                    .ctx()
+                    .request_repaint_after_secs(REST_BEFORE_FULL_S as f32);
+            } else {
+                self.last_full_draw_s = Some(started.elapsed().as_secs_f64());
+            }
+            drawn.changed_at = changed_at;
             self.drawn[slot] = Some(drawn);
         }
         let Some(drawn) = &self.drawn[slot] else {
@@ -174,7 +216,10 @@ impl ModelScene {
                 .then_some(drawn.depth.as_ref())
                 .flatten();
             for (index, face) in self.faces.iter().enumerate() {
-                if face.role != FaceRole::Loose || implied_faces.contains(&index) {
+                if face.role != FaceRole::Loose
+                    || implied_faces.contains(&index)
+                    || self.is_face_hidden(index)
+                {
                     continue;
                 }
                 for run in face_hatch(&face.patch, &projector, true) {
@@ -321,11 +366,7 @@ impl ModelScene {
             && let Some(mark) = drawn.nearest_mark(pointer)
         {
             let point = &self.points[mark.index];
-            painter.circle_stroke(
-                mark.screen,
-                POINT_RADIUS_PX * 2.4,
-                egui::Stroke::new(1.5, accent),
-            );
+            draw_ring(painter, mark.screen, POINT_RADIUS_PX * 2.4, accent);
             painter.text(
                 mark.screen + egui::vec2(8.0, -8.0),
                 egui::Align2::LEFT_BOTTOM,
@@ -365,7 +406,9 @@ impl ModelScene {
                 owner: self.owner_of(&face.role),
             }));
         }
-        let block = &self.blocks[*self.blocks_of_face.get(face_index)?.first()?];
+        let block = (self.blocks_of_face.get(face_index)?.iter())
+            .map(|index| &self.blocks[*index])
+            .find(|block| !self.hidden.blocks.contains(&block.corners))?;
         for face in &block.faces {
             for run in visible_runs(&self.faces[*face].outline, &projector, None, rect) {
                 painter.add(egui::Shape::line(run, outline_stroke));
@@ -402,12 +445,12 @@ impl ModelScene {
     }
 
     /// Computes everything that depends on the camera and the options.
-    fn draw_view(&self, key: ViewKey, projector: &Projector) -> DrawnView {
+    fn draw_view(&self, key: ViewKey, projector: &Projector, is_coarse: bool) -> DrawnView {
         let options = key.options;
         let mut face_mesh = None;
         let mut depth = None;
         if options.mode.draws_faces() {
-            let (mesh, buffer) = self.draw_faces(projector, &key);
+            let (mesh, buffer) = self.draw_faces(projector, &key, is_coarse);
             face_mesh = Some(Arc::new(mesh));
             depth = Some(buffer);
         }
@@ -431,7 +474,7 @@ impl ModelScene {
                     .push(index);
             }
             for line in &self.divisions {
-                if line.is_internal && !shows_internal {
+                if (line.is_internal && !shows_internal) || self.hidden.faces.contains(&line.face) {
                     continue;
                 }
                 let own_faces = faces_by_key.get(&line.face).map_or(&[][..], Vec::as_slice);
@@ -446,7 +489,7 @@ impl ModelScene {
         }
         let mut line_runs = Vec::new();
         for (index, line) in self.lines.iter().enumerate() {
-            if key.highlight.lines.contains(&index) {
+            if key.highlight.lines.contains(&index) || self.is_line_hidden(index) {
                 continue;
             }
             for run in visible_runs(&line.points, projector, hidden_line_test, key.rect) {
@@ -459,7 +502,7 @@ impl ModelScene {
         }
         let mut point_marks = Vec::new();
         for (index, point) in self.points.iter().enumerate() {
-            if key.highlight.points.contains(&index) {
+            if key.highlight.points.contains(&index) || self.is_point_hidden(index) {
                 continue;
             }
             let view = projector.view(point.position);
@@ -514,6 +557,8 @@ impl ModelScene {
             })
             .collect();
         DrawnView {
+            is_coarse,
+            changed_at: 0.0,
             key,
             face_mesh,
             depth,
@@ -527,11 +572,19 @@ impl ModelScene {
     }
 
     /// The faces as one mesh drawn back to front, and the depth buffer of the same faces.
-    fn draw_faces(&self, projector: &Projector, key: &ViewKey) -> (egui::Mesh, DepthBuffer) {
+    fn draw_faces(
+        &self,
+        projector: &Projector,
+        key: &ViewKey,
+        is_coarse: bool,
+    ) -> (egui::Mesh, DepthBuffer) {
         let options = key.options;
         let is_xray = options.mode == DisplayMode::XRay;
         let mut cells: Vec<ProjectedCell> = Vec::new();
         for (face_index, face) in self.faces.iter().enumerate() {
+            if self.is_face_hidden(face_index) {
+                continue;
+            }
             let alpha = match face.role {
                 FaceRole::Internal if !(is_xray && options.show_internal_faces) => continue,
                 FaceRole::Internal => XRAY_INTERNAL_FACE_ALPHA,
@@ -584,7 +637,11 @@ impl ModelScene {
         }
         cells.sort_by(|a, b| b.depth.total_cmp(&a.depth));
         let mut mesh = egui::Mesh::default();
-        let mut buffer = DepthBuffer::new(key.rect);
+        let mut buffer = if is_coarse {
+            DepthBuffer::with_scale(key.rect, COARSE_FRACTION)
+        } else {
+            DepthBuffer::new(key.rect)
+        };
         for cell in &cells {
             let (screen, depth_keys) = (&cell.screen, &cell.depth_keys);
             let first = mesh.vertices.len() as u32;
@@ -602,6 +659,11 @@ impl ModelScene {
         }
         (mesh, buffer)
     }
+}
+
+/// The ring around a dot that is hovered or picked: a point in the view, a step in the tree.
+pub fn draw_ring(painter: &egui::Painter, at: egui::Pos2, radius: f32, colour: egui::Color32) {
+    painter.circle_stroke(at, radius, egui::Stroke::new(1.5, colour));
 }
 
 /// The cross-hatch of a face on screen, as runs of screen points. The hatch lives in the
@@ -886,7 +948,7 @@ mod tests {
             accent: egui::Color32::WHITE,
             selected_faces: BTreeSet::new(),
         };
-        let (mesh, _) = scene.draw_faces(&projector, &key);
+        let (mesh, _) = scene.draw_faces(&projector, &key, false);
         let n_faces_cut = scene
             .faces
             .iter()

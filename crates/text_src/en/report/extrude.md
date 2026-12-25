@@ -10,3 +10,6 @@ These faces make no proper block when extruded.
 
 ## failed
 Extrude failed: {error}.
+
+## depth_not_positive
+The depth must be above 0.

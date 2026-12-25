@@ -20,6 +20,22 @@ pub fn severity_colour(visuals: &egui::Visuals, severity: Severity) -> egui::Col
     }
 }
 
+/// What was done in the reports panel this frame.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PanelOutcome {
+    /// The report clicked, so the caller can focus the element it is about.
+    pub clicked: Option<usize>,
+    /// Reports to dismiss: a line's report, or all of a group's.
+    pub dismissed: Vec<usize>,
+    /// True if the dismissed reports are to come back.
+    pub restores_dismissed: bool,
+}
+
+/// A line's dismiss button; true if clicked.
+fn dismiss_button(ui: &mut egui::Ui) -> bool {
+    ui.small_button("×").help(help::reports::DISMISS).clicked()
+}
+
 /// State of the reports panel.
 #[derive(Clone, Debug)]
 pub struct ReportsPanel {
@@ -59,10 +75,11 @@ impl ReportsPanel {
         self.selected = None;
     }
 
-    /// Draws the panel's contents. Returns the position of the report clicked this frame,
-    /// so the caller can focus the element it is about.
-    pub fn show(&mut self, ui: &mut egui::Ui, reports: &ReportList) -> Option<usize> {
+    /// Draws the panel's contents (the reports not dismissed). Returns what was clicked:
+    /// a report to focus, reports to dismiss, or the dismissed ones to bring back.
+    pub fn show(&mut self, ui: &mut egui::Ui, reports: &ReportList) -> PanelOutcome {
         let counts = reports.counts();
+        let mut outcome = PanelOutcome::default();
         let mut clicked = None;
         ui.horizontal(|ui| {
             ui.strong(text_src::label(labels::reports::REPORTS));
@@ -83,9 +100,9 @@ impl ReportsPanel {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                if reports.is_empty() {
+                let n_dismissed = reports.n_dismissed();
+                if reports.len() == n_dismissed {
                     ui.weak(text_src::label(labels::reports::NOTHING_TO_REPORT));
-                    return;
                 }
                 if self.is_grouped {
                     for group in reports.groups() {
@@ -96,9 +113,14 @@ impl ReportsPanel {
                             continue;
                         }
                         if group.report_indices.len() == 1 {
-                            if self.report_row(ui, reports, group.report_indices[0]) {
-                                clicked = Some(group.report_indices[0]);
-                            }
+                            ui.horizontal(|ui| {
+                                if dismiss_button(ui) {
+                                    outcome.dismissed = group.report_indices.clone();
+                                }
+                                if self.report_row(ui, reports, group.report_indices[0]) {
+                                    clicked = Some(group.report_indices[0]);
+                                }
+                            });
                             continue;
                         }
                         let header = Message::new(labels::reports::GROUP_HEADER)
@@ -107,17 +129,24 @@ impl ReportsPanel {
                             .with_text("message", first.message.clone())
                             .with("n_similar", group.report_indices.len() - 1)
                             .resolve();
-                        egui::CollapsingHeader::new(
-                            egui::RichText::new(header)
-                                .color(severity_colour(ui.visuals(), first.severity)),
-                        )
-                        .id_salt(("report_group", group.report_indices[0]))
-                        .show(ui, |ui| {
-                            for index in &group.report_indices {
-                                if self.report_row(ui, reports, *index) {
-                                    clicked = Some(*index);
-                                }
+                        ui.horizontal(|ui| {
+                            if dismiss_button(ui) {
+                                outcome.dismissed = group.report_indices.clone();
                             }
+                            ui.vertical(|ui| {
+                                egui::CollapsingHeader::new(
+                                    egui::RichText::new(header)
+                                        .color(severity_colour(ui.visuals(), first.severity)),
+                                )
+                                .id_salt(("report_group", group.report_indices[0]))
+                                .show(ui, |ui| {
+                                    for index in &group.report_indices {
+                                        if self.report_row(ui, reports, *index) {
+                                            clicked = Some(*index);
+                                        }
+                                    }
+                                });
+                            });
                         });
                     }
                 } else {
@@ -125,18 +154,37 @@ impl ReportsPanel {
                         let Some(report) = reports.get(index) else {
                             continue;
                         };
-                        if self.is_shown[Self::filter_slot(report.severity)]
-                            && self.report_row(ui, reports, index)
+                        if reports.is_dismissed(report)
+                            || !self.is_shown[Self::filter_slot(report.severity)]
                         {
-                            clicked = Some(index);
+                            continue;
                         }
+                        ui.horizontal(|ui| {
+                            if dismiss_button(ui) {
+                                outcome.dismissed = vec![index];
+                            }
+                            if self.report_row(ui, reports, index) {
+                                clicked = Some(index);
+                            }
+                        });
                     }
+                }
+                if n_dismissed > 0 {
+                    ui.add_space(4.0);
+                    let text = Message::new(labels::reports::SHOW_DISMISSED)
+                        .with("n", n_dismissed)
+                        .resolve();
+                    outcome.restores_dismissed = ui
+                        .small_button(text)
+                        .help(help::reports::SHOW_DISMISSED)
+                        .clicked();
                 }
             });
         if clicked.is_some() {
             self.selected = clicked;
         }
-        clicked
+        outcome.clicked = clicked;
+        outcome
     }
 
     /// One report as a clickable line. Returns true if it was clicked.

@@ -167,6 +167,9 @@ fn parametric_warning(variable_names: &[&str]) -> Message<ReportId> {
 }
 
 /// Directives that make a dictionary parametric (evaluated on import, not written back).
+/// The directives whose expressions are evaluated on import and not written back.
+const UNKEPT_DIRECTIVES: [&str; 4] = ["#eval", "${{", "#include", "#codeStream"];
+
 const PARAMETRIC_DIRECTIVES: [&str; 7] = [
     "#calc",
     "#eval",
@@ -277,25 +280,42 @@ impl Importer {
     fn read_all(&mut self, dict: &Dict, text: &str) -> Result<(), ImportError> {
         let mut passthrough_entries = Vec::new();
         let used_names = macro_names_used(text);
+        // The raw dictionary, nothing resolved: where the variables and expressions are.
+        let raw = foam_dict::parse(text).ok().map(|output| output.dict);
+        let marked = super::variables::marked_variables(text);
+        let variables = raw
+            .as_ref()
+            .map(|raw| {
+                super::variables::read_variables(
+                    raw,
+                    &|keyword| KNOWN_KEYWORDS.contains(&keyword),
+                    &|keyword| used_names.contains(keyword) || marked.contains(keyword),
+                )
+            })
+            .unwrap_or_default();
         let mut variable_names: Vec<&str> = Vec::new();
         for entry in &dict.entries {
             if let Some(keyword) = entry.keyword() {
-                if !KNOWN_KEYWORDS.contains(&keyword) {
-                    if used_names.contains(keyword) {
-                        // Only used by macros, which are evaluated: an export writes plain
-                        // numbers, so nothing would refer to the variable any more.
-                        variable_names.push(keyword);
-                    } else {
-                        self.report(
-                            Severity::Note,
-                            Message::new(report::import::ENTRY_KEPT).with("keyword", keyword),
-                        );
-                        passthrough_entries.push(items::entry_text(entry));
-                    }
+                if KNOWN_KEYWORDS.contains(&keyword)
+                    || variables.iter().any(|v| v.name == keyword)
+                    || keyword.starts_with(super::variables::GENERATED_PREFIX)
+                {
+                    continue;
+                }
+                if used_names.contains(keyword) {
+                    // Only used by macros, which are evaluated: an export writes plain
+                    // numbers, so nothing would refer to the variable any more.
+                    variable_names.push(keyword);
+                } else {
+                    self.report(
+                        Severity::Note,
+                        Message::new(report::import::ENTRY_KEPT).with("keyword", keyword),
+                    );
+                    passthrough_entries.push(items::entry_text(entry));
                 }
             }
         }
-        if has_parametric_expressions(text) {
+        if !variable_names.is_empty() || UNKEPT_DIRECTIVES.iter().any(|d| text.contains(d)) {
             self.report(Severity::Warning, parametric_warning(&variable_names));
         }
         if text.contains("#eval") || text.contains("${{") {
@@ -355,6 +375,10 @@ impl Importer {
         }
         settings.relations = kept.relations;
         settings.locks = kept.locks;
+        settings.references = kept.references;
+        if let Some(raw) = &raw {
+            self.read_variables(&mut settings, raw, variables);
+        }
         let anchors: Vec<ModelCommand> = kept
             .anchored
             .iter()
@@ -576,6 +600,9 @@ impl Importer {
         let items = list_items(values, &mut problems, "edges");
         let edges = parse_edges(items, self.factor, &mut problems);
         self.report_all(problems);
+        // blockMesh allows one edge between two points; a second is reported and left out,
+        // the first kept.
+        let mut seen = std::collections::BTreeSet::new();
         for edge in edges {
             let ends = self.vertex(&edge.start).zip(self.vertex(&edge.end));
             let Some((start, end)) = ends else {
@@ -585,6 +612,15 @@ impl Importer {
                 );
                 continue;
             };
+            if !seen.insert((start.min(end), start.max(end))) {
+                self.report(
+                    Severity::Warning,
+                    Message::new(report::import::EDGE_REPEATED)
+                        .with("first", &edge.start)
+                        .with("second", &edge.end),
+                );
+                continue;
+            }
             let id = self.model.allocate_line_id();
             let line = Line {
                 start,
@@ -596,6 +632,49 @@ impl Importer {
                 vec![ModelCommand::add_line(id, line)],
             );
         }
+    }
+
+    /// The `variables` of the raw dictionary `raw` and the expressions
+    /// of point coordinates and cell counts, into `settings`; a note says how many.
+    fn read_variables(
+        &mut self,
+        settings: &mut Settings,
+        raw: &foam_dict::Dict,
+        variables: Vec<mesh_model::Variable>,
+    ) {
+        let read = super::variables::read_expressions(raw, variables);
+        for ((index, axis), expression) in read.points {
+            let Some(&id) = self.vertex_ids.get(index) else {
+                continue;
+            };
+            let Some(value) = self.model.vertex(id).map(|v| v.world_position[axis]) else {
+                continue;
+            };
+            settings.point_expressions.entry(id).or_default()[axis] =
+                Some(mesh_model::Bound { expression, value });
+        }
+        for ((index, direction), expression) in read.cells {
+            let Some(corners) = self.block_corners.get(index).copied().flatten() else {
+                continue;
+            };
+            let Some((id, block)) = self
+                .model
+                .iter_blocks()
+                .find(|(_, b)| b.vertices == corners)
+            else {
+                continue;
+            };
+            let value = f64::from(block.cells[direction]);
+            settings.cell_expressions.entry(id).or_default()[direction] =
+                Some(mesh_model::Bound { expression, value });
+        }
+        if !read.variables.is_empty() {
+            self.report(
+                Severity::Note,
+                Message::new(report::import::VARIABLES_READ).with("n", read.variables.len()),
+            );
+        }
+        settings.variables = read.variables;
     }
 
     fn read_blocks(&mut self, dict: &Dict) {

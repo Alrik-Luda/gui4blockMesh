@@ -5,6 +5,7 @@
 
 pub mod geometry;
 pub mod session;
+pub mod step_comments;
 
 use std::path::{Path, PathBuf};
 
@@ -13,10 +14,13 @@ use dialects::openfoam14::OpenFoam14;
 use dialects::{Dialect, ExportError, ExportOptions, ImportError};
 use foam_io::{BACKUP_SUFFIX, CaseIncludes, WrittenDictionary, case_folder_of};
 use mesh_model::BlockMeshModel;
-use mesh_model::relations::measure::{is_met, model_scale};
+
+use mesh_model::model_scale;
+use mesh_model::relations::measure::is_met;
 
 use crate::compatibility::translation::plain_path;
 use crate::editing::relations::describe;
+use crate::editing::steps::StepTree;
 use text_src::{Message, ReportId, report};
 
 /// The last three parts of a path, enough to tell dictionaries apart:
@@ -66,6 +70,8 @@ pub struct OpenDictionary {
 pub struct OpenedDictionary {
     /// The document.
     pub document: OpenDictionary,
+    /// The steps it was made with, if the file holds them.
+    pub steps: StepTree,
     /// Import findings first, then the check results.
     pub reports: Vec<Report>,
 }
@@ -140,17 +146,24 @@ pub fn open_dictionary(path: &Path) -> Result<OpenedDictionary, OpenError> {
             error,
         })?;
     let mut reports: Vec<Report> = imported.issues.iter().map(|i| i.to_report()).collect();
-    reports.extend(check_reports(&imported.model));
+    let (mut model, mut steps) = (imported.model, StepTree::default());
+    if let Some(read) = step_comments::read(&text, &model, &includes) {
+        let (severity, message) = read.note;
+        reports.push(Report::new(severity, ReportSource::Import, message));
+        (model, steps) = (read.model, read.tree);
+    }
+    reports.extend(check_reports(&model));
     Ok(OpenedDictionary {
         document: OpenDictionary {
             path: path.to_path_buf(),
             case_folder,
-            model: imported.model,
+            model,
             n_comments_dropped: imported.n_comments_dropped,
             has_parametric_expressions: imported.has_parametric_expressions,
             export_path: path.to_path_buf(),
             fingerprint: project_storage::fingerprint_bytes(text.as_bytes()),
         },
+        steps,
         reports,
     })
 }
@@ -217,6 +230,14 @@ pub struct ExportPreview {
     pub does_replace_file: bool,
     /// True if the text keeps the loose edges and faces as marked comments.
     pub keeps_loose_geometry: bool,
+    /// The model's variables, written at the top unless `evaluates_expressions`.
+    pub n_variables: usize,
+    /// True if every expression is worked out and written as a number, without variables.
+    pub evaluates_expressions: bool,
+    /// The steps the model was made with, kept as comments unless `leaves_comments_out`.
+    pub n_steps: usize,
+    /// True if the text has none of the program's own comments.
+    pub leaves_comments_out: bool,
     /// Loose edges in the model (no block uses them), kept or left out as chosen.
     pub n_loose_edges: usize,
     /// Loose faces in the model, kept or left out as chosen.
@@ -251,7 +272,8 @@ impl ExportPreview {
 
 /// Writes the document's model as text for `target`, without touching the disk yet, as
 /// `options` say: loose edges and faces as marked comments or not, the write-back unit and
-/// the significant digits.
+/// the significant digits. `steps`, the steps the model was made with, go into the text as
+/// comments, unless the options leave those out.
 ///
 /// # Errors
 /// [`ExportError`] if nothing can be written (for example no complete block).
@@ -259,8 +281,15 @@ pub fn prepare_export(
     document: &OpenDictionary,
     target: &Path,
     options: &ExportOptions,
+    steps: &StepTree,
 ) -> Result<ExportPreview, ExportError> {
     let output = OpenFoam14.write(&document.model, options)?;
+    let step_lines = step_comments::write(steps, &document.model, options, &output.text);
+    let text = if step_lines.is_empty() {
+        output.text
+    } else {
+        OpenFoam14.with_comment_lines(&output.text, &step_lines)
+    };
     let companions = output
         .companion_files
         .iter()
@@ -275,7 +304,9 @@ pub fn prepare_export(
         .collect();
     Ok(ExportPreview {
         target: target.to_path_buf(),
-        text: output.text,
+        text,
+        n_steps: steps.steps().len() - steps.n_opened(),
+        leaves_comments_out: options.leaves_comments_out,
         reports: output
             .issues
             .iter()
@@ -285,6 +316,8 @@ pub fn prepare_export(
         has_parametric_expressions: document.has_parametric_expressions,
         does_replace_file: target.exists(),
         keeps_loose_geometry: options.keeps_loose_geometry,
+        n_variables: document.model.settings().variables.len(),
+        evaluates_expressions: options.evaluates_expressions,
         n_loose_edges: output.n_loose_edges,
         n_loose_faces: output.n_loose_faces,
         companions,
@@ -341,7 +374,8 @@ mod tests {
             significant_digits: Some(4),
             ..keeping_loose()
         };
-        let preview = prepare_export(&opened.document, &original, &options).unwrap();
+        let preview =
+            prepare_export(&opened.document, &original, &options, &StepTree::default()).unwrap();
         assert!(preview.text.contains("mm"), "{}", preview.text);
         assert!(preview.text.contains("123.5"), "{}", preview.text);
         assert!(!preview.text.contains("123.45"), "{}", preview.text);
@@ -381,7 +415,13 @@ mod tests {
             opened.document.model.settings().non_conformal.couples.len(),
             1
         );
-        let preview = prepare_export(&opened.document, &dict, &ExportOptions::default()).unwrap();
+        let preview = prepare_export(
+            &opened.document,
+            &dict,
+            &ExportOptions::default(),
+            &StepTree::default(),
+        )
+        .unwrap();
         let [written] = &preview.companions[..] else {
             panic!("one companion");
         };
@@ -422,21 +462,31 @@ mod tests {
     }
 
     #[test]
-    fn a_parametric_dictionary_is_exported_as_plain_numbers_without_its_variables() {
+    fn a_parametric_dictionary_keeps_its_variables_unless_expressions_are_evaluated() {
         let path = Path::new(FIXTURES).join("tutorials/pipeCyclic.blockMeshDict");
         let opened = open_dictionary(&path).unwrap();
         assert!(opened.document.has_parametric_expressions);
         assert!(
-            opened
-                .reports
-                .iter()
-                .any(|r| r.severity == Severity::Warning
-                    && r.message.to_string().contains("plain numbers")),
-            "{:?}",
-            opened.reports
+            !opened.document.model.settings().variables.is_empty(),
+            "the tutorial's variables are read"
         );
-        let preview = prepare_export(&opened.document, &path, &keeping_loose()).unwrap();
-        assert!(preview.has_parametric_expressions);
+        let preview = prepare_export(
+            &opened.document,
+            &path,
+            &keeping_loose(),
+            &StepTree::default(),
+        )
+        .unwrap();
+        assert!(preview.n_variables > 0);
+        assert!(preview.text.contains("halfAngle"), "{}", preview.text);
+        assert!(preview.text.contains('$'), "{}", preview.text);
+        let evaluating = ExportOptions {
+            evaluates_expressions: true,
+            ..keeping_loose()
+        };
+        let preview =
+            prepare_export(&opened.document, &path, &evaluating, &StepTree::default()).unwrap();
+        assert!(preview.evaluates_expressions);
         assert!(!preview.text.contains("halfAngle"), "{}", preview.text);
         assert!(!preview.text.contains('$'), "{}", preview.text);
     }
@@ -473,7 +523,13 @@ mod tests {
         .unwrap();
         let opened = open_dictionary(&original).unwrap();
 
-        let preview = prepare_export(&opened.document, &original, &keeping_loose()).unwrap();
+        let preview = prepare_export(
+            &opened.document,
+            &original,
+            &keeping_loose(),
+            &StepTree::default(),
+        )
+        .unwrap();
         assert!(preview.does_replace_file);
         let written = write_export(&preview).unwrap();
         assert_eq!(written.backup, Some(preview.backup_path()));

@@ -37,6 +37,9 @@ tip: Now start pairs with end. Flip: start pairs with start
 tip: Anchored: no relation moves this point
 
 
+## dimension_value
+tip: Double-click to type a new value: the model moves to it
+
 ## mark_relation
 tip: {relation}
 
@@ -58,6 +61,10 @@ tip: Locked {element}: in place
 ## window
 title: Relations and locks
 tip: The relations between points and edges, and what is locked in place
+needs: Picks that fit the relation, as its button says when the pointer rests on it, and
+  that can meet it together with the relations and locks there are. The step needs all of
+  its elements whole: it is not carried out if one is gone or was cut earlier. Points can be
+  anchored and released one by one.
 
 The Relations and locks window keeps the shape of the mesh as you edit, like the
 constraints of a CAD sketch. Open it with [[help::command::mesh::RELATIONS]].
@@ -73,6 +80,16 @@ stays; the others follow it. A fixed length or radius starts at the edge's own a
 changed in the list. Adding is refused when it contradicts the relations already there. The
 right-click menu on an edge offers the same buttons.
 
+**Dimensions.** Dimensions drive the geometry: the value is kept, and a new value moves the
+model to it. "Dimension: in space" keeps two points a distance apart; "Dimension: X, Y, Z"
+keeps the second point that far along the axis from the first (it has a sign: −20 mm puts it
+on the other side). "Angle" keeps two edges at an angle, in degrees: at the corner they share,
+read from the corner along each edge, else between their directions. Each starts at what the
+model measures and is set in the list or in the view, where each is drawn with its value (a
+dashed line between the points, an arc at the corner): double-click the value, type the new
+one and confirm it; clicking elsewhere leaves it as it was. The first point or edge stays,
+the other follows.
+
 **In a plane, or parallel to it.** "Parallel to plane" holds an edge's two ends level, so the
 edge lies parallel to the plane; an arc's or spline's points stay free to move. "In plane",
 for arcs and splines, lays the whole curve flat: its ends and all its points.
@@ -85,6 +102,18 @@ the list shows and you can remove one by one. The second face's two side edges m
 (both straight or both curved); otherwise use the edge relations. blockMesh fills a face from
 its edges, so the faces are tangent exactly at the corners of the shared edge and close to
 it between.
+
+**Ratios and areas.** "Length: Ratio" keeps the second edge's length a multiple of the
+first's (straight edges and arcs; arcs by their length along the curve), and with more
+edges each follows the first. "Area: Fixed" holds one face's area, "Area: Equal" gives the
+other faces the first face's area, and "Area: Ratio" keeps the second face's area a
+multiple of the first's. Pick faces only; the first stays. A ratio starts at what the model
+measures and is set in the list. The area is the one blockMesh meshes: the surface spanned
+between the face's edges, curved edges and all. Only the area is held, so the sides are
+free to follow; but a face is never reshaped past the limits under the Editing page of the
+[[help::preferences::WINDOW|Preferences]] (at first a 100:1 aspect ratio, a 10° corner).
+An edit that would need more is refused with the face and the limit named, and can break
+the area relation like any other conflict.
 
 **Locking.** Under "Lock the picks", tick the axes whose coordinates the picked elements
 keep, and for edges, faces and blocks the axes they may still turn about, then click "Lock as

@@ -209,7 +209,7 @@ fn the_couples_window_adds_edits_and_removes_couples_one_undo_step_each() {
     run_frames_from(&ctx, &mut app, 12, 2);
     let window = app.couples_window.as_mut().expect("the window opens");
     assert_eq!(window.editing, Some(0), "on the first couple");
-    window.name = "slide".to_string();
+    window.fields.name = "slide".to_string();
     app.apply_couples_window();
     assert_eq!(couples(&app)[0].name, "slide");
     assert_eq!(couples(&app)[0].transform, CoupleTransform::Automatic);
@@ -217,16 +217,18 @@ fn the_couples_window_adds_edits_and_removes_couples_one_undo_step_each() {
     let window = app.couples_window.as_mut().unwrap();
     *window = super::super::couples_window::CouplesWindow {
         editing: None,
-        name: "slide".to_string(),
-        owner: "interface_b".to_string(),
-        neighbour: "interface_a".to_string(),
-        transform: window.transform.clone(),
+        fields: super::super::couples_window::CoupleFields {
+            name: "slide".to_string(),
+            owner: "interface_b".to_string(),
+            neighbour: "interface_a".to_string(),
+            transform: window.fields.transform.clone(),
+        },
     };
     app.apply_couples_window();
     assert_eq!(couples(&app).len(), 1, "a name used twice is refused");
     assert!(app.notice_text().unwrap().contains("exists already"));
 
-    app.couples_window.as_mut().unwrap().name = "back".to_string();
+    app.couples_window.as_mut().unwrap().fields.name = "back".to_string();
     app.work_out_couple_transform();
     app.apply_couples_window();
     let now = couples(&app);

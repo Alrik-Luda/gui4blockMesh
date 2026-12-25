@@ -220,6 +220,13 @@ tip: A block gives its cell counts in the older plain form
 Older files wrote the cell counts as three plain numbers. They were read as usual, and the
 export writes them in brackets, `(nx ny nz)`. Nothing needs doing.
 
+## count_decimal
+tip: A cell count is a decimal number
+
+blockMesh takes only whole numbers as cell counts. In `#calc`, a result is decimal as soon as
+one number in it has a decimal point: with `n 3.0;`, `$n*2` is the decimal 6. The count was
+rounded, and an export writes it as a whole number.
+
 ## block_unreadable
 tip: A block entry could not be read
 
@@ -345,3 +352,12 @@ tip: A coupled patch uses ESI OpenFOAM's transform syntax; read as automatic
 OpenFOAM 14 (Foundation) knows the transforms none, rotational and translational. The patch
 was read as automatic, which OpenFOAM works out from the faces. Check the transform in the
 [[help::patch_editor::WINDOW|patch editor]].
+
+## edge_repeated
+tip: Two curved edges between the same points
+
+Between two points there can be one edge: blockMesh stops at the second curved edge with
+"is a duplicate of curved edge", and a block could follow only one of them anyway. The
+first was kept, and the file written from here has only it. Where both curves are needed, as
+on the two sides of an aerofoil, put a point on one of them, so that they no longer share
+both ends.

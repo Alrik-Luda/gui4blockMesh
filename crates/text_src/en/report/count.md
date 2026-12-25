@@ -97,6 +97,11 @@ count: n
 one: {n} control point
 other: {n} control points
 
+## references
+count: n
+one: {n} reference plane or axis
+other: {n} reference planes and axes
+
 ## points
 count: n
 one: {n} point
@@ -189,3 +194,8 @@ other: {n} cells
 count: n
 one: {n} cut
 other: {n} cuts
+
+## arcs
+count: n
+one: {n} arc
+other: {n} arcs

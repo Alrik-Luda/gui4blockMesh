@@ -68,6 +68,11 @@ fn the_display_mode_and_toggles_come_back_with_the_view() {
     let folder = scratch_folder("display");
     let dict = place_dictionary(&folder, "case/system/blockMeshDict");
     let ctx = egui::Context::default();
+    // On macOS egui names keys by symbols (⌘) only if the font has them, so the context
+    // needs its fonts, which the first frame loads.
+    ctx.run_ui(egui::RawInput::default(), |_| {})
+        .textures_delta
+        .clear();
     let mut app = ViewportApp::new(Some(StoreRoot::at(folder.join("store"))));
     assert!(app.open_path(&dict));
     app.handle_action(InputAction::SetDisplayMode(DisplayMode::XRay), &ctx);

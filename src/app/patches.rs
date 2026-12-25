@@ -9,8 +9,9 @@
 //! Assign (`Enter`) and Unassign (`U`) for all picked faces at once; `N` starts a new patch
 //! at its name field. Every change is one undo step and the check runs at once.
 
+use crate::editing::step_marks::Mark;
 use crate::ui::help::HelpHover;
-use mesh_model::{DefaultPatch, ModelCommand, PatchType, VertexId};
+use mesh_model::{BlockMeshModel, DefaultPatch, ModelCommand, PatchType, VertexId};
 
 use super::ViewportApp;
 use super::patch_types::{FIELD_WIDTH, TypeFields};
@@ -25,7 +26,7 @@ use crate::ui::overlay::{OverlayEdge, OverlayLayout, OverlaySide};
 use crate::viewport::scene::legend::{LegendEvent, group_menu_items};
 use crate::viewport::scene::{FaceRole, Hovered};
 use diagnostics::Severity;
-use text_src::{Message, help, labels, report, status};
+use text_src::{Message, ReportId, help, labels, report, status};
 
 /// What the patch dialog assigns to.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -90,8 +91,13 @@ pub(super) struct GroupFields {
 }
 
 impl GroupFields {
+    /// The groups chosen.
+    pub(super) fn chosen(&self) -> Vec<String> {
+        self.groups.clone()
+    }
+
     /// Fields holding `groups`.
-    fn of(groups: &[String]) -> Self {
+    pub(super) fn of(groups: &[String]) -> Self {
         Self {
             groups: groups.to_vec(),
             ..Self::default()
@@ -100,7 +106,7 @@ impl GroupFields {
 
     /// The "Groups" row (label and dropdown, like "Type") and, after "Other…", a row with the
     /// field for a new group. `known` are the groups of the model.
-    fn show(&mut self, ui: &mut egui::Ui, id: &str, known: &[String]) {
+    pub(super) fn show(&mut self, ui: &mut egui::Ui, id: &str, known: &[String]) {
         ui.horizontal(|ui| {
             ui.label(text_src::label(labels::patches::GROUPS));
             let shown = if self.groups.is_empty() {
@@ -383,10 +389,15 @@ impl ViewportApp {
             self.notices.post(Severity::Note, note);
             return;
         }
-        if self.apply_edit(
-            Message::new(status::step::ASSIGN_FACES).with("patch", &target_name),
-            change.commands,
-        ) {
+        let label = Message::new(status::step::ASSIGN_FACES).with("patch", &target_name);
+        let is_done = if self.has_step_tree {
+            let faces = Self::faces_to_assign(&found);
+            let to = Some(target);
+            self.take_mark(label, Mark::Faces { faces, to })
+        } else {
+            self.apply_edit(label, change.commands)
+        };
+        if is_done {
             self.notices.post(Severity::Note, note);
             if is_new {
                 let dialog = &mut self.patching.dialog;
@@ -425,7 +436,14 @@ impl ViewportApp {
                 Message::new(report::count::FACES).with("n", change.n_changed),
             )
             .with("default", default);
-        if self.apply_edit(Message::new(status::step::UNASSIGN_FACES), change.commands) {
+        let label = Message::new(status::step::UNASSIGN_FACES);
+        let is_done = if self.has_step_tree {
+            let faces = Self::faces_to_assign(&found);
+            self.take_mark(label, Mark::Faces { faces, to: None })
+        } else {
+            self.apply_edit(label, change.commands)
+        };
+        if is_done {
             self.notices.post(Severity::Note, text);
         }
     }
@@ -464,7 +482,7 @@ impl ViewportApp {
         }
         let mut is_assign_clicked = false;
         let mut is_unassign_clicked = false;
-        let mut is_close_clicked = false;
+        let mut is_open = true;
         super::side_panel::tool_frame(
             ctx,
             dock,
@@ -474,6 +492,7 @@ impl ViewportApp {
                 .with("family", text_src::label(labels::tools::ASSIGN))
                 .with("tool", text_src::label(labels::tools::PATCH))
                 .resolve(),
+            &mut is_open,
             text_src::help::patch_editor::ASSIGN_PATCH_WINDOW,
             |ui| {
                 let dialog = &mut self.patching.dialog;
@@ -528,7 +547,6 @@ impl ViewportApp {
                     is_unassign_clicked |= ui
                         .button(text_src::label(labels::common::UNASSIGN_U))
                         .clicked();
-                    is_close_clicked = ui.button(text_src::label(labels::common::CLOSE)).clicked();
                 });
                 let faces = Message::new(report::count::FACES).with("n", picked.len());
                 let status = match (picked.is_empty(), n_internal > 0) {
@@ -559,7 +577,7 @@ impl ViewportApp {
         if is_unassign_clicked {
             self.unassign_faces(&picked);
         }
-        if is_close_clicked {
+        if !is_open {
             self.close_assign_window();
         }
     }
@@ -697,7 +715,11 @@ impl ViewportApp {
 
     /// The "New group…" window: a name field (`Enter` or Assign) and Cancel. The new group
     /// takes the patches it was opened for, as one undo step with the faces just picked.
-    pub(super) fn show_new_group_window(&mut self, ctx: &egui::Context) {
+    pub(super) fn show_new_group_window(
+        &mut self,
+        ctx: &egui::Context,
+        dock: Option<&mut egui::Ui>,
+    ) {
         let Some(window) = &mut self.patching.new_group else {
             return;
         };
@@ -708,13 +730,14 @@ impl ViewportApp {
         let mut is_open = true;
         let mut is_assigned = false;
         let mut is_cancelled = false;
-        egui::Window::new(text_src::label(labels::patches::NEW_GROUP))
-            .id(egui::Id::new("new_group_window"))
-            .open(&mut is_open)
-            .collapsible(false)
-            .resizable(true)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(ctx, |ui| {
+        super::side_panel::dialog_frame(
+            ctx,
+            dock,
+            text_src::label(labels::patches::NEW_GROUP),
+            egui::Id::new("new_group_window"),
+            &mut is_open,
+            egui::Align2::CENTER_CENTER,
+            |ui| {
                 crate::ui::help::window_area(ui, text_src::help::patch_editor::NEW_GROUP_WINDOW);
                 ui.horizontal(|ui| {
                     ui.label(text_src::label(labels::common::NAME));
@@ -747,7 +770,8 @@ impl ViewportApp {
                         .clicked();
                     is_cancelled = ui.button(text_src::label(labels::common::CANCEL)).clicked();
                 });
-            });
+            },
+        );
         if !is_open || is_cancelled {
             self.patching.new_group = None;
             self.history.release_held_selection(&self.selection);
@@ -806,10 +830,14 @@ impl ViewportApp {
                     .expect("not empty"),
             )
             .with("group", group);
-        if self.apply_edit(
-            Message::new(status::step::ASSIGN_GROUP).with("group", group),
-            commands,
-        ) {
+        let label = Message::new(status::step::ASSIGN_GROUP).with("group", group);
+        let is_done = if self.has_step_tree {
+            let (patches, group) = (patches.to_vec(), group.to_string());
+            self.take_mark(label, Mark::Group { patches, group })
+        } else {
+            self.apply_edit(label, commands)
+        };
+        if is_done {
             self.notices.post(Severity::Note, text);
         }
     }
@@ -868,10 +896,13 @@ impl ViewportApp {
                 };
                 let name = name.to_string();
                 let commands = commands_to_delete_patch(&document.model, &name);
-                if self.apply_edit(
-                    Message::new(status::step::DELETE_PATCH).with("name", &name),
-                    commands,
-                ) {
+                let label = Message::new(status::step::DELETE_PATCH).with("name", &name);
+                let is_done = if self.has_step_tree {
+                    self.take_mark(label, Mark::DeletePatch(name.clone()))
+                } else {
+                    self.apply_edit(label, commands)
+                };
+                if is_done {
                     let default = self
                         .document
                         .as_ref()
@@ -999,6 +1030,13 @@ impl ViewportApp {
                 return;
             }
         };
+        let mark = Mark::EditPatch {
+            patch: editor.original.clone(),
+            name: name.clone(),
+            patch_type: patch_type.clone(),
+            groups: editor.groups.chosen(),
+            couples_partner: editor.does_couple_partner,
+        };
         let result = match &editor.original {
             Some(original) => commands_to_edit_patch(
                 &document.model,
@@ -1030,7 +1068,12 @@ impl ViewportApp {
         };
         match result {
             Ok((label, commands, notes)) => {
-                if self.apply_edit(label, commands) {
+                let is_done = if self.has_step_tree {
+                    self.take_mark(label, mark)
+                } else {
+                    self.apply_edit(label, commands)
+                };
+                if is_done {
                     self.patching.editor = None;
                     if let TargetChoice::Existing(target) = &self.patching.dialog.target
                         && editor.original.as_ref() == Some(target)
@@ -1054,29 +1097,36 @@ impl ViewportApp {
         let (Some(editor), Some(document)) = (&mut self.patching.editor, &self.document) else {
             return;
         };
-        let model = &document.model;
-        let own = editor.original.as_deref().and_then(|n| model.patch(n));
-        let partner = model.patch(editor.patch_type.neighbour.trim());
-        let start = editor
-            .patch_type
-            .patch_type()
-            .ok()
-            .and_then(|t| t.transform().cloned())
-            .unwrap_or_default();
-        let found = match (own, partner) {
-            (Some(own), Some(partner)) => {
-                dialects::openfoam14::coupled_checks::worked_out_transform(
-                    model, own, partner, &start,
-                )
-            }
-            _ => None,
-        };
-        match found {
-            Some(transform) => editor.patch_type.set_transform(&transform),
-            None => self.notices.post(
-                Severity::Note,
-                Message::new(report::patches::BOTH_PATCHES_NEED_FACES),
-            ),
+        let own = editor.original.as_deref();
+        let problem = worked_out(&document.model, own, &mut editor.patch_type);
+        if let Some(problem) = problem {
+            self.notices.post(Severity::Note, problem);
         }
+    }
+}
+
+/// Fills the transform OpenFOAM 14 finds between patch `own` and the neighbour of `fields`
+/// into `fields`; what to say if it finds none.
+pub(super) fn worked_out(
+    model: &BlockMeshModel,
+    own: Option<&str>,
+    fields: &mut TypeFields,
+) -> Option<Message<ReportId>> {
+    let (own, partner) = (
+        own.and_then(|name| model.patch(name)),
+        model.patch(fields.neighbour.trim()),
+    );
+    let start = (fields.patch_type().ok())
+        .and_then(|t| t.transform().cloned())
+        .unwrap_or_default();
+    let found = own.zip(partner).and_then(|(own, partner)| {
+        dialects::openfoam14::coupled_checks::worked_out_transform(model, own, partner, &start)
+    });
+    match found {
+        Some(transform) => {
+            fields.set_transform(&transform);
+            None
+        }
+        None => Some(Message::new(report::patches::BOTH_PATCHES_NEED_FACES)),
     }
 }

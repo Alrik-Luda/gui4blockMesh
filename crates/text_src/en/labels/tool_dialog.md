@@ -26,6 +26,9 @@ Snap while Ctrl is held:
 ## absolute_pivot_position
 Absolute (pivot position)
 
+## pivot_to_origin
+Move to origin
+
 ## relative_move
 Δ Relative move
 
@@ -34,3 +37,9 @@ Grid: {step} {unit}
 
 ## lock
 Lock: {lock}
+
+## local_coordinates
+Local coordinates
+
+## lock_local
+{lock} · local

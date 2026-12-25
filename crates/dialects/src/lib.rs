@@ -83,6 +83,10 @@ pub enum IssueKind {
     /// The cells on the two sides of a face shared by two blocks differ in size by more
     /// than a factor of 2.
     CellSizeJump,
+    /// A `symmetryPlane` patch whose faces do not lie in one plane.
+    SymmetryPlaneNotPlanar,
+    /// Cells longer than wide by more than checkMesh accepts (1000).
+    HighAspectRatio,
 }
 
 /// One finding of the pre-export check.
@@ -155,6 +159,13 @@ pub struct ExportOptions {
     pub keeps_loose_geometry: bool,
     /// Significant digits of written coordinates; `None` for the default (12).
     pub significant_digits: Option<u32>,
+    /// True to work every expression out and write numbers only, with no variables at the
+    /// top; false (the default) to write the variables and use them through `$` and `#calc`.
+    pub evaluates_expressions: bool,
+    /// True to leave out every comment gui4blockMesh writes for itself (loose geometry,
+    /// relations, locks, anchors, references and the list of the variables), for a file that
+    /// is handed on; false (the default) to keep them.
+    pub leaves_comments_out: bool,
 }
 
 /// The result of an export.

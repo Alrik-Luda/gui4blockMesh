@@ -11,8 +11,9 @@ use crate::input::shortcuts::InputAction;
 use crate::project::{prepare_export, resolved_path, short_path, write_companions, write_export};
 use crate::reports::severity_colour;
 use crate::ui::file_dialog::{FileDialog, FileDialogOutcome, FileDialogPurpose};
+use crate::ui::help::HelpHover;
 use crate::ui::welcome::{WelcomeChoice, WelcomeContent, show_welcome};
-use text_src::{Message, ReportId, labels, report, status};
+use text_src::{Message, ReportId, help, labels, report, status};
 
 /// Width of the export dialog, in points.
 const EXPORT_DIALOG_WIDTH: f32 = 540.0;
@@ -32,6 +33,12 @@ enum ExportChoice {
     /// Keep the loose edges and faces as comments (true) or leave them out (false); the
     /// text is prepared again.
     KeepLooseGeometry(bool),
+    /// Write numbers only, without variables (true), or the variables and their uses
+    /// (false); the text is prepared again.
+    EvaluateExpressions(bool),
+    /// Leave the program's own comments out (true) or write them (false); the text is
+    /// prepared again.
+    LeaveCommentsOut(bool),
 }
 
 impl ViewportApp {
@@ -50,7 +57,7 @@ impl ViewportApp {
         let Some(document) = &self.document else {
             return;
         };
-        match prepare_export(document, &target, &options) {
+        match prepare_export(document, &target, &options, self.history.steps()) {
             Ok(preview) => {
                 self.reports
                     .replace_source(ReportSource::Check, preview.reports.clone());
@@ -300,7 +307,10 @@ impl ViewportApp {
                     text_src::label(labels::export::BLOCKMESH_WILL_PROBABLY_STOP_ON),
                 );
             }
-            if preview.has_parametric_expressions {
+            // Kept variables are written back; only evaluated expressions need the warning.
+            if preview.has_parametric_expressions
+                && (preview.evaluates_expressions || preview.n_variables == 0)
+            {
                 let message_id = if preview.does_replace_file {
                     status::window::export::PARAMETRIC_BACKUP
                 } else {
@@ -311,8 +321,66 @@ impl ViewportApp {
                     Message::new(message_id).resolve(),
                 );
             }
+            if preview.n_variables > 0 {
+                let mut evaluates = preview.evaluates_expressions;
+                let label = Message::new(status::window::export::EVALUATE_EXPRESSIONS)
+                    .with_text(
+                        "variables",
+                        Message::new(report::count::VARIABLES).with("n", preview.n_variables),
+                    )
+                    .resolve();
+                if ui
+                    .checkbox(&mut evaluates, label)
+                    .help(help::export::EVALUATE_EXPRESSIONS)
+                    .changed()
+                {
+                    choice = Some(ExportChoice::EvaluateExpressions(evaluates));
+                }
+                let is_open_file = self
+                    .document
+                    .as_ref()
+                    .is_some_and(|d| d.path == preview.target);
+                if preview.evaluates_expressions && is_open_file {
+                    ui.colored_label(
+                        severity_colour(ui.visuals(), Severity::Warning),
+                        text_src::label(labels::export::VARIABLES_LEAVE_THE_FILE),
+                    );
+                }
+            }
             let n_loose = preview.n_loose_edges + preview.n_loose_faces;
-            if n_loose > 0 {
+            if preview.n_steps + n_loose + n_relations + n_locks > 0 {
+                let mut leaves_out = preview.leaves_comments_out;
+                let label = text_src::label(labels::export::LEAVE_COMMENTS_OUT);
+                if ui
+                    .checkbox(&mut leaves_out, label)
+                    .help(help::export::LEAVE_COMMENTS_OUT)
+                    .changed()
+                {
+                    choice = Some(ExportChoice::LeaveCommentsOut(leaves_out));
+                }
+                let is_open_file = self
+                    .document
+                    .as_ref()
+                    .is_some_and(|d| d.path == preview.target);
+                if preview.leaves_comments_out && is_open_file {
+                    ui.colored_label(
+                        severity_colour(ui.visuals(), Severity::Warning),
+                        text_src::label(labels::export::COMMENTS_LEAVE_THE_FILE),
+                    );
+                }
+            }
+            if preview.n_steps > 0 && !preview.leaves_comments_out {
+                ui.label(
+                    egui::RichText::new(
+                        Message::new(status::window::export::STEPS_KEPT)
+                            .with("n", preview.n_steps)
+                            .resolve(),
+                    )
+                    .small()
+                    .weak(),
+                );
+            }
+            if n_loose > 0 && !preview.leaves_comments_out {
                 let mut keeps = preview.keeps_loose_geometry;
                 let edges =
                     Message::new(report::count::LOOSE_EDGES).with("n", preview.n_loose_edges);
@@ -339,7 +407,7 @@ impl ViewportApp {
                     .weak(),
                 );
             }
-            if n_relations + n_locks > 0 {
+            if n_relations + n_locks > 0 && !preview.leaves_comments_out {
                 ui.label(
                     egui::RichText::new(
                         Message::new(status::window::export::RELATIONS_KEPT)
@@ -386,15 +454,33 @@ impl ViewportApp {
             choice = Some(ExportChoice::Cancel);
         }
         match choice {
-            Some(ExportChoice::Export) => self.finish_export(),
+            Some(ExportChoice::Export) => {
+                self.evaluates_expressions = None;
+                self.exports_without_comments = None;
+                self.finish_export();
+            }
             Some(ExportChoice::ChangeTarget) => {
                 let target = preview.target.clone();
                 self.export_preview = None;
                 self.file_dialog = Some(FileDialog::for_exporting(&target));
             }
-            Some(ExportChoice::Cancel) => self.export_preview = None,
+            Some(ExportChoice::Cancel) => {
+                self.evaluates_expressions = None;
+                self.exports_without_comments = None;
+                self.export_preview = None;
+            }
             Some(ExportChoice::KeepLooseGeometry(keeps)) => {
                 self.keeps_loose_geometry = keeps;
+                let target = preview.target.clone();
+                self.begin_export(Some(target));
+            }
+            Some(ExportChoice::LeaveCommentsOut(leaves_out)) => {
+                self.exports_without_comments = Some(leaves_out);
+                let target = preview.target.clone();
+                self.begin_export(Some(target));
+            }
+            Some(ExportChoice::EvaluateExpressions(evaluates)) => {
+                self.evaluates_expressions = Some(evaluates);
                 let target = preview.target.clone();
                 self.begin_export(Some(target));
             }

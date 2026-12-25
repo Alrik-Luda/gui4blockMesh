@@ -1,4 +1,4 @@
-//! Grading layouts worked out for the Edit block window: cells refined toward
+//! Grading layouts worked out for the block editor: cells refined toward
 //! one wall or both, with a given first cell and a smooth step into a uniform core.
 
 use mesh_model::{GradingEntry, GradingSegment};

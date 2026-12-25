@@ -37,3 +37,6 @@ Import
 
 ## group_header
 {severity} [{source}] {message}  (+{n_similar} similar)
+
+## show_dismissed
+Show dismissed ({n})

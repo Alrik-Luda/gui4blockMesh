@@ -6,6 +6,14 @@ Tips, hints and documentation of the reports panel.
 title: A notice
 tip: Click to close
 
+## dismiss
+title: Dismiss a report
+tip: Dismiss: hide this report (or this group) in this project until its problem is solved and comes back
+
+## show_dismissed
+title: Show dismissed
+tip: Bring the dismissed reports back into the list
+
 ## filter_severity
 title: Errors, Warnings, Notes
 tip: Show or hide these reports
@@ -29,5 +37,13 @@ the next, patch problems, coupled patches that don't match, and edge shapes bloc
 use.
 
 Click a report to select its element and bring it into view. The buttons at the top show or
-hide each kind of report. Short notices about what was just done, such as "Opened …", appear
+hide each kind of report.
+
+Reports go away by themselves once their problem is solved: the checks run again after
+every edit, a report about an element leaves when the element is gone, and a save that
+failed is forgotten once the next one works. The × in front of a report (or a group)
+dismisses it: it leaves the list and the counts in this project, and stays dismissed when it
+is found again, also after the project is opened again. Once the problem is solved its
+dismissal is forgotten, so if it comes back it is shown again. Show dismissed at the end of
+the list brings the dismissed reports back. Short notices about what was just done, such as "Opened …", appear
 over the viewport; click one to close it.

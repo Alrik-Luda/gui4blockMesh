@@ -7,7 +7,7 @@
 //!   an opaque [`GeometryShape::External`] entry, so it is written back unchanged.
 //! - [`Surface`] is an entry as the viewport shows it: one of OpenFOAM 14's searchable shapes
 //!   or the triangles of a surface file ([`TriSurface`]), in metres. The dialect says what an
-//!   entry asks for ([`SurfaceSpec`]); [`read_surface_file`] reads STL (ASCII and binary) and
+//!   entry asks for ([`SurfaceSpec`]); [`read_surface_bytes`] reads STL (ASCII and binary) and
 //!   OBJ files.
 //! - [`SurfaceIndex`] makes a triangulated surface quick to ask about (the triangle a ray
 //!   meets, the nearest point) and knows its feature edges and corners; [`Surface::nearest`]
@@ -43,7 +43,7 @@ pub use stl::{binary_stl_bytes, read_stl};
 pub use surface::{SpecProblem, Surface, SurfaceSpec};
 pub use surface_file::{
     READABLE_EXTENSIONS, SurfaceFile, SurfaceFileError, SurfaceFormat, read_surface_bytes,
-    read_surface_file,
+    readable_extension,
 };
 pub use tessellate::{FACETS_AROUND, axes_across};
 pub use tri_surface::{PointMerger, TriSurface};

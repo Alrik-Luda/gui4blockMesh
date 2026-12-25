@@ -53,6 +53,15 @@ two points or two edges, and the edge to mirror about
 ## takes_arcs_or_point
 two or more arcs, or arcs and a point
 
+## takes_two_points
+two points
+
+## takes_points_and_plane
+one or more points and a reference plane
+
+## plane_missing
+reference plane {plane} does not exist
+
 ## takes_point_and_edge
 a point and a straight edge or an arc
 
@@ -168,3 +177,35 @@ Pick points that are not anchored yet first.
 
 ## nothing_to_release
 Pick anchored points first.
+
+## takes_straight_edges_or_arcs
+two or more straight edges or arcs
+
+## takes_one_face
+one face
+
+## takes_faces
+two or more faces
+
+## takes_two_faces
+two faces
+
+## face_not_closed
+face {face} has fewer than three corners
+
+## face_named_twice
+a face is named twice
+
+## face_projected
+face {face} has an edge projected onto geometry, whose surface is known only after blockMesh has run
+
+## face_too_stretched
+face {face} would stretch to {ratio}:1, past the limit of {limit}:1
+
+## face_too_pinched
+face {face} would close to a corner of {angle}°, under the limit of {limit}°
+
+## stops_edit_because
+count: n
+one: {names} stops this edit: {reasons}. The limits for how far an area relation may reshape a face are under Preferences > Editing.
+other: {names} stop this edit: {reasons}. The limits for how far an area relation may reshape a face are under Preferences > Editing.

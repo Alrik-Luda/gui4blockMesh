@@ -21,7 +21,7 @@
 use crate::template::is_valid_name;
 
 /// The keys a field may have. Any other `word: text` line under a heading is body text.
-pub const FIELD_KEYS: [&str; 6] = ["title", "tip", "hint", "count", "one", "other"];
+pub const FIELD_KEYS: [&str; 7] = ["title", "tip", "hint", "needs", "count", "one", "other"];
 
 /// One entry of a text file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

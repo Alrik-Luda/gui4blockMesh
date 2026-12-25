@@ -8,9 +8,6 @@ edge grading
 ## region
 region
 
-## depth
-depth
-
 ## refine_with_first_cell
 refine with first cell
 

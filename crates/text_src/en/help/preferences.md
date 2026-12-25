@@ -28,7 +28,7 @@ hint: "As the dictionary has it" shows the dictionary's own unit when it names o
 tip: The scale the dictionary gets on export
 
 ## significant_digits
-tip: Digits kept of every written coordinate; relative, so small geometry keeps its detail in any unit
+tip: Digits kept of every written coordinate, counted from the size of the whole model, so small geometry keeps its detail in any unit and leftover rounding (such as 0.00000000000000287) is written as 0
 
 ## interface_size
 tip: The size of the whole interface: text, menus, windows, panels and the regions and patches legend
@@ -48,11 +48,20 @@ tip: A point you type or snap into place is anchored: relations never move it, o
 ## check_while_dragging
 tip: Off: the check runs when the drag ends (faster on big models)
 
+## typed_tool_values
+tip: On: a value typed in the move, rotate or scale dialog applies when you leave its field. Off: typed values wait until Apply, the next stop for Tab after the last field
+
 ## cells_of_new_block
 tip: Per direction, where no neighbouring block decides
 
 ## relation_conflicts
 tip: When the relations between edges cannot give way to an edit. A broken relation is removed (undo brings it back), and the notice names it. Locks never break.
+
+## face_aspect_ratio_limit
+tip: How far an area relation (fixed, equal or ratio of areas) may stretch a face to keep its area: the mean length of one pair of opposite sides over the other's. An edit that would stretch a face further is refused, and the notice says which face; a face already past the limit may stay so
+
+## face_corner_angle_limit
+tip: How far an area relation may close a corner of a face to keep its area. An edit that would close a corner further is refused, and the notice says which face; a face already past the limit may stay so
 
 ## window
 title: Preferences
@@ -80,3 +89,9 @@ always your own.
 
 While there are changes that are not exported, they are autosaved at the interval set on the
 General page, and once more on closing; see the [[help::recovery::WINDOW|recovery dialog]].
+
+## variables_on_export
+tip: Write the dictionary with its variables and expressions, or with every expression worked out to a number. The Export dialog starts with this and can differ for one export
+
+## comments_on_export
+tip: Keep the steps, relations, locks and loose geometry in the dictionary as comments, or write a clean one without them. The Export dialog starts with this and can differ for one export

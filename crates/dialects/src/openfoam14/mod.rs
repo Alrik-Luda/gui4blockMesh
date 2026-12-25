@@ -10,13 +10,15 @@ mod check;
 pub mod coupled_checks;
 mod format;
 pub use format::{
-    KNOWN_UNITS, SIGNIFICANT_DIGITS_RANGE, is_valid_word, metres_per_unit, unit_display_name,
+    KNOWN_UNITS, SIGNIFICANT_DIGITS_RANGE, exact, is_valid_word, metres_per_unit, unit_display_name,
 };
 mod geometry_specs;
 pub use geometry_specs::{SHOWN_GEOMETRY_TYPES, surface_spec};
 mod grading_checks;
 pub mod non_conformal;
+mod quality_checks;
 mod relation_comments;
+mod variables;
 pub use grading_checks::{CELL_SIZE_JUMP_FACTOR, STEEP_GRADING_FACTOR, steepest_step};
 mod read;
 mod shared_edges;
@@ -59,7 +61,11 @@ pub(crate) struct WritableBlock {
 
 /// The start of every comment that keeps loose geometry in a written dictionary: the
 /// heading, `// gui4blockMesh loose-edge (3 7)` and `// gui4blockMesh loose-face (3 7 8 9)`.
-pub(crate) const LOOSE_GEOMETRY_MARKER: &str = "// gui4blockMesh";
+pub(crate) const LOOSE_GEOMETRY_MARKER: &str = PROGRAM_COMMENT;
+
+/// The start of every comment gui4blockMesh writes for itself; blockMesh ignores them and the
+/// reader reads them back.
+pub const PROGRAM_COMMENT: &str = "// gui4blockMesh";
 
 /// Edges and faces that no written block uses, which a dictionary can keep only as comments.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -86,11 +92,34 @@ pub(crate) struct ExportPlan {
     pub(crate) vertices_with_unusable_name: Vec<VertexId>,
     /// Blocks that will be written, in file order.
     pub(crate) blocks: Vec<WritableBlock>,
+    /// The places in `blocks` of those at each point.
+    blocks_at: BTreeMap<VertexId, Vec<usize>>,
     /// True to keep loose geometry as marked comments.
     pub(crate) keeps_loose_geometry: bool,
+    /// True to write numbers only, no variables ([`ExportOptions::evaluates_expressions`]).
+    pub(crate) evaluates_expressions: bool,
+    /// True to leave the program's own comments out ([`ExportOptions::leaves_comments_out`]).
+    pub(crate) leaves_comments_out: bool,
 }
 
 impl ExportPlan {
+    /// The model's largest extent along x, y or z, in dictionary units: the size that sets
+    /// which lengths are too small to write (`format::with_digits`).
+    pub(crate) fn extent(&self, model: &BlockMeshModel) -> f64 {
+        let mut low = glam::DVec3::splat(f64::INFINITY);
+        let mut high = glam::DVec3::splat(f64::NEG_INFINITY);
+        for (_, vertex) in model.iter_vertices() {
+            low = low.min(vertex.world_position);
+            high = high.max(vertex.world_position);
+        }
+        let size = (high - low).max_element();
+        if size.is_finite() {
+            size / self.factor
+        } else {
+            0.0
+        }
+    }
+
     /// Builds the plan.
     ///
     /// # Errors
@@ -124,7 +153,7 @@ impl ExportPlan {
             vertex_labels.insert(*id, label);
         }
 
-        let blocks = model
+        let blocks: Vec<WritableBlock> = model
             .iter_blocks()
             .filter(|(_, block)| block.vertices.iter().all(|v| model.vertex(*v).is_some()))
             .map(|(id, block)| WritableBlock {
@@ -133,6 +162,13 @@ impl ExportPlan {
                 face_corners: HEX_FACE_CORNERS.map(|corners| corners.map(|i| block.vertices[i])),
             })
             .collect();
+        let mut blocks_at: BTreeMap<VertexId, Vec<usize>> = BTreeMap::new();
+        for (place, block) in blocks.iter().enumerate() {
+            let corners: BTreeSet<VertexId> = block.face_loops.iter().flatten().copied().collect();
+            for corner in corners {
+                blocks_at.entry(corner).or_default().push(place);
+            }
+        }
 
         Ok(Self {
             scaling,
@@ -141,7 +177,10 @@ impl ExportPlan {
             vertex_labels,
             vertices_with_unusable_name,
             blocks,
+            blocks_at,
             keeps_loose_geometry: options.keeps_loose_geometry,
+            evaluates_expressions: options.evaluates_expressions,
+            leaves_comments_out: options.leaves_comments_out,
         })
     }
 
@@ -201,7 +240,7 @@ impl ExportPlan {
     pub(crate) fn loop_labels(&self, loop_ids: &[VertexId]) -> String {
         let mut labels: Vec<&str> = loop_ids.iter().map(|v| self.label(*v)).collect();
         if loop_ids.len() == 3 {
-            let from_block = self.blocks.iter().find_map(|block| {
+            let from_block = self.blocks_at(loop_ids).find_map(|block| {
                 block
                     .face_loops
                     .iter()
@@ -225,12 +264,51 @@ impl ExportPlan {
         loop_ids.iter().all(|v| self.vertex_labels.contains_key(v))
     }
 
+    /// The written blocks at the first point of `loop_ids`.
+    fn blocks_at(&self, loop_ids: &[VertexId]) -> impl Iterator<Item = &WritableBlock> {
+        let places = loop_ids.first().and_then(|id| self.blocks_at.get(id));
+        (places.into_iter().flatten()).map(|place| &self.blocks[*place])
+    }
+
     /// How many written blocks have the given loop as one of their sides.
     pub(crate) fn count_blocks_using_loop(&self, loop_ids: &[VertexId]) -> usize {
-        self.blocks
-            .iter()
+        self.blocks_at(loop_ids)
             .filter(|b| b.face_loops.iter().any(|l| is_same_loop(l, loop_ids)))
             .count()
+    }
+}
+
+impl OpenFoam14 {
+    /// The entries of `model` as dictionary text, without the banner and unchecked: also for
+    /// a model without a block, which [`Dialect::write`] refuses. For text kept inside
+    /// comments; [`Dialect::read`] reads it back.
+    ///
+    /// # Errors
+    /// [`ExportError`] when the scaling is unsupported or invalid.
+    pub fn entries_text(
+        &self,
+        model: &BlockMeshModel,
+        options: &ExportOptions,
+    ) -> Result<String, ExportError> {
+        let plan = ExportPlan::build(model, options)?;
+        Ok(format::with_digits(
+            options.significant_digits,
+            plan.extent(model),
+            || write::render_entries(model, &plan),
+        ))
+    }
+
+    /// The label a written dictionary has for each point of `model`: its index, or its name.
+    pub fn point_labels(&self, model: &BlockMeshModel) -> BTreeMap<VertexId, String> {
+        ExportPlan::build(model, &ExportOptions::default())
+            .map(|plan| plan.vertex_labels)
+            .unwrap_or_default()
+    }
+
+    /// `text`, a written dictionary, with `lines` (comments) before its closing line.
+    pub fn with_comment_lines(&self, text: &str, lines: &str) -> String {
+        let body = text.strip_suffix(format::FOOTER).unwrap_or(text);
+        format!("{body}{lines}\n{}", format::FOOTER)
     }
 }
 
@@ -258,7 +336,9 @@ impl Dialect for OpenFoam14 {
             return Err(ExportError::NoBlocks);
         }
         let issues = check::collect_issues(model, &plan);
-        let text = format::with_digits(options.significant_digits, || write::render(model, &plan));
+        let text = format::with_digits(options.significant_digits, plan.extent(model), || {
+            write::render(model, &plan)
+        });
         let loose = plan.loose_geometry(model);
         let companion_files = non_conformal::render(&model.settings().non_conformal)
             .map(|text| CompanionFile {

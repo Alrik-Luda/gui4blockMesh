@@ -214,3 +214,11 @@ Sweep face {face} cannot be meshed: it is collapsed; sweep needs a face with fou
 ## unassigned_faces_to_default_faces
 {outer_faces} without a patch, going to blockMesh's automatic `defaultFaces` patch (type
 empty).
+
+## symmetry_plane_not_planar
+The symmetryPlane patch {patch} is not one plane, which blockMesh refuses; split it into
+planar patches, or make it a symmetry patch.
+
+## high_aspect_ratio
+Cells of block {block} are {ratio} times longer than wide, over the {limit} checkMesh accepts;
+less steep grading or more cells along their long side brings it down.

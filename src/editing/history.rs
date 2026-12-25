@@ -19,6 +19,7 @@
 
 use mesh_model::{BlockMeshModel, History, ModelCommand, StepError};
 
+use super::steps::{Step, StepTree};
 use crate::selection::Selection;
 use text_src::{Message, StatusId, status};
 
@@ -35,6 +36,11 @@ enum HistoryEntry {
         /// A selection change bundled with the edit (a right-click that picked the faces it
         /// acts on): the selection before and after, brought back by undo and redo.
         selection_change: Option<Box<(Selection, Selection)>>,
+        /// The step tree before and after.
+        trees: Box<(StepTree, StepTree)>,
+        /// The whole model before and after, for a step that made it again from the step
+        /// tree; `None` for one the model history holds as commands.
+        models: Option<Box<(BlockMeshModel, BlockMeshModel)>>,
     },
     /// The last selection change of a run: the selection before and after it.
     Selection {
@@ -80,6 +86,8 @@ pub struct EditHistory {
     limit: usize,
     /// The selection before a change that is held to be bundled with the next edit.
     held_before: Option<Selection>,
+    /// The steps the model was made with.
+    steps: StepTree,
 }
 
 impl HistoryEntry {
@@ -113,6 +121,7 @@ impl EditHistory {
             base_serial: 0,
             limit: project_storage::DEFAULT_HISTORY_LIMIT,
             held_before: None,
+            steps: StepTree::default(),
         }
     }
 
@@ -131,8 +140,10 @@ impl EditHistory {
     /// Forgets the oldest steps while there are more than the limit.
     fn trim_to_limit(&mut self) {
         while self.undo_entries.len() > self.limit {
-            if let HistoryEntry::Model { serial, .. } = self.undo_entries.remove(0) {
-                self.model_history.forget_oldest();
+            if let HistoryEntry::Model { serial, models, .. } = self.undo_entries.remove(0) {
+                if models.is_none() {
+                    self.model_history.forget_oldest();
+                }
                 self.base_serial = serial;
             }
         }
@@ -266,9 +277,73 @@ impl EditHistory {
         label: Message<StatusId>,
         commands: Vec<ModelCommand>,
     ) -> Result<(), StepError> {
+        self.execute_steps(model, selection, label, commands, Vec::new())
+    }
+
+    /// [`Self::execute`] of `commands` that carried out `new_steps` of the step tree. An edit
+    /// without steps starts the tree afresh from the model it leaves: it could not be done
+    /// again.
+    ///
+    /// # Errors
+    /// As [`Self::execute`].
+    pub fn execute_steps(
+        &mut self,
+        model: &mut BlockMeshModel,
+        selection: &mut Selection,
+        label: Message<StatusId>,
+        commands: Vec<ModelCommand>,
+        new_steps: Vec<Step>,
+    ) -> Result<(), StepError> {
         self.note_selection(selection);
+        let after = if new_steps.is_empty() {
+            StepTree::default()
+        } else {
+            self.steps.with_new(model, new_steps)
+        };
         self.model_history
             .execute(model, label.id().key(), commands)?;
+        self.push_model_entry(model, selection, label, after, None);
+        Ok(())
+    }
+
+    /// Takes `redone`, a changed step tree and the model its steps make ([`StepTree::redone`]):
+    /// `model` becomes that one, as one undoable step called `label`.
+    pub fn carry_out_again(
+        &mut self,
+        model: &mut BlockMeshModel,
+        selection: &mut Selection,
+        label: Message<StatusId>,
+        redone: (StepTree, BlockMeshModel),
+    ) {
+        self.note_selection(selection);
+        let (after, made) = redone;
+        let before = std::mem::replace(model, made);
+        self.model_history.forget_redo();
+        let models = Some(Box::new((before, model.clone())));
+        self.push_model_entry(model, selection, label, after, models);
+    }
+
+    /// Takes over the steps read with the model from its file.
+    pub fn start_with_steps(&mut self, steps: StepTree) {
+        self.steps = steps;
+    }
+
+    /// The steps the model was made with.
+    pub fn steps(&self) -> &StepTree {
+        &self.steps
+    }
+
+    /// Notes a model edit just done: its undo entry, the step tree `after` it, and the
+    /// selection with what it still has.
+    fn push_model_entry(
+        &mut self,
+        model: &BlockMeshModel,
+        selection: &mut Selection,
+        label: Message<StatusId>,
+        after: StepTree,
+        models: Option<Box<(BlockMeshModel, BlockMeshModel)>>,
+    ) {
+        let before = std::mem::replace(&mut self.steps, after.clone());
         self.redo_entries.clear();
         let held_before = self.held_before.take();
         self.settle_selection(model, selection);
@@ -276,15 +351,19 @@ impl EditHistory {
             serial: self.next_serial,
             label,
             selection_change: held_before.map(|before| Box::new((before, selection.clone()))),
+            trees: Box::new((before, after)),
+            models,
         });
         self.next_serial += 1;
         self.is_selection_run_open = false;
-        Ok(())
     }
 
-    /// Keeps only selected points that still exist and records the result as seen.
+    /// Keeps only selected points and reference planes and axes that still exist, and
+    /// records the result as seen.
     fn settle_selection(&mut self, model: &BlockMeshModel, selection: &mut Selection) {
         selection.retain_points(|point| model.vertex(point).is_some());
+        let references = &model.settings().references;
+        selection.retain_references(|name| references.iter().any(|r| r.name == name));
         self.recorded_selection = selection.clone();
     }
 
@@ -314,11 +393,20 @@ impl EditHistory {
         self.is_selection_run_open = false;
         let outcome = match &entry {
             HistoryEntry::Model {
-                selection_change, ..
+                selection_change,
+                trees,
+                models,
+                ..
             } => {
-                self.model_history
-                    .undo(model)
-                    .expect("each model entry has a model step");
+                match models {
+                    Some(models) => *model = models.0.clone(),
+                    None => {
+                        self.model_history
+                            .undo(model)
+                            .expect("each model entry has a model step");
+                    }
+                }
+                self.steps = trees.0.clone();
                 let label = entry.label();
                 if let Some(change) = selection_change {
                     *selection = change.0.clone();
@@ -352,11 +440,20 @@ impl EditHistory {
         self.is_selection_run_open = false;
         let outcome = match &entry {
             HistoryEntry::Model {
-                selection_change, ..
+                selection_change,
+                trees,
+                models,
+                ..
             } => {
-                self.model_history
-                    .redo(model)
-                    .expect("each undone model entry has an undone model step");
+                match models {
+                    Some(models) => *model = models.1.clone(),
+                    None => {
+                        self.model_history
+                            .redo(model)
+                            .expect("each undone model entry has an undone model step");
+                    }
+                }
+                self.steps = trees.1.clone();
                 let label = entry.label();
                 if let Some(change) = selection_change {
                     *selection = change.1.clone();

@@ -46,16 +46,18 @@ pub fn merge_point_into(
     };
     // Faces that collapse to an edge, or would double a face already there, go first, out
     // of their patches; done before the corners change, so undoing never meets a double.
-    let going: Vec<FaceId> = scratch
-        .iter_faces()
+    let faces_of = |point: VertexId| -> Vec<(FaceId, &mesh_model::Face)> {
+        (scratch.faces_at(point).into_iter())
+            .filter_map(|id| Some((id, scratch.face(id)?)))
+            .collect()
+    };
+    let of_target = faces_of(target);
+    let going: Vec<FaceId> = (faces_of(old).into_iter())
         .filter(|(id, f)| {
-            if !f.vertices.contains(&old) {
-                return false;
-            }
             let key = swapped_key(f);
             key.len() < 3
-                || scratch.iter_faces().any(|(other, g)| {
-                    other != *id && !g.vertices.contains(&old) && element_key(&g.vertices) == key
+                || of_target.iter().any(|(other, g)| {
+                    other != id && !g.vertices.contains(&old) && element_key(&g.vertices) == key
                 })
         })
         .map(|(id, _)| id)
@@ -69,11 +71,11 @@ pub fn merge_point_into(
         }
         commands.push(ModelCommand::RemoveFace { id: *face });
     }
-    let replacing = {
-        let mut preview = scratch.clone();
-        apply_to_scratch(&mut preview, &commands)?;
-        commands_to_replace_vertex(&preview, old, target)
-    };
+    let mut inverses = Vec::new();
+    for command in &commands {
+        inverses.push(command.apply(scratch).map_err(|error| error.message())?);
+    }
+    let replacing = commands_to_replace_vertex(scratch, old, target);
     let flattened = replacing.iter().any(|command| match command {
         ModelCommand::SetBlock { block, .. } => {
             block.vertices.iter().collect::<BTreeSet<_>>().len() < 6
@@ -81,9 +83,11 @@ pub fn merge_point_into(
         _ => false,
     });
     if flattened {
+        for inverse in inverses.iter().rev() {
+            inverse.apply(scratch).map_err(|error| error.message())?;
+        }
         return Err(Message::new(report::merge::BLOCK_WOULD_COLLAPSE));
     }
-    apply_to_scratch(scratch, &commands)?;
     apply_to_scratch(scratch, &replacing)?;
     commands.extend(replacing);
     let removal = commands_to_remove_vertex(scratch, old);
@@ -103,9 +107,20 @@ pub fn commands_to_merge_coincident(
     moved: &BTreeSet<VertexId>,
     tolerance: f64,
 ) -> Result<Merge, Message<ReportId>> {
-    let mut scratch = model.clone();
+    merge_coincident_on(&mut model.clone(), moved, tolerance)
+}
+
+/// [`commands_to_merge_coincident`] on `scratch`, which has the merge afterwards.
+///
+/// # Errors
+/// As [`commands_to_merge_coincident`]; `scratch` may have part of the merge then.
+pub fn merge_coincident_on(
+    scratch: &mut BlockMeshModel,
+    moved: &BTreeSet<VertexId>,
+    tolerance: f64,
+) -> Result<Merge, Message<ReportId>> {
     let mut merge = Merge::default();
-    let stationary: Vec<(VertexId, glam::DVec3)> = model
+    let stationary: Vec<(VertexId, glam::DVec3)> = scratch
         .iter_vertices()
         .filter(|(id, _)| !moved.contains(id))
         .map(|(id, v)| (id, v.world_position))
@@ -122,7 +137,7 @@ pub fn commands_to_merge_coincident(
         };
         merge
             .commands
-            .extend(merge_point_into(&mut scratch, *id, target)?);
+            .extend(merge_point_into(scratch, *id, target)?);
         merge.pairs.push((*id, target));
     }
     Ok(merge)

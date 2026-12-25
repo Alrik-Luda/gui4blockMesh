@@ -1,4 +1,4 @@
-//! The Edit block window: the cell count and grading of each
+//! The block editor: the cell count and grading of each
 //! direction of one block, and the marks of its directions on the block.
 //!
 //! A direction is graded with one expansion ratio, in segments (blockMesh's multi-grading
@@ -9,7 +9,11 @@
 //! to every block that shares an edge with it (`block_changes`), and Apply makes all of it
 //! one undo step.
 
+use std::collections::BTreeMap;
+
+use crate::editing::variables::{cell_links, command_to_link_cells};
 use crate::ui::help::HelpHover;
+use crate::ui::number_field::NumberField;
 use glam::DVec3;
 use mesh_model::{
     Block, BlockId, BlockMeshModel, GradingEntry, GradingSegment, HEX_EDGE_CORNERS, ModelCommand,
@@ -20,9 +24,9 @@ use super::ViewportApp;
 use super::tool_dialog::field_text;
 use crate::editing::blocks::block_changes;
 use crate::editing::edges::edge_changes;
-use crate::editing::extrude::{ExtrudedCorner, commands_to_set_depth, current_depth};
 use crate::editing::grading::{Walls, wall_layout};
 use crate::editing::regions::region_name_problem;
+use crate::editing::steps::StepValue;
 use crate::reports::severity_colour;
 use crate::selection::{ElementKind, element_key};
 use crate::viewport::camera::CameraState;
@@ -31,9 +35,9 @@ use diagnostics::Severity;
 use dialects::openfoam14::{STEEP_GRADING_FACTOR, steepest_step};
 use text_src::{HelpMessage, Message, ReportId, help, labels, report, status};
 
-/// The most cells the Edit block window takes in one direction.
-const MAX_CELLS: u32 = 100_000;
-/// The smallest and largest expansion ratio the Edit block window takes.
+/// The most cells the block editor takes in one direction.
+pub(super) const MAX_CELLS: u32 = 100_000;
+/// The smallest and largest expansion ratio the block editor takes.
 const RATIO_RANGE: std::ops::RangeInclusive<f64> = 0.001..=1000.0;
 /// The smallest and largest length or cell share of a segment (blockMesh scales the shares
 /// of a direction to add up to 1).
@@ -91,7 +95,7 @@ impl DirectionGrading {
         match self {
             DirectionGrading::Ratio(ratio) if (ratio - 1.0).abs() <= 1e-12 => String::new(),
             DirectionGrading::Ratio(ratio) => Message::new(status::window::edit_block::RATIO)
-                .with("ratio", size_text(*ratio))
+                .with("ratio", text_src::numbers::significant(*ratio, 4))
                 .resolve(),
             DirectionGrading::Segments(segments) => Message::new(report::count::SEGMENTS)
                 .with("n", segments.len())
@@ -103,7 +107,7 @@ impl DirectionGrading {
     }
 }
 
-/// The Edit block window: the block it edits, and its counts and grading as typed.
+/// The block editor: the block it edits, and its counts and grading as typed.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct BlockWindow {
     /// The block.
@@ -112,6 +116,10 @@ pub(super) struct BlockWindow {
     pub(super) counts: [u32; 3],
     /// The counts when the editor opened.
     opening_counts: [u32; 3],
+    /// The expressions of variables that give the counts, as edited.
+    pub(super) links: [Option<String>; 3],
+    /// Those when the editor opened.
+    pub(super) opening_links: [Option<String>; 3],
     /// The grading of x1, x2 and x3 as edited.
     pub(super) gradings: [DirectionGrading; 3],
     /// The gradings when the window opened: only changed ones are applied (and carried
@@ -120,9 +128,6 @@ pub(super) struct BlockWindow {
     /// The first cell of each direction's wall presets, in the display unit; 0 until the
     /// window first shows it (a tenth of a uniform cell then).
     pub(super) wall_cells: [f64; 3],
-    /// The extrusion that made the block, while the window is open on it: its depth can be
-    /// typed here.
-    pub(super) extrusion: Option<ExtrusionDepth>,
     /// True while the directions are shown edge by edge (the "edge grading" toggle).
     pub(super) is_edge_grading: bool,
     /// The grading of each of the 12 edges as edited (applied only with the toggle on).
@@ -137,19 +142,10 @@ pub(super) struct BlockWindow {
     opening_region: Option<String>,
 }
 
-/// An extrusion whose depth the Edit block window offers to change.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct ExtrusionDepth {
-    /// The corners of the extruded faces with their copies on the outer faces.
-    pub(super) copies: Vec<ExtrudedCorner>,
-    /// The depth as typed, in the display unit (the depth as it stands while the field is
-    /// not in use, so an undo shows too).
-    pub(super) typed: f64,
-}
-
 impl BlockWindow {
-    /// The window on `block` (with id `id`) as it is.
-    pub(super) fn of(id: BlockId, block: &Block) -> Self {
+    /// The window on `block` (with id `id`) of `model` as it is.
+    pub(super) fn of(model: &BlockMeshModel, id: BlockId, block: &Block) -> Self {
+        let links = cell_links(model, id);
         let entries = block.grading.edge_entries();
         let gradings: [DirectionGrading; 3] = std::array::from_fn(|direction| {
             DirectionGrading::of(&entries[direction * 4..direction * 4 + 4])
@@ -160,11 +156,12 @@ impl BlockWindow {
             block: id,
             counts: block.cells,
             opening_counts: block.cells,
+            opening_links: links.clone(),
+            links,
             opening_gradings: gradings.clone(),
             is_edge_grading: gradings.contains(&DirectionGrading::EdgeByEdge),
             gradings,
             wall_cells: [0.0; 3],
-            extrusion: None,
             opening_edge_gradings: edge_gradings.clone(),
             edge_gradings,
             edge_wall_cells: [0.0; 12],
@@ -206,22 +203,38 @@ impl BlockWindow {
     }
 
     /// True while nothing is edited: counts, gradings and region as the editor opened with
-    /// them. The preset fields, the extrusion depth and the edge grading toggle do not count.
+    /// them. The preset fields and the edge grading toggle do not count.
     pub(super) fn is_untouched(&self) -> bool {
         self.counts == self.opening_counts
+            && self.links == self.opening_links
             && self.gradings == self.opening_gradings
             && self.edge_gradings == self.opening_edge_gradings
             && self.typed_region() == self.opening_region
     }
 
     /// Takes over from `old`, the editor on the same block before it was filled from the
-    /// model again, what is typed outside the edits: the preset fields, the extrusion and the
-    /// edge grading toggle.
+    /// model again, what is typed outside the edits: the preset fields and the edge grading
+    /// toggle.
     pub(super) fn keep_typing_of(&mut self, old: &Self) {
         self.wall_cells = old.wall_cells;
         self.edge_wall_cells = old.edge_wall_cells;
-        self.extrusion = old.extrusion.clone();
         self.set_edge_grading(old.is_edge_grading);
+    }
+
+    /// The count of direction `d` with its expression, if it was changed.
+    pub(super) fn changed_count(&self, d: usize) -> Option<StepValue> {
+        changed_count(
+            (self.counts[d], &self.links[d]),
+            (self.opening_counts[d], &self.opening_links[d]),
+        )
+    }
+
+    /// The entries of the edges graded otherwise than the window opened with.
+    pub(super) fn changed_edges(&self) -> BTreeMap<usize, GradingEntry> {
+        (0..12)
+            .filter(|edge| self.edge_gradings[*edge] != self.opening_edge_gradings[*edge])
+            .filter_map(|edge| Some((edge, self.edge_gradings[edge].entry()?)))
+            .collect()
     }
 
     /// The gradings to apply: the changed directions' entries.
@@ -234,18 +247,15 @@ impl BlockWindow {
     }
 }
 
-/// `value` to four significant digits, without trailing zeros: for cell sizes and ratios.
-pub(super) fn size_text(value: f64) -> String {
-    if value == 0.0 || !value.is_finite() {
-        return format!("{value}");
-    }
-    let decimals = (3 - value.abs().log10().floor() as i32).max(0) as usize;
-    let text = format!("{value:.decimals$}");
-    if text.contains('.') {
-        text.trim_end_matches('0').trim_end_matches('.').to_string()
-    } else {
-        text
-    }
+/// The count `now` with its expression, as a step keeps it, if it is not as `opening`.
+pub(super) fn changed_count(
+    now: (u32, &Option<String>),
+    opening: (u32, &Option<String>),
+) -> Option<StepValue> {
+    (now != opening).then(|| StepValue {
+        value: f64::from(now.0),
+        expression: now.1.clone(),
+    })
 }
 
 /// The ratio a typed `value` stands for: a negative number is the inverse of its size
@@ -262,7 +272,7 @@ fn ratio_field(ui: &mut egui::Ui, ratio: &mut f64) -> egui::Response {
     let mut shown = *ratio;
     let response = ui
         .add(
-            egui::DragValue::new(&mut shown)
+            NumberField::new(&mut shown)
                 .range(-*RATIO_RANGE.end()..=*RATIO_RANGE.end())
                 .speed(0.01)
                 .max_decimals(4),
@@ -283,20 +293,20 @@ fn size_range_text(sizes: &[f64], unit: &str) -> String {
     match (sizes.first(), sizes.last()) {
         (Some(first), Some(last)) if (first - last).abs() > 1e-9 * first.abs().max(last.abs()) => {
             Message::new(labels::edit_block::SIZE_RANGE)
-                .with("first", size_text(*first))
-                .with("last", size_text(*last))
+                .with("first", text_src::numbers::significant(*first, 4))
+                .with("last", text_src::numbers::significant(*last, 4))
                 .with("unit", unit)
                 .resolve()
         }
-        (Some(first), _) => format!("{} {unit}", size_text(*first)),
+        (Some(first), _) => format!("{} {unit}", text_src::numbers::significant(*first, 4)),
         _ => text_src::label(labels::edit_block::NO_CELLS).to_string(),
     }
 }
 
 /// The cell count shown at the head of a grading row.
 pub(super) enum CountField<'a> {
-    /// Editable (a direction of Edit block).
-    Editable(&'a mut u32),
+    /// Editable (a direction of Edit block), with the expression that gives it, if one does.
+    Editable(&'a mut u32, &'a mut Option<String>),
     /// Shown only (an edge: its count belongs to the direction).
     Shown(u32),
     /// Not shown (an edge row under its direction).
@@ -307,7 +317,7 @@ impl CountField<'_> {
     /// The count.
     fn value(&self) -> u32 {
         match self {
-            CountField::Editable(count) => **count,
+            CountField::Editable(count, _) => **count,
             CountField::Shown(count) | CountField::Hidden(count) => *count,
         }
     }
@@ -333,9 +343,10 @@ pub(super) fn grading_ui(
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(title).strong());
         match &mut count {
-            CountField::Editable(count) => {
+            CountField::Editable(count, link) => {
                 ui.add(
-                    egui::DragValue::new(*count)
+                    NumberField::new(*count)
+                        .link(link)
                         .range(1..=MAX_CELLS)
                         .speed(0.25)
                         .suffix(format!(
@@ -454,7 +465,7 @@ pub(super) fn grading_ui(
             ui.label(
                 egui::RichText::new(
                     Message::new(status::window::edit_block::STEPS_UP_TO)
-                        .with("factor", format!("{steepest:.2}"))
+                        .with("factor", text_src::numbers::decimals(steepest, 2))
                         .resolve(),
                 )
                 .small()
@@ -503,13 +514,13 @@ pub(super) fn grading_ui(
                 let n_segments = segments.len();
                 for (index, segment) in segments.iter_mut().enumerate() {
                     ui.add(
-                        egui::DragValue::new(&mut segment.fraction)
+                        NumberField::new(&mut segment.fraction)
                             .range(SHARE_RANGE)
                             .speed(0.005)
                             .max_decimals(4),
                     );
                     ui.add(
-                        egui::DragValue::new(&mut segment.cells)
+                        NumberField::new(&mut segment.cells)
                             .range(SHARE_RANGE)
                             .speed(0.005)
                             .max_decimals(4),
@@ -577,11 +588,12 @@ pub(super) fn grading_ui(
                 .weak(),
         );
         ui.add(
-            egui::DragValue::new(wall_cell)
+            NumberField::new(wall_cell)
                 .range(0.0..=length)
                 .speed(length_per_cell / 200.0)
                 .max_decimals(6)
-                .suffix(format!(" {unit}")),
+                .suffix(format!(" {unit}"))
+                .length(),
         );
         for (text, walls, hint_id) in [
             (
@@ -633,7 +645,7 @@ fn upsert(changes: &mut Vec<(BlockId, Block)>, id: BlockId, block: Block) {
     }
 }
 
-/// Everything the Edit block window changes, carried over to the blocks sharing edges: the
+/// Everything the block editor changes, carried over to the blocks sharing edges: the
 /// counts and the changed direction gradings (`block_changes`), else the changed edges one by
 /// one (`edge_changes`, with the toggle on), and the region of its one block. An error when
 /// linked directions disagree or the region name is not one word.
@@ -692,30 +704,7 @@ pub(super) fn window_changes(
 }
 
 impl ViewportApp {
-    /// Moves the outer faces of the extrusion the Edit block window shows to `depth`
-    /// (metres) as one undoable step ("Extrude depth").
-    pub(super) fn set_extrusion_depth(&mut self, depth: f64) {
-        let (Some(window), Some(document)) = (&self.block_window, &self.document) else {
-            return;
-        };
-        let Some(extrusion) = window.extrusion.clone() else {
-            return;
-        };
-        let commands = commands_to_set_depth(&document.model, &extrusion.copies, depth);
-        if commands.is_empty() {
-            self.notices.post(
-                Severity::Note,
-                Message::new(report::blocks::EXTRUSION_CHANGED),
-            );
-            if let Some(window) = &mut self.block_window {
-                window.extrusion = None;
-            }
-            return;
-        }
-        self.apply_edit(Message::new(status::step::EXTRUDE_DEPTH), commands);
-    }
-
-    /// Opens the Edit block window on the block with exactly these `vertices`.
+    /// Opens the block editor on the block with exactly these `vertices`.
     pub(super) fn open_block_window_on(&mut self, vertices: [VertexId; 8]) {
         let Some(document) = &self.document else {
             return;
@@ -725,13 +714,13 @@ impl ViewportApp {
             .iter_blocks()
             .find(|(_, block)| block.vertices == vertices)
         {
-            self.block_window = Some(BlockWindow::of(id, block));
+            self.block_window = Some(BlockWindow::of(&document.model, id, block));
             self.edge_window = None;
             self.face_window = None;
         }
     }
 
-    /// Create > Edit block…: opens the Edit block window on the one block selected (picked,
+    /// Create > Edit block…: opens the block editor on the one block selected (picked,
     /// or else implied by its selected corners); a note if there is not exactly one.
     pub(super) fn open_block_window(&mut self) {
         let Some(document) = &self.document else {
@@ -767,7 +756,7 @@ impl ViewportApp {
             .iter_blocks()
             .find(|(_, block)| element_key(&block.vertices) == *key)
         {
-            self.block_window = Some(BlockWindow::of(id, block));
+            self.block_window = Some(BlockWindow::of(&document.model, id, block));
             self.edge_window = None;
             self.face_window = None;
         }
@@ -807,15 +796,13 @@ impl ViewportApp {
         })
     }
 
-    /// The block editor in the Element section: the extrusion depth (right after an
-    /// extrusion), the edge grading toggle, each direction (see `grading_ui`) or with the
+    /// The block editor in the Element section: the edge grading toggle, each direction (see `grading_ui`) or with the
     /// toggle on each direction's count and its four edges, how many neighbouring blocks
     /// follow a change, and Apply and Cancel while something is pending. Closes by itself
     /// when its block is gone (an undo).
     pub(super) fn show_block_editor(&mut self, ui: &mut egui::Ui) {
         let is_pending = self.is_editor_pending;
         let unit = self.unit_label();
-        let factor = self.metres_per_unit();
         let Some(block_id) = self.block_window.as_ref().map(|window| window.block) else {
             return;
         };
@@ -837,41 +824,10 @@ impl ViewportApp {
         let model = &self.document.as_ref().expect("checked above").model;
         let preview = window_changes(model, window);
         let mut problems = Vec::new();
-        let mut depth_commit = None;
-        let standing_depth = window
-            .extrusion
-            .as_ref()
-            .and_then(|extrusion| current_depth(model, &extrusion.copies));
-        if standing_depth.is_none() {
-            window.extrusion = None;
-        }
         let mut is_applied = false;
         let mut is_cancelled = false;
         ui.push_id("edit_block_window", |ui| {
             crate::ui::help::window_area(ui, text_src::help::edit_block::WINDOW);
-            if let Some(extrusion) = &mut window.extrusion {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(text_src::label(labels::edit_block::DEPTH)).strong(),
-                    )
-                    .help(help::edit_block::DEPTH);
-                    let depth = standing_depth.unwrap_or(0.0);
-                    let field = ui.add(
-                        egui::DragValue::new(&mut extrusion.typed)
-                            .range(1e-9..=1e9)
-                            .speed(depth / factor / 100.0)
-                            .max_decimals(6)
-                            .suffix(format!(" {unit}")),
-                    );
-                    let is_done = field.drag_stopped() || field.lost_focus();
-                    if is_done && (extrusion.typed * factor - depth).abs() > 1e-12 * depth {
-                        depth_commit = Some(extrusion.typed * factor);
-                    } else if !field.has_focus() && !field.dragged() {
-                        extrusion.typed = depth / factor;
-                    }
-                });
-                ui.add_space(4.0);
-            }
             ui.horizontal(|ui| {
                 let mut is_edges = window.is_edge_grading;
                 if ui
@@ -894,7 +850,8 @@ impl ViewportApp {
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new(&title).strong());
                             ui.add(
-                                egui::DragValue::new(&mut window.counts[direction])
+                                NumberField::new(&mut window.counts[direction])
+                                    .link(&mut window.links[direction])
                                     .range(1..=MAX_CELLS)
                                     .speed(0.25)
                                     .suffix(format!(
@@ -932,7 +889,10 @@ impl ViewportApp {
                             ui,
                             ("edit_block_direction", direction),
                             &title,
-                            CountField::Editable(&mut window.counts[direction]),
+                            CountField::Editable(
+                                &mut window.counts[direction],
+                                &mut window.links[direction],
+                            ),
                             &mut window.gradings[direction],
                             &mut window.wall_cells[direction],
                             length,
@@ -974,9 +934,6 @@ impl ViewportApp {
         for problem in problems {
             self.notices.post(Severity::Warning, problem);
         }
-        if let Some(depth) = depth_commit {
-            self.set_extrusion_depth(depth);
-        }
         if is_cancelled {
             self.block_window = None;
             return;
@@ -986,7 +943,7 @@ impl ViewportApp {
         }
     }
 
-    /// Sets the counts and changed gradings of the Edit block window, carried over to the
+    /// Sets the counts and changed gradings of the block editor, carried over to the
     /// blocks sharing edges, as one undo step; the window closes. A conflict leaves it open
     /// with a warning.
     pub(super) fn apply_block_window(&mut self) {
@@ -1008,16 +965,23 @@ impl ViewportApp {
                 return;
             }
         };
-        if changes.is_empty() {
+        let link =
+            command_to_link_cells(&document.model, window.block, &window.links, window.counts);
+        if changes.is_empty() && link.is_none() {
             self.block_window = None;
             return;
         }
         let n_others = changes.iter().filter(|(id, _)| *id != window.block).count();
-        let commands: Vec<ModelCommand> = changes
+        let blocks = changes
             .into_iter()
-            .map(|(id, block)| ModelCommand::set_block(id, block))
-            .collect();
-        if self.apply_edit(Message::new(status::step::EDIT_BLOCK), commands) {
+            .map(|(id, block)| ModelCommand::set_block(id, block));
+        let commands: Vec<ModelCommand> = link.into_iter().chain(blocks).collect();
+        let is_done = if self.has_step_tree {
+            self.take_block_window(&window)
+        } else {
+            self.apply_edit(Message::new(status::step::EDIT_BLOCK), commands)
+        };
+        if is_done {
             self.block_window = None;
             let [x1, x2, x3] = window.counts;
             let mut graded: Vec<Message<ReportId>> = (0..3)
@@ -1068,8 +1032,8 @@ impl ViewportApp {
         }
     }
 
-    /// Draws the directions the Edit block window edits (x1, x2, x3 along the first edge of
-    /// each) or the Edit face window edits (its two directions along edges on the face),
+    /// Draws the directions the block editor edits (x1, x2, x3 along the first edge of
+    /// each) or the face editor edits (its two directions along edges on the face),
     /// each labelled with its count and, unless uniform, its grading.
     pub(super) fn draw_block_directions(
         &self,
@@ -1195,10 +1159,10 @@ mod tests {
 
     #[test]
     fn sizes_show_four_significant_digits() {
-        assert_eq!(size_text(0.5433413), "0.5433");
-        assert_eq!(size_text(1.630023), "1.63");
-        assert_eq!(size_text(1.0), "1");
-        assert_eq!(size_text(12345.6), "12346");
+        assert_eq!(text_src::numbers::significant(0.5433413, 4), "0.5433");
+        assert_eq!(text_src::numbers::significant(1.630023, 4), "1.63");
+        assert_eq!(text_src::numbers::significant(1.0, 4), "1");
+        assert_eq!(text_src::numbers::significant(12345.6, 4), "12346");
         assert_eq!(size_range_text(&[1.0, 1.0], "mm"), "1 mm");
         assert_eq!(size_range_text(&[0.5, 2.0], "mm"), "0.5 to 2 mm");
     }

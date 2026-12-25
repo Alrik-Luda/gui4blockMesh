@@ -21,11 +21,14 @@
 //!   hides them.
 
 use crate::ui::help::HelpHover;
+use crate::ui::number_field::{FieldInput, FieldUnit, read};
 use std::collections::BTreeMap;
 
 use glam::DVec3;
 use mesh_model::relations::freedom::{self, Freedom};
-use mesh_model::relations::measure::{is_met, model_scale, shared_point};
+
+use mesh_model::model_scale;
+use mesh_model::relations::measure::{is_met, shared_point};
 use mesh_model::{
     Axis, BlockMeshModel, LineId, LockAxes, LockedElement, RelatedElement, Relation, RelationKind,
     VertexId, points_along,
@@ -33,14 +36,16 @@ use mesh_model::{
 use project_storage::RelationConflictSetting;
 
 use super::ViewportApp;
-use super::tool_dialog::{field_text, parse_field};
+use super::step_relations::lock_ticks;
+use super::tool_dialog::field_text;
 use crate::editing::face_relations::{FaceRelationKind, face_relation_for};
 use crate::editing::patches::faces_of_keys;
 use crate::editing::relations::{
-    ConflictPolicy, Refusal, SettledEdit, applicable_kinds, command_to_change_relations,
-    commands_to_flip, commands_to_set_anchored, commands_to_solve, describe, locked_element_text,
-    oriented_for_adding, relation_for,
+    ConflictPolicy, Refusal, SettledEdit, applicable_face_kinds, applicable_kinds,
+    command_to_change_relations, commands_to_flip, commands_to_set_anchored, commands_to_solve,
+    describe, locked_element_text, oriented_for_adding, relation_for,
 };
+use crate::editing::step_relations::{Relate, RelationChange};
 use crate::selection::ElementKind;
 use crate::viewport::camera::CameraState;
 use crate::viewport::gizmos::axes::axis_colour;
@@ -163,6 +168,27 @@ pub(super) const RELATION_CATEGORIES: [(LabelId, &[ButtonRow]); 4] = [
     (
         labels::relations::POINTS,
         &[
+            ButtonRow::Labelled(
+                labels::relations::ROW_DIMENSION,
+                &[
+                    (
+                        RelationButton::Kind(RelationKind::Distance),
+                        labels::relations::SHORT_SPACE,
+                    ),
+                    (
+                        RelationButton::Kind(RelationKind::DistanceAlong(Axis::X)),
+                        labels::relations::SHORT_X,
+                    ),
+                    (
+                        RelationButton::Kind(RelationKind::DistanceAlong(Axis::Y)),
+                        labels::relations::SHORT_Y,
+                    ),
+                    (
+                        RelationButton::Kind(RelationKind::DistanceAlong(Axis::Z)),
+                        labels::relations::SHORT_Z,
+                    ),
+                ],
+            ),
             SYMMETRY_ROW,
             ButtonRow::Plain(&[
                 RelationKind::Midpoint,
@@ -216,10 +242,15 @@ pub(super) const RELATION_CATEGORIES: [(LabelId, &[ButtonRow]); 4] = [
                         RelationButton::Kind(RelationKind::FixedLength),
                         labels::relations::SHORT_FIXED,
                     ),
+                    (
+                        RelationButton::Kind(RelationKind::LengthRatio),
+                        labels::relations::SHORT_RATIO,
+                    ),
                 ],
             ),
             SYMMETRY_ROW,
             ButtonRow::Plain(&[RelationKind::Collinear, RelationKind::Tangent]),
+            ButtonRow::Plain(&[RelationKind::Angle]),
             ButtonRow::Separator,
             ButtonRow::Labelled(
                 labels::relations::ROW_PARALLEL_TO_PLANE,
@@ -270,6 +301,23 @@ pub(super) const RELATION_CATEGORIES: [(LabelId, &[ButtonRow]); 4] = [
                     RelationButton::Faces(FaceRelationKind::Collinear),
                     labels::relations::SHORT_FACE,
                 )],
+            ),
+            ButtonRow::Labelled(
+                labels::relations::ROW_AREA,
+                &[
+                    (
+                        RelationButton::Kind(RelationKind::EqualArea),
+                        labels::relations::SHORT_EQUAL,
+                    ),
+                    (
+                        RelationButton::Kind(RelationKind::FixedArea),
+                        labels::relations::SHORT_FIXED,
+                    ),
+                    (
+                        RelationButton::Kind(RelationKind::AreaRatio),
+                        labels::relations::SHORT_RATIO,
+                    ),
+                ],
             ),
         ],
     ),
@@ -381,6 +429,14 @@ pub(super) fn relation_kind_buttons(
                         }
                     });
                 }
+                if category == labels::relations::FACES {
+                    ui.label(
+                        egui::RichText::new(text_src::label(labels::relations::AREA_LIMITS_NOTE))
+                            .small()
+                            .weak(),
+                    )
+                    .help(help::preferences::FACE_ASPECT_RATIO_LIMIT);
+                }
             });
     }
     clicked
@@ -452,6 +508,8 @@ pub(super) struct RelationState {
     pub(super) met: Vec<bool>,
     /// True while `Alt` is held this frame (it breaks relations if the preference says so).
     pub(super) is_alt_held: bool,
+    /// The policy a drag was shown under, while it becomes a step.
+    pub(super) policy_of_drag: Option<ConflictPolicy>,
     /// True to draw the marks on edges (View > Relation marks).
     pub(super) shows_marks: bool,
     /// The notice the last edit's settling posted, if any, so that a command that posts
@@ -468,6 +526,7 @@ impl Default for RelationState {
             window: None,
             met: Vec::new(),
             is_alt_held: false,
+            policy_of_drag: None,
             shows_marks: true,
             last_notes: None,
             freedom: Freedom::default(),
@@ -487,7 +546,7 @@ pub(super) struct RelationsWindow {
 }
 
 /// What was clicked in the Relations window.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum WindowChoice {
     Add(RelationButton),
     Light(usize),
@@ -496,7 +555,8 @@ enum WindowChoice {
     Swap(usize),
     Flip(usize),
     Solve(usize),
-    SetValue(usize, f64),
+    /// Give the relation at an index the value typed: a number or an expression.
+    SetTyped(usize, String),
     LockInPlace,
     LockDraft,
     Unlock,
@@ -546,6 +606,9 @@ impl ViewportApp {
     /// How an edit the relations refuse is treated now: by the preference, and with "break
     /// while Alt is held", by the key.
     pub(super) fn relation_policy(&self) -> ConflictPolicy {
+        if let Some(policy) = self.relations.policy_of_drag {
+            return policy;
+        }
         match self.relation_conflicts() {
             RelationConflictSetting::Refuse => ConflictPolicy::Refuse,
             RelationConflictSetting::BreakWithKey if self.relations.is_alt_held => {
@@ -562,14 +625,25 @@ impl ViewportApp {
         label: &Message<StatusId>,
         refusal: &Refusal,
     ) -> Message<ReportId> {
-        let message_id = match (refusal.can_break, self.relation_conflicts()) {
+        self.refused_text(label, refusal.can_break, refusal.text())
+    }
+
+    /// [`Self::refusal_text`] for the `reason`, `can_break` saying if breaking relations could
+    /// let the edit through.
+    pub(super) fn refused_text(
+        &self,
+        label: &Message<StatusId>,
+        can_break: bool,
+        reason: Message<ReportId>,
+    ) -> Message<ReportId> {
+        let message_id = match (can_break, self.relation_conflicts()) {
             (true, RelationConflictSetting::Refuse) => report::relations::REFUSED_SETTING_HINT,
             (true, RelationConflictSetting::BreakWithKey) => report::relations::REFUSED_ALT_HINT,
             _ => report::relations::REFUSED,
         };
         Message::new(message_id)
             .with_text("step", label.clone())
-            .with_text("reason", refusal.text())
+            .with_text("reason", reason)
     }
 
     /// Tells what settling an edit did ([`SettledEdit`]): its notes in one notice (as loud
@@ -693,21 +767,49 @@ impl ViewportApp {
         applicable_kinds(&document.model, &points, &edges)
     }
 
-    /// The two picked faces as point loops, in the order they were picked (face 0 first);
-    /// `None` unless exactly two faces are picked.
-    fn picked_face_pair(&self) -> Option<[Vec<VertexId>; 2]> {
-        let model = &self.document.as_ref()?.model;
-        let loops: Vec<Vec<VertexId>> = self
-            .selection
+    /// The picked faces as point loops, in the order they were picked.
+    fn picked_face_loops(&self) -> Vec<Vec<VertexId>> {
+        let Some(document) = &self.document else {
+            return Vec::new();
+        };
+        let model = &document.model;
+        self.selection
             .in_pick_order(&[ElementKind::Face])
             .into_iter()
             .filter_map(|(_, key)| {
                 let (id, _) = *faces_of_keys(model, &[key]).first()?;
                 Some(model.face(id)?.vertices.clone())
             })
-            .collect();
-        let [face_0, face_1] = <[Vec<VertexId>; 2]>::try_from(loops).ok()?;
+            .collect()
+    }
+
+    /// The two picked faces as point loops, in the order they were picked (face 0 first);
+    /// `None` unless exactly two faces are picked.
+    fn picked_face_pair(&self) -> Option<[Vec<VertexId>; 2]> {
+        let [face_0, face_1] = <[Vec<VertexId>; 2]>::try_from(self.picked_face_loops()).ok()?;
         Some([face_0, face_1])
+    }
+
+    /// The picked faces as four corners each, in pick order, for the area relations: a
+    /// triangle repeats its first corner; `None` if nothing but faces is picked, or a face
+    /// has another number of corners.
+    fn picked_face_corners(&self) -> Option<Vec<[VertexId; 4]>> {
+        let (points, edges, _) = self.picked_relation_elements();
+        if !points.is_empty() || !edges.is_empty() {
+            return None;
+        }
+        let loops = self.picked_face_loops();
+        if loops.is_empty() {
+            return None;
+        }
+        loops
+            .into_iter()
+            .map(|corners| match corners[..] {
+                [a, b, c, d] => Some([a, b, c, d]),
+                [a, b, c] => Some([a, b, c, a]),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The buttons the picks fit: the kinds of relation the picked points and edges can
@@ -722,6 +824,13 @@ impl ViewportApp {
             && let Some((kind, _)) = face_relation_for(&document.model, &face_0, &face_1)
         {
             buttons.push(RelationButton::Faces(kind));
+        }
+        if let (Some(document), Some(faces)) = (&self.document, self.picked_face_corners()) {
+            buttons.extend(
+                applicable_face_kinds(&document.model, &faces)
+                    .into_iter()
+                    .map(RelationButton::Kind),
+            );
         }
         buttons
     }
@@ -775,12 +884,17 @@ impl ViewportApp {
                 .collect::<Vec<_>>()
                 .join("; ")
         );
-        let command = command_to_change_relations(model, |relations, _| relations.extend(new));
-        if self.apply_edit_with_policy(
-            Message::new(status::step::ADD_RELATION),
-            vec![command],
-            ConflictPolicy::Refuse,
-        ) {
+        let is_done = if self.has_step_tree {
+            self.take_relations(Message::new(status::step::ADD_RELATION), new)
+        } else {
+            let command = command_to_change_relations(model, |relations, _| relations.extend(new));
+            self.apply_edit_with_policy(
+                Message::new(status::step::ADD_RELATION),
+                vec![command],
+                ConflictPolicy::Refuse,
+            )
+        };
+        if is_done {
             let added = Message::new(report::relations::ADDED).with("relation", text);
             let message = diagnostics::joined_sentences(
                 [added].into_iter().chain(self.relations.last_notes.take()),
@@ -793,7 +907,16 @@ impl ViewportApp {
     /// Adds a relation of `kind` between the picks, solving the model to it as one undo
     /// step "Add relation"; refused if it contradicts the relations there are.
     pub(super) fn add_relation(&mut self, kind: RelationKind) {
-        let (points, edges, points_first) = self.picked_relation_elements();
+        let (mut points, edges, points_first) = self.picked_relation_elements();
+        if kind.takes_faces() {
+            // A face is its four corners, in loop order; the faces in pick order.
+            points = self
+                .picked_face_corners()
+                .unwrap_or_default()
+                .into_iter()
+                .flatten()
+                .collect();
+        }
         let Some(document) = &self.document else {
             return;
         };
@@ -816,12 +939,18 @@ impl ViewportApp {
         }
         let (relation, swap_note) = oriented_for_adding(model, relation);
         let text = describe(&relation, model);
-        let command = command_to_change_relations(model, |relations, _| relations.push(relation));
-        if self.apply_edit_with_policy(
-            Message::new(status::step::ADD_RELATION),
-            vec![command],
-            ConflictPolicy::Refuse,
-        ) {
+        let is_done = if self.has_step_tree {
+            self.take_relations(Message::new(status::step::ADD_RELATION), vec![relation])
+        } else {
+            let command =
+                command_to_change_relations(model, |relations, _| relations.push(relation));
+            self.apply_edit_with_policy(
+                Message::new(status::step::ADD_RELATION),
+                vec![command],
+                ConflictPolicy::Refuse,
+            )
+        };
+        if is_done {
             let added = Message::new(report::relations::ADDED).with("relation", text);
             let message = diagnostics::joined_sentences(
                 [added]
@@ -835,16 +964,24 @@ impl ViewportApp {
     }
 
     /// Removes the relation at `index`, one undo step.
-    fn remove_relation(&mut self, index: usize) {
+    pub(super) fn remove_relation(&mut self, index: usize) {
         let Some(document) = &self.document else {
             return;
         };
-        let command = command_to_change_relations(&document.model, |relations, _| {
-            if index < relations.len() {
-                relations.remove(index);
-            }
-        });
-        self.apply_edit(Message::new(status::step::REMOVE_RELATION), vec![command]);
+        let label = Message::new(status::step::REMOVE_RELATION);
+        if self.has_step_tree {
+            let Some(relation) = document.model.settings().relations.get(index).cloned() else {
+                return;
+            };
+            self.take_relate(label, Relate::Remove(vec![relation]));
+        } else {
+            let command = command_to_change_relations(&document.model, |relations, _| {
+                if index < relations.len() {
+                    relations.remove(index);
+                }
+            });
+            self.apply_edit(label, vec![command]);
+        }
         if let Some(window) = &mut self.relations.window {
             window.lit = None;
             window.value_edit = None;
@@ -867,6 +1004,11 @@ impl ViewportApp {
         else {
             return;
         };
+        if self.has_step_tree {
+            let label = Message::new(status::step::SWAP_RELATION_ROLES);
+            self.take_relation_change(label, RelationChange::Swap, swapped);
+            return;
+        }
         let command = command_to_change_relations(&document.model, |relations, _| {
             relations[index] = swapped;
         });
@@ -880,6 +1022,13 @@ impl ViewportApp {
     /// Holds the relation at `index` the other of its two ways ([`commands_to_flip`]), one
     /// undo step "Flip relation"; refused (and nothing changes) if that cannot be met.
     pub(super) fn flip_relation(&mut self, index: usize) {
+        if self.has_step_tree {
+            if let Some(flipped) = self.flipped_relation(index) {
+                let label = Message::new(status::step::FLIP_RELATION);
+                self.take_relation_change(label, RelationChange::Flip, flipped);
+            }
+            return;
+        }
         let Some(commands) = self
             .document
             .as_ref()
@@ -896,14 +1045,31 @@ impl ViewportApp {
 
     /// Gives the fixed length or radius at `index` the value `metres`, solving the model to
     /// it; refused if that contradicts the other relations.
-    fn set_relation_value(&mut self, index: usize, metres: f64) {
+    pub(super) fn set_relation_value(&mut self, index: usize, metres: f64) {
+        let Some(document) = &self.document else {
+            return;
+        };
+        let Some(mut to) = document.model.settings().relations.get(index).cloned() else {
+            return;
+        };
+        to.value = metres;
+        // A typed number ends the expression.
+        to.expression = None;
+        self.give_relation_value(index, to);
+    }
+
+    /// Makes the relation at `index` `to`, the same one with another value.
+    fn give_relation_value(&mut self, index: usize, to: Relation) {
+        if self.has_step_tree {
+            let label = Message::new(status::step::SET_RELATION_VALUE);
+            self.take_relation_change(label, RelationChange::Value, to);
+            return;
+        }
         let Some(document) = &self.document else {
             return;
         };
         let command = command_to_change_relations(&document.model, |relations, _| {
-            if let Some(relation) = relations.get_mut(index) {
-                relation.value = metres;
-            }
+            relations[index] = to;
         });
         self.apply_edit_with_policy(
             Message::new(status::step::SET_RELATION_VALUE),
@@ -912,18 +1078,73 @@ impl ViewportApp {
         );
     }
 
-    /// Makes the relation at `index` hold again (it was not met), one undo step "Solve
-    /// relation".
-    pub(super) fn solve_relation(&mut self, index: usize) {
+    /// Gives the dimension at `index` what was typed for it: a number, or an expression of
+    /// variables, which it keeps. Anything else is refused with an error.
+    pub(super) fn set_typed_relation(&mut self, index: usize, text: &str) {
+        if text.trim().is_empty() {
+            return;
+        }
+        match read(&self.field_variables(), text, FieldUnit::Plain) {
+            Ok(FieldInput::Number(value)) => {
+                let unit = self
+                    .document
+                    .as_ref()
+                    .and_then(|d| d.model.settings().relations.get(index))
+                    .map_or(mesh_model::ValueUnit::Length, |r| r.kind.value_unit());
+                self.set_relation_value(index, unit.from_shown(value, self.metres_per_unit()));
+            }
+            Ok(FieldInput::Expression { text, .. }) => self.set_relation_expression(index, &text),
+            Err(problem) => self.notices.post(Severity::Error, problem),
+        }
+    }
+
+    /// Gives the dimension at `index` the value of `expression` (variables, in the
+    /// dictionary's units; degrees for an angle) and keeps the expression, solving the model
+    /// to it; what is wrong with the expression is posted.
+    pub(super) fn set_relation_expression(&mut self, index: usize, expression: &str) {
         let Some(document) = &self.document else {
             return;
         };
-        match commands_to_solve(&document.model, &[index]) {
+        let model = &document.model;
+        let Some(mut to) = model.settings().relations.get(index).cloned() else {
+            return;
+        };
+        let value = crate::editing::variables::variable_values(&model.settings().variables)
+            .map_err(|(_, problem)| problem)
+            .and_then(|values| foam_dict::expressions::evaluate(expression, &values))
+            .map(|v| v.value());
+        let value = match value {
+            Ok(value) => value,
+            Err(problem) => {
+                self.notices.post(Severity::Note, problem);
+                return;
+            }
+        };
+        to.value =
+            crate::editing::variables::relation_value(to.kind, value, self.expression_factor());
+        let is_expression = !foam_dict::expressions::names_in(expression).is_empty();
+        to.expression = is_expression.then(|| expression.trim().to_string());
+        self.give_relation_value(index, to);
+    }
+
+    /// Makes the relation at `index` hold again (it was not met), one undo step "Solve
+    /// relation".
+    pub(super) fn solve_relation(&mut self, index: usize) {
+        let limits = self.area_limits();
+        let Some(document) = &self.document else {
+            return;
+        };
+        match commands_to_solve(&document.model, &[index], limits) {
             Ok(settled) if settled.commands.is_empty() => {
                 self.notices.post(
                     Severity::Note,
                     Message::new(report::relations::HOLDS_ALREADY),
                 );
+            }
+            Ok(_) if self.has_step_tree => {
+                let to = document.model.settings().relations[index].clone();
+                let label = Message::new(status::step::SOLVE_RELATION);
+                self.take_relation_change(label, RelationChange::Solve, to);
             }
             Ok(settled) => {
                 self.apply_edit_with_policy(
@@ -973,18 +1194,6 @@ impl ViewportApp {
             );
             return;
         }
-        let command = command_to_change_relations(&document.model, |_, locks| {
-            for element in &elements {
-                match axes.map(|a| a.fitted_to(*element)) {
-                    Some(fitted) if !fitted.is_free() => {
-                        locks.insert(*element, fitted);
-                    }
-                    _ => {
-                        locks.remove(element);
-                    }
-                }
-            }
-        });
         let (label, message_id) = match axes {
             Some(axes) if axes.is_in_place() => {
                 (status::step::LOCK, report::relations::LOCKED_IN_PLACE)
@@ -992,11 +1201,28 @@ impl ViewportApp {
             Some(_) => (status::step::LOCK, report::relations::LOCKED),
             None => (status::step::UNLOCK, report::relations::UNLOCKED),
         };
-        let elements = Message::new(report::count::ELEMENTS).with("n", elements.len());
-        if self.apply_edit(Message::new(label), vec![command]) {
+        let n = Message::new(report::count::ELEMENTS).with("n", elements.len());
+        let is_done = if self.has_step_tree {
+            self.take_lock(Message::new(label), &elements, axes.unwrap_or_default())
+        } else {
+            let command = command_to_change_relations(&document.model, |_, locks| {
+                for element in &elements {
+                    match axes.map(|a| a.fitted_to(*element)) {
+                        Some(fitted) if !fitted.is_free() => {
+                            locks.insert(*element, fitted);
+                        }
+                        _ => {
+                            locks.remove(element);
+                        }
+                    }
+                }
+            });
+            self.apply_edit(Message::new(label), vec![command])
+        };
+        if is_done {
             self.notices.post(
                 Severity::Note,
-                Message::new(message_id).with_text("elements", elements),
+                Message::new(message_id).with_text("elements", n),
             );
         }
     }
@@ -1008,8 +1234,8 @@ impl ViewportApp {
         let Some(document) = &self.document else {
             return;
         };
-        let commands =
-            commands_to_set_anchored(&document.model, &points.into_iter().collect(), is_anchored);
+        let points = points.into_iter().collect();
+        let commands = commands_to_set_anchored(&document.model, &points, is_anchored);
         let (label, done_id, nothing_id) = if is_anchored {
             (
                 status::step::ANCHOR,
@@ -1027,12 +1253,15 @@ impl ViewportApp {
             self.notices.post(Severity::Note, Message::new(nothing_id));
             return;
         }
-        let points = Message::new(report::count::POINTS).with("n", commands.len());
-        if self.apply_edit(Message::new(label), commands) {
-            self.notices.post(
-                Severity::Note,
-                Message::new(done_id).with_text("points", points),
-            );
+        let n = Message::new(report::count::POINTS).with("n", commands.len());
+        let is_done = if self.has_step_tree {
+            self.take_anchors(points, is_anchored)
+        } else {
+            self.apply_edit(Message::new(label), commands)
+        };
+        if is_done {
+            self.notices
+                .post(Severity::Note, Message::new(done_id).with_text("points", n));
         }
     }
 
@@ -1087,8 +1316,6 @@ impl ViewportApp {
         let freedom = &self.relations.freedom;
         let mut choice = None;
         let mut is_open = true;
-        let mut is_close_clicked = false;
-        let is_docked = dock.is_some();
         super::side_panel::dialog_frame(
             ctx,
             dock,
@@ -1125,22 +1352,7 @@ impl ViewportApp {
                 );
                 let has_picks = !lockables.is_empty();
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(text_src::label(labels::relations::KEEPS));
-                    for axis in Axis::ALL {
-                        ui.checkbox(
-                            &mut window.lock_draft.translation[axis.index()],
-                            axis.label().to_lowercase(),
-                        );
-                    }
-                    ui.separator();
-                    // The boxes say where it may turn; the lock keeps the other way round
-                    // (the axes it does not turn about), so empty boxes lock every turn.
-                    ui.label(text_src::label(labels::relations::TURNS_ABOUT));
-                    for axis in Axis::ALL {
-                        let mut is_turning = !window.lock_draft.rotation[axis.index()];
-                        ui.checkbox(&mut is_turning, axis.label().to_lowercase());
-                        window.lock_draft.rotation[axis.index()] = !is_turning;
-                    }
+                    lock_ticks(ui, &mut window.lock_draft);
                     ui.separator();
                     if ui
                         .add_enabled(
@@ -1311,27 +1523,34 @@ impl ViewportApp {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.add_space(16.0);
                                     ui.label(value_name(relation.kind));
+                                    // Angles in degrees, lengths and areas in the display
+                                    // unit, ratios as they are.
+                                    let value_unit = relation.kind.value_unit();
+                                    let unit = value_unit_text(value_unit, &unit);
                                     let mut text = match &window.value_edit {
                                         Some((i, text)) if *i == index => text.clone(),
-                                        _ => field_text(relation.value / factor),
+                                        _ => relation.expression.clone().unwrap_or_else(|| {
+                                            field_text(value_unit.shown(relation.value, factor))
+                                        }),
                                     };
-                                    let response = ui.add(
-                                        egui::TextEdit::singleline(&mut text).desired_width(90.0),
-                                    );
+                                    let mut field =
+                                        egui::TextEdit::singleline(&mut text).desired_width(90.0);
+                                    if relation.expression.is_some() {
+                                        field = field.text_color(ui.visuals().hyperlink_color);
+                                    }
+                                    let response = ui.add(field);
                                     ui.label(&unit);
                                     if response.changed() {
                                         window.value_edit = Some((index, text.clone()));
                                     }
                                     let is_entered = response.lost_focus()
                                         && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                                    if (ui
+                                    if ui
                                         .small_button(text_src::label(labels::common::SET))
                                         .clicked()
-                                        || is_entered)
-                                        && let Some(value) = parse_field(&text)
+                                        || is_entered
                                     {
-                                        choice =
-                                            Some(WindowChoice::SetValue(index, value * factor));
+                                        choice = Some(WindowChoice::SetTyped(index, text));
                                     }
                                 });
                             }
@@ -1369,14 +1588,9 @@ impl ViewportApp {
                         }
                     });
                 }
-                // Docked dialogs have no close button in their title.
-                if is_docked {
-                    ui.add_space(4.0);
-                    is_close_clicked = ui.button(text_src::label(labels::common::CLOSE)).clicked();
-                }
             },
         );
-        if !is_open || is_close_clicked {
+        if !is_open {
             self.relations.window = None;
         }
         let Some(choice) = choice else {
@@ -1394,11 +1608,11 @@ impl ViewportApp {
             WindowChoice::Swap(index) => self.swap_relation(index),
             WindowChoice::Flip(index) => self.flip_relation(index),
             WindowChoice::Solve(index) => self.solve_relation(index),
-            WindowChoice::SetValue(index, metres) => {
+            WindowChoice::SetTyped(index, text) => {
                 if let Some(window) = &mut self.relations.window {
                     window.value_edit = None;
                 }
-                self.set_relation_value(index, metres);
+                self.set_typed_relation(index, &text);
             }
             WindowChoice::LockInPlace => self.lock_picked_in_place(),
             WindowChoice::LockDraft => {
@@ -1409,7 +1623,10 @@ impl ViewportApp {
             WindowChoice::Anchor => self.anchor_picked(true),
             WindowChoice::Release => self.anchor_picked(false),
             WindowChoice::UnlockOne(element) => {
-                if let Some(document) = &self.document {
+                if self.has_step_tree {
+                    let label = Message::new(status::step::UNLOCK);
+                    self.take_lock(label, &[element], LockAxes::default());
+                } else if let Some(document) = &self.document {
                     let command = command_to_change_relations(&document.model, |_, locks| {
                         locks.remove(&element);
                     });
@@ -1467,6 +1684,22 @@ impl ViewportApp {
                 }
                 mark
             };
+            // An area's mark sits at the middle of each of its faces.
+            if relation.kind.takes_faces() {
+                for face in relation.points.chunks_exact(4) {
+                    let found: Vec<DVec3> = face.iter().filter_map(|p| position(*p)).collect();
+                    if found.len() < 4 {
+                        continue;
+                    }
+                    let at = found.iter().sum::<DVec3>() / 4.0;
+                    let face_mark = match relation.kind.reference_count() {
+                        0 => mark.clone(),
+                        _ => with_role(RelatedElement::Point(face[0])),
+                    };
+                    elsewhere.push((at, face_mark));
+                }
+                continue;
+            }
             for edge in &relation.edges {
                 on_edges
                     .entry(*edge)
@@ -1612,7 +1845,7 @@ impl ViewportApp {
 }
 
 /// The id of the Flip button's hint: which of its two ways the relation holds now, and the other.
-fn flip_hint_id(relation: &Relation) -> HelpId {
+pub(super) fn flip_hint_id(relation: &Relation) -> HelpId {
     match (relation.kind, relation.is_flipped) {
         (RelationKind::Tangent, false) => help::relations::FLIP_TANGENT_SMOOTH,
         (RelationKind::Tangent, true) => help::relations::FLIP_TANGENT_CUSP,
@@ -1650,15 +1883,31 @@ fn followers_state(relation: &Relation, freedom: &Freedom) -> Option<String> {
     })
 }
 
+/// The unit written after a value of `unit` (with its space): the display unit `length_unit`
+/// for a length, squared for an area, `°` for an angle, nothing for a ratio.
+pub(super) fn value_unit_text(unit: mesh_model::ValueUnit, length_unit: &str) -> String {
+    match unit {
+        mesh_model::ValueUnit::Length => format!(" {length_unit}"),
+        mesh_model::ValueUnit::Area => format!(" {length_unit}²"),
+        mesh_model::ValueUnit::Angle => "°".to_string(),
+        mesh_model::ValueUnit::Ratio => String::new(),
+    }
+}
+
 /// What hovering a relation's badge says: the relation, its value in the display unit.
-fn relation_mark_text(
+pub(super) fn relation_mark_text(
     relation: &Relation,
     model: &BlockMeshModel,
     metres_per_unit: f64,
     unit: &str,
 ) -> String {
     let value = if relation.kind.has_value() {
-        format!(" = {} {unit}", field_text(relation.value / metres_per_unit))
+        let value_unit = relation.kind.value_unit();
+        format!(
+            " = {}{}",
+            field_text(value_unit.shown(relation.value, metres_per_unit)),
+            value_unit_text(value_unit, unit)
+        )
     } else {
         String::new()
     };
@@ -1666,11 +1915,17 @@ fn relation_mark_text(
 }
 
 /// What a relation's number is, in front of its field: "length", "radius", "x =".
-fn value_name(kind: RelationKind) -> String {
+pub(super) fn value_name(kind: RelationKind) -> String {
+    let word = |label: LabelId| text_src::label(label).to_string();
     match kind {
-        RelationKind::FixedLength => "length".to_string(),
-        RelationKind::FixedRadius => "radius".to_string(),
+        RelationKind::FixedLength => word(labels::relations::VALUE_LENGTH),
+        RelationKind::FixedRadius => word(labels::relations::VALUE_RADIUS),
         RelationKind::SymmetricAboutPlane(axis) => format!("{} =", axis.label().to_lowercase()),
+        RelationKind::Distance => word(labels::relations::VALUE_DISTANCE),
+        RelationKind::DistanceAlong(axis) => format!("Δ{}", axis.label().to_lowercase()),
+        RelationKind::Angle => word(labels::relations::VALUE_ANGLE),
+        RelationKind::FixedArea => word(labels::relations::VALUE_AREA),
+        RelationKind::LengthRatio | RelationKind::AreaRatio => word(labels::relations::VALUE_RATIO),
         _ => String::new(),
     }
 }
@@ -1678,7 +1933,14 @@ fn value_name(kind: RelationKind) -> String {
 /// The width of a badge for `glyph` at height `size`: wider for two letters.
 fn glyph_width(glyph: Glyph, size: f32) -> f32 {
     match glyph {
-        Glyph::Relation(RelationKind::ParallelToPlane(_) | RelationKind::InPlane(_)) => size * 1.5,
+        Glyph::Relation(
+            RelationKind::ParallelToPlane(_)
+            | RelationKind::InPlane(_)
+            | RelationKind::DistanceAlong(_)
+            | RelationKind::LengthRatio
+            | RelationKind::EqualArea
+            | RelationKind::AreaRatio,
+        ) => size * 1.5,
         _ => size,
     }
 }
@@ -1783,6 +2045,20 @@ fn paint_glyph(painter: &egui::Painter, badge: egui::Rect, glyph: Glyph) {
             line(v(-0.9, 0.4), v(0.9, 0.4));
         }
         Glyph::Relation(RelationKind::FixedLength) => text("L", egui::Color32::WHITE),
+        Glyph::Relation(RelationKind::Distance) => text("D", egui::Color32::WHITE),
+        Glyph::Relation(RelationKind::DistanceAlong(axis)) => text(
+            match axis {
+                Axis::X => "Δx",
+                Axis::Y => "Δy",
+                Axis::Z => "Δz",
+            },
+            egui::Color32::WHITE,
+        ),
+        Glyph::Relation(RelationKind::Angle) => text("∠", egui::Color32::WHITE),
+        Glyph::Relation(RelationKind::LengthRatio) => text("L:", egui::Color32::WHITE),
+        Glyph::Relation(RelationKind::FixedArea) => text("A", egui::Color32::WHITE),
+        Glyph::Relation(RelationKind::EqualArea) => text("=A", egui::Color32::WHITE),
+        Glyph::Relation(RelationKind::AreaRatio) => text("A:", egui::Color32::WHITE),
         Glyph::Relation(RelationKind::FixedRadius) => text("R", egui::Color32::WHITE),
         Glyph::Relation(RelationKind::Concentric) => {
             painter.circle_stroke(c, 1.1 * h, ink);
@@ -1802,6 +2078,14 @@ fn paint_glyph(painter: &egui::Painter, badge: egui::Rect, glyph: Glyph) {
         Glyph::Relation(RelationKind::Coincident) => {
             line(v(-1.1, 0.5), v(1.1, -0.5));
             painter.circle_filled(c + v(0.35, -0.16) * h, ink.width * 1.4, ink.color);
+        }
+        Glyph::Relation(RelationKind::OnPlane) => {
+            // A plane seen at a slant, with a point on it.
+            line(v(-1.1, 0.6), v(0.5, 0.6));
+            line(v(0.5, 0.6), v(1.1, -0.6));
+            line(v(1.1, -0.6), v(-0.5, -0.6));
+            line(v(-0.5, -0.6), v(-1.1, 0.6));
+            painter.circle_filled(c, ink.width * 1.4, ink.color);
         }
         Glyph::Relation(
             RelationKind::SymmetricAboutPlane(_) | RelationKind::SymmetricAboutEdge,

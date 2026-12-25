@@ -69,6 +69,36 @@ pub fn is_same_loop(a: &[VertexId], b: &[VertexId]) -> bool {
     forward || backward
 }
 
+/// Which lines, faces and blocks run through each point, so that they are found without
+/// looking at all others. It follows from the elements: models compare equal without it, and
+/// one that was read back without it is searched the long way.
+#[derive(Clone, Debug, Default)]
+struct UsersOfPoints {
+    lines: BTreeSet<(VertexId, LineId)>,
+    faces: BTreeSet<(VertexId, FaceId)>,
+    blocks: BTreeSet<(VertexId, BlockId)>,
+    /// How many lines, faces and blocks it covers.
+    n: [usize; 3],
+}
+
+impl PartialEq for UsersOfPoints {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// The ids in `users` at `point`, in order.
+fn at_point<Id: Copy + Ord>(
+    users: &BTreeSet<(VertexId, Id)>,
+    point: VertexId,
+    first: Id,
+    last: Id,
+) -> impl Iterator<Item = Id> {
+    users
+        .range((point, first)..=(point, last))
+        .map(|(_, id)| *id)
+}
+
 /// The complete blockMesh model.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BlockMeshModel {
@@ -81,9 +111,110 @@ pub struct BlockMeshModel {
     next_raw_id: u64,
     changes: BTreeMap<ElementKey, ChangeState>,
     removed_baseline: BTreeSet<ElementKey>,
+    #[serde(skip)]
+    users: UsersOfPoints,
 }
 
 impl BlockMeshModel {
+    /// Puts a line in, in place of the one with that id if there is one; that one.
+    pub(crate) fn insert_line(&mut self, id: LineId, line: Line) -> Option<Line> {
+        let old = self.remove_line(id);
+        for point in [line.start, line.end] {
+            self.users.lines.insert((point, id));
+        }
+        self.users.n[0] += 1;
+        self.lines.insert(id, line);
+        old
+    }
+
+    /// Takes a line out.
+    pub(crate) fn remove_line(&mut self, id: LineId) -> Option<Line> {
+        let old = self.lines.remove(&id)?;
+        let mut is_known = false;
+        for point in [old.start, old.end] {
+            is_known |= self.users.lines.remove(&(point, id));
+        }
+        self.users.n[0] -= usize::from(is_known);
+        Some(old)
+    }
+
+    /// Puts a face in, in place of the one with that id if there is one; that one.
+    pub(crate) fn insert_face(&mut self, id: FaceId, face: Face) -> Option<Face> {
+        let old = self.remove_face(id);
+        for point in &face.vertices {
+            self.users.faces.insert((*point, id));
+        }
+        self.users.n[1] += 1;
+        self.faces.insert(id, face);
+        old
+    }
+
+    /// Takes a face out.
+    pub(crate) fn remove_face(&mut self, id: FaceId) -> Option<Face> {
+        let old = self.faces.remove(&id)?;
+        let mut is_known = false;
+        for point in &old.vertices {
+            is_known |= self.users.faces.remove(&(*point, id));
+        }
+        self.users.n[1] -= usize::from(is_known);
+        Some(old)
+    }
+
+    /// Puts a block in, in place of the one with that id if there is one; that one.
+    pub(crate) fn insert_block(&mut self, id: BlockId, block: Block) -> Option<Block> {
+        let old = self.remove_block(id);
+        for point in &block.vertices {
+            self.users.blocks.insert((*point, id));
+        }
+        self.users.n[2] += 1;
+        self.blocks.insert(id, block);
+        old
+    }
+
+    /// Takes a block out.
+    pub(crate) fn remove_block(&mut self, id: BlockId) -> Option<Block> {
+        let old = self.blocks.remove(&id)?;
+        let mut is_known = false;
+        for point in &old.vertices {
+            is_known |= self.users.blocks.remove(&(*point, id));
+        }
+        self.users.n[2] -= usize::from(is_known);
+        Some(old)
+    }
+
+    /// The lines at `point`, in creation order.
+    pub fn lines_at(&self, point: VertexId) -> Vec<LineId> {
+        if self.users.n[0] == self.lines.len() {
+            return at_point(&self.users.lines, point, LineId(0), LineId(u64::MAX)).collect();
+        }
+        (self.lines.iter())
+            .filter(|(_, l)| l.start == point || l.end == point)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// The faces through `point`, in creation order.
+    pub fn faces_at(&self, point: VertexId) -> Vec<FaceId> {
+        if self.users.n[1] == self.faces.len() {
+            return at_point(&self.users.faces, point, FaceId(0), FaceId(u64::MAX)).collect();
+        }
+        (self.faces.iter())
+            .filter(|(_, f)| f.vertices.contains(&point))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// The blocks with a corner at `point`, in creation order.
+    pub fn blocks_at(&self, point: VertexId) -> Vec<BlockId> {
+        if self.users.n[2] == self.blocks.len() {
+            return at_point(&self.users.blocks, point, BlockId(0), BlockId(u64::MAX)).collect();
+        }
+        (self.blocks.iter())
+            .filter(|(_, b)| b.vertices.contains(&point))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
     /// An empty model.
     pub fn new() -> Self {
         Self::default()
@@ -118,6 +249,12 @@ impl BlockMeshModel {
     /// Makes sure later allocations never collide with `raw` (used when replaying commands).
     pub(crate) fn reserve_raw_id(&mut self, raw: u64) {
         self.next_raw_id = self.next_raw_id.max(raw + 1);
+    }
+
+    /// Makes sure no id used in `other` so far is ever given out here (a model made again from
+    /// its steps, beside the one it replaces).
+    pub fn reserve_ids_of(&mut self, other: &Self) {
+        self.next_raw_id = self.next_raw_id.max(other.next_raw_id);
     }
 
     /// Looks up a point.
@@ -182,18 +319,23 @@ impl BlockMeshModel {
 
     /// Finds the line joining two points, in either direction.
     pub fn find_line_between(&self, a: VertexId, b: VertexId) -> Option<LineId> {
-        self.lines
-            .iter()
-            .find(|(_, l)| (l.start == a && l.end == b) || (l.start == b && l.end == a))
-            .map(|(id, _)| *id)
+        self.lines_at(a).into_iter().find(|id| {
+            let line = &self.lines[id];
+            (line.start == a && line.end == b) || (line.start == b && line.end == a)
+        })
     }
 
     /// Finds the face whose loop equals `loop_ids` (same cyclic order, either direction).
     pub fn find_face_by_loop(&self, loop_ids: &[VertexId]) -> Option<FaceId> {
-        self.faces
-            .iter()
-            .find(|(_, f)| is_same_loop(&f.vertices, loop_ids))
-            .map(|(id, _)| *id)
+        (self.faces_at(*loop_ids.first()?).into_iter())
+            .find(|id| is_same_loop(&self.faces[id].vertices, loop_ids))
+    }
+
+    /// Finds the block with these corners, in any order.
+    pub fn find_block_by_corners(&self, corners: &[VertexId]) -> Option<BlockId> {
+        let wanted: BTreeSet<VertexId> = corners.iter().copied().collect();
+        (self.blocks_at(*corners.first()?).into_iter())
+            .find(|id| wanted == self.blocks[id].vertices.iter().copied().collect())
     }
 
     /// True if a loop closes: all its points exist and every side (including the closing one)
@@ -252,14 +394,12 @@ impl BlockMeshModel {
         let Some(face) = self.faces.get(&id) else {
             return Vec::new();
         };
-        self.blocks
-            .iter()
-            .filter(|(_, b)| {
-                hex_face_loops(&b.vertices)
+        (self.blocks_at(face.vertices[0]).into_iter())
+            .filter(|id| {
+                hex_face_loops(&self.blocks[id].vertices)
                     .iter()
                     .any(|l| is_same_loop(l, &face.vertices))
             })
-            .map(|(bid, _)| *bid)
             .collect()
     }
 

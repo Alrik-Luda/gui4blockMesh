@@ -14,6 +14,18 @@ Edit block
 ## extrude_faces
 Extrude faces
 
+## revolve
+Revolve
+
+## add_reference
+Add {name}
+
+## snap_to_plane
+Snap to {plane}
+
+## lock_to_plane
+Lock to {plane}
+
 ## remove_couple
 Remove couple {name}
 
@@ -193,3 +205,36 @@ Non-conformal couples
 
 ## import_patch
 Patch
+
+## apply_variables
+Change variables
+
+## suppress_step
+Suppress step {number}
+
+## unsuppress_step
+Unsuppress step {number}
+
+## edit_step
+Edit step {number}
+
+## changed_outside
+Changed outside
+
+## move_elements
+Move {elements}
+
+## rotate_elements
+Rotate {elements}
+
+## scale_elements
+Scale {elements}
+
+## delete_elements
+Delete {elements}
+
+## set_block_length
+Set block length
+
+## grade_edge
+Grade edge

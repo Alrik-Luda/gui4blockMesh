@@ -1,7 +1,7 @@
 # User docs
 
 Headings, fixed sentences and picture captions of the user documentation that is generated
-from the help texts (`docs/user/tools.md`, `reference.md`, `glossary.md`, `reports.md`).
+from the help texts (`docs/user/en/tools.md`, `reference.md`, `glossary.md`, `reports.md`).
 
 ## tools_title
 Tools
@@ -26,6 +26,15 @@ Reports
 
 ## reports_intro
 Every report that has an explanation: why it appears, what blockMesh or OpenFOAM would do, and how to fix it. The reports panel opens the same explanation for the report under the pointer.
+
+## keys_title
+Keys and menus
+
+## keys_intro
+Every command with its menu and its keys in the default gui4blockMesh keymap. Edit > Preferences > Keys switches to the Blender or ParaView keymap and rebinds single keys; the menus always show the keys in use. `Ctrl` is `Cmd` on macOS. Commands marked "keys only" have no menu item.
+
+## generated_for
+Generated for gui4blockMesh
 
 ## more
 More
@@ -104,3 +113,12 @@ In-window options
 
 ## commands
 Commands
+
+## needs_heading
+What the tools need
+
+## tool
+Tool
+
+## needs
+Needs

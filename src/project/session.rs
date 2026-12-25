@@ -8,6 +8,7 @@ use std::path::Path;
 use diagnostics::{Report, ReportSource, Severity};
 
 use super::resolved_path;
+use crate::editing::steps::StepTree;
 use mesh_model::BlockMeshModel;
 use project_storage::{
     AutosaveFile, DictStatus, EditingPreferences, KeymapSettings, ProjectId, ProjectOverrides,
@@ -25,6 +26,9 @@ pub struct RestoredState {
     pub report: Option<Report>,
 }
 
+/// The significant digits of the steps in an autosave: all a number has.
+const AUTOSAVE_DIGITS: u32 = 17;
+
 /// Work on a dictionary that was autosaved but never exported, found when it opens.
 #[derive(Clone, Debug)]
 pub struct Recovery {
@@ -34,6 +38,8 @@ pub struct Recovery {
     pub saved_unix_seconds: u64,
     /// True if the file on disk is no longer the one the work started from.
     pub is_dict_changed: bool,
+    /// The steps it was made with, as comment lines.
+    pub steps: String,
 }
 
 /// User settings, recent projects and per-dictionary records.
@@ -147,6 +153,38 @@ impl ProjectSession {
             .unwrap_or_default()
     }
 
+    /// The reports dismissed in the project of the dictionary at `dict_path`; none without a
+    /// sidecar.
+    pub fn dismissed_reports(&self, dict_path: &Path) -> Vec<String> {
+        let Some(store) = &self.store else {
+            return Vec::new();
+        };
+        store
+            .load_record(&ProjectId::for_path(&resolved_path(dict_path)))
+            .ok()
+            .flatten()
+            .map(|record| record.dismissed_reports)
+            .unwrap_or_default()
+    }
+
+    /// Saves the dismissed reports `keys` in the sidecar of the dictionary at `dict_path`,
+    /// keeping the rest of the sidecar.
+    pub fn save_dismissed_reports(&self, dict_path: &Path, keys: &[String]) -> Option<Report> {
+        let store = self.store.as_ref()?;
+        let path = resolved_path(dict_path);
+        let id = ProjectId::for_path(&path);
+        let mut record = store
+            .load_record(&id)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| ProjectRecord::new(path.display().to_string()));
+        record.dismissed_reports = keys.to_vec();
+        store
+            .save_record(&id, &record)
+            .err()
+            .map(|e| store_report(report::program::PROJECT_STATE_NOT_SAVED, &e))
+    }
+
     /// Saves `overrides` in the sidecar of the dictionary at `dict_path`, keeping the rest
     /// of the sidecar.
     pub fn save_overrides(&self, dict_path: &Path, overrides: &ProjectOverrides) -> Option<Report> {
@@ -253,16 +291,17 @@ impl ProjectSession {
         let store = self.store.as_ref()?;
         let path = resolved_path(dict_path);
         let id = ProjectId::for_path(&path);
-        let overrides = store
+        let (overrides, dismissed) = store
             .load_record(&id)
             .ok()
             .flatten()
-            .map(|record| record.overrides)
+            .map(|record| (record.overrides, record.dismissed_reports))
             .unwrap_or_default();
         let mut record = ProjectRecord::new(path.display().to_string());
         record.baseline_fingerprint = fingerprint;
         record.view = view;
         record.overrides = overrides;
+        record.dismissed_reports = dismissed;
         store
             .save_record(&id, &record)
             .err()
@@ -278,15 +317,22 @@ impl ProjectSession {
         dict_path: &Path,
         base_fingerprint: &str,
         model: &BlockMeshModel,
+        steps: &StepTree,
     ) -> Option<Report> {
         let store = self.store.as_ref()?;
         let path = resolved_path(dict_path);
-        let autosave = AutosaveFile::new(
+        let mut autosave = AutosaveFile::new(
             model.clone(),
             Some(path.display().to_string()),
             Some(base_fingerprint.to_string()),
             now_unix_seconds(),
         );
+        let options = dialects::ExportOptions {
+            keeps_loose_geometry: true,
+            significant_digits: Some(AUTOSAVE_DIGITS),
+            ..Default::default()
+        };
+        autosave.steps = super::step_comments::write(steps, model, &options, "");
         store
             .write_autosave(&ProjectId::for_path(&path), &autosave)
             .err()
@@ -319,10 +365,10 @@ impl ProjectSession {
         match store.read_autosave(&id) {
             Ok(Some(autosave)) => (
                 Some(Recovery {
-                    is_dict_changed: autosave.base_fingerprint.as_deref()
-                        != Some(current_fingerprint),
+                    is_dict_changed: autosave.is_dict_changed_since(Some(current_fingerprint)),
                     saved_unix_seconds: autosave.saved_unix_seconds,
                     model: autosave.model,
+                    steps: autosave.steps,
                 }),
                 None,
             ),
@@ -467,7 +513,7 @@ mod tests {
             .unwrap();
         assert!(
             session
-                .write_autosave(&dict, &fingerprint, &model)
+                .write_autosave(&dict, &fingerprint, &model, &StepTree::default())
                 .is_none()
         );
         let (found, report) = session.recovery(&dict, &fingerprint);
