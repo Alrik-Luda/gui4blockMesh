@@ -95,7 +95,7 @@ fn member_label(kind: ElementKind, member: &[mesh_model::VertexId]) -> String {
 impl ViewportApp {
     /// True if `pointer` is over the open disc in `pane`: the disc takes the clicks there.
     pub(super) fn is_over_stack_disc(&self, pane: PaneId, pointer: Option<egui::Pos2>) -> bool {
-        match (&self.stack_disc.open, pointer) {
+        match (&self.pick.stack_disc.open, pointer) {
             (Some(open), Some(pointer)) => {
                 open.pane == pane && pointer.distance(open.centre) <= open.radius()
             }
@@ -105,8 +105,8 @@ impl ViewportApp {
 
     /// Closes the open disc; true if one was open (`Esc`).
     pub(super) fn close_stack_disc(&mut self) -> bool {
-        self.stack_disc.hover = None;
-        self.stack_disc.open.take().is_some()
+        self.pick.stack_disc.hover = None;
+        self.pick.stack_disc.open.take().is_some()
     }
 
     /// Runs the stack disc in `pane` after the scene was drawn there: waits for the cursor to
@@ -121,14 +121,14 @@ impl ViewportApp {
     ) {
         let now = ui.input(|i| i.time);
         let pointer = response.hover_pos();
-        let camera = *self.panes.camera(pane);
-        if let Some(open) = &self.stack_disc.open {
+        let camera = *self.view.panes.camera(pane);
+        if let Some(open) = &self.pick.stack_disc.open {
             if open.pane != pane {
                 return;
             }
             let has_left = pointer.is_none_or(|p| p.distance(open.centre) > open.radius());
             if has_left || open.camera != camera || self.transform.drag.is_some() {
-                self.stack_disc.open = None;
+                self.pick.stack_disc.open = None;
                 return;
             }
             let open = open.clone();
@@ -140,13 +140,13 @@ impl ViewportApp {
                 let kind = open.stack.kind;
                 let member = &open.stack.members[index];
                 if ui.input(|i| i.modifiers.shift) {
-                    self.selection.toggle(kind, member);
+                    self.pick.selection.toggle(kind, member);
                 } else {
-                    self.selection.replace(kind, member);
-                    if self.selection_filter == SelectionFilter::Auto {
-                        self.active_kind = kind;
+                    self.pick.selection.replace(kind, member);
+                    if self.pick.filter == SelectionFilter::Auto {
+                        self.pick.active_kind = kind;
                     }
-                    self.stack_disc.open = None;
+                    self.pick.stack_disc.open = None;
                 }
             }
             return;
@@ -154,7 +154,7 @@ impl ViewportApp {
         let is_waiting_allowed = !is_input_blocked
             && self.transform.drag.is_none()
             && !ui.input(|i| i.pointer.any_down());
-        let pick = PickKinds::for_filter(self.selection_filter, self.active_kind, false);
+        let pick = PickKinds::for_filter(self.pick.filter, self.pick.active_kind, false);
         let can_pick = |kind: ElementKind| match kind {
             ElementKind::Point => pick.points,
             ElementKind::Line => pick.lines,
@@ -170,7 +170,7 @@ impl ViewportApp {
                     .get(*index)
                     .is_some_and(|stack| can_pick(stack.kind))
             });
-        match (candidate, &self.stack_disc.hover) {
+        match (candidate, &self.pick.stack_disc.hover) {
             (Some(stack), Some(hover))
                 if hover.pane == pane && hover.stack == stack && hover.camera == camera =>
             {
@@ -178,14 +178,14 @@ impl ViewportApp {
                 if waited >= DISC_DELAY_S {
                     let centre = self.scene.stack_mark(pane.index(), stack);
                     if let (Some(centre), Some(found)) = (centre, self.scene.stacks().get(stack)) {
-                        self.stack_disc.open = Some(OpenDisc {
+                        self.pick.stack_disc.open = Some(OpenDisc {
                             pane,
                             stack: found.clone(),
                             centre,
                             camera,
                         });
                     }
-                    self.stack_disc.hover = None;
+                    self.pick.stack_disc.hover = None;
                     ui.ctx().request_repaint();
                 } else {
                     ui.ctx()
@@ -193,7 +193,7 @@ impl ViewportApp {
                 }
             }
             (Some(stack), _) => {
-                self.stack_disc.hover = Some(StackHover {
+                self.pick.stack_disc.hover = Some(StackHover {
                     pane,
                     stack,
                     since: now,
@@ -201,7 +201,7 @@ impl ViewportApp {
                 });
                 ui.ctx().request_repaint_after_secs(DISC_DELAY_S as f32);
             }
-            (None, Some(hover)) if hover.pane == pane => self.stack_disc.hover = None,
+            (None, Some(hover)) if hover.pane == pane => self.pick.stack_disc.hover = None,
             (None, _) => {}
         }
     }
@@ -231,8 +231,8 @@ impl ViewportApp {
                 egui::Stroke::new(1.0, ink.gamma_multiply(0.35)),
             );
             let is_selected = match open.stack.kind {
-                ElementKind::Point => self.selection.contains_all(member),
-                kind => self.selection.is_covered(kind, member),
+                ElementKind::Point => self.pick.selection.contains_all(member),
+                kind => self.pick.selection.is_covered(kind, member),
             };
             let fill = if is_selected {
                 SELECTION_COLOUR

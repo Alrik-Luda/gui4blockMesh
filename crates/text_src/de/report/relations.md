@@ -207,5 +207,5 @@ Fläche {face} würde sich auf eine Ecke von {angle}° schließen, unter die Gre
 
 ## stops_edit_because
 count: n
-one: {names} verhindert diese Bearbeitung: {reasons}. Die Grenzen, wie weit eine Flächeninhaltsbeziehung eine Fläche umformen darf, stehen unter Einstellungen > Bearbeiten.
-other: {names} verhindern diese Bearbeitung: {reasons}. Die Grenzen, wie weit eine Flächeninhaltsbeziehung eine Fläche umformen darf, stehen unter Einstellungen > Bearbeiten.
+one: {names} verhindert diese Bearbeitung: {reasons}. Der Dialog zum Schritt der Beziehung hat die Grenzen, wie weit sie eine Fläche umformen darf.
+other: {names} verhindern diese Bearbeitung: {reasons}. Die Dialoge zu den Schritten der Beziehungen haben die Grenzen, wie weit sie eine Fläche umformen dürfen.

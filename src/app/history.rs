@@ -126,11 +126,8 @@ impl HistoryKeyHold {
 /// Runs `n_steps` undos (or redos) and refreshes what depends on the model; on the worker.
 /// `surfaces` is the geometry read and the projections onto it worked out so far.
 fn run_job(
-    mut history: EditHistory,
-    mut model: BlockMeshModel,
-    mut selection: Selection,
-    is_undo: bool,
-    n_steps: usize,
+    (mut history, mut model, mut selection): (EditHistory, BlockMeshModel, Selection),
+    (is_undo, n_steps): (bool, usize),
     progress: &Mutex<JobProgress>,
     surfaces: (&CaseGeometry, &ProjectionCache),
 ) -> JobResult {
@@ -177,23 +174,23 @@ fn run_job(
 impl ViewportApp {
     /// True while an undo or redo runs; the app takes no input then.
     pub fn is_busy(&self) -> bool {
-        self.history_job.is_some()
+        self.history.job.is_some()
     }
 
     /// Starts `n_steps` undos (`is_undo`) or redos on a worker thread. Ignored while a job
     /// runs; says so in a notice when there is nothing to undo or redo.
     pub(super) fn request_history_steps(&mut self, is_undo: bool, n_steps: usize, now: f64) {
-        if self.history_job.is_some() || self.transform.drag.is_some() {
+        if self.history.job.is_some() || self.transform.drag.is_some() {
             return;
         }
         let Some(document) = &self.document else {
             return;
         };
-        self.history.note_selection(&self.selection);
+        self.history.edits.note_selection(&self.pick.selection);
         let available = if is_undo {
-            self.history.position()
+            self.history.edits.position()
         } else {
-            self.history.labels().len() - self.history.position()
+            self.history.edits.labels().len() - self.history.edits.position()
         };
         let n_steps = n_steps.min(available);
         if n_steps == 0 {
@@ -202,12 +199,12 @@ impl ViewportApp {
             } else {
                 report::history::NOTHING_TO_REDO
             });
-            self.notices.post(Severity::Note, message);
+            self.messages.notices.post(Severity::Note, message);
             return;
         }
-        let history = std::mem::take(&mut self.history);
+        let history = std::mem::take(&mut self.history.edits);
         let model = document.model.clone();
-        let selection = self.selection.clone();
+        let selection = self.pick.selection.clone();
         let progress = Arc::new(Mutex::new(JobProgress {
             n_total: n_steps,
             is_undo,
@@ -215,21 +212,18 @@ impl ViewportApp {
         }));
         let shared = Arc::clone(&progress);
         let (geometry, projections) = (
-            Arc::clone(&self.geometry),
-            Arc::clone(&self.projection_cache),
+            Arc::clone(&self.geometry.case),
+            Arc::clone(&self.geometry.projections),
         );
         let worker = std::thread::spawn(move || {
             run_job(
-                history,
-                model,
-                selection,
-                is_undo,
-                n_steps,
+                (history, model, selection),
+                (is_undo, n_steps),
                 &shared,
                 (&geometry, &projections),
             )
         });
-        self.history_job = Some(HistoryJob {
+        self.history.job = Some(HistoryJob {
             worker,
             progress,
             started_at: now,
@@ -239,28 +233,31 @@ impl ViewportApp {
     /// Takes over the result of a finished job: the model, history, selection, scene and
     /// check results, and says what was done. Keeps the UI polling while one runs.
     pub(super) fn poll_history_job(&mut self, ctx: &egui::Context) {
-        let Some(job) = &self.history_job else {
+        let Some(job) = &self.history.job else {
             return;
         };
         if !job.worker.is_finished() {
             ctx.request_repaint_after_secs(JOB_POLL_S);
             return;
         }
-        let job = self.history_job.take().expect("checked above");
+        let job = self.history.job.take().expect("checked above");
         let is_undo = job.progress.lock().map(|p| p.is_undo).unwrap_or(true);
         let result = match job.worker.join() {
             Ok(result) => result,
             Err(_) => {
-                self.history = EditHistory::new(&self.selection);
+                self.history.edits = EditHistory::new(&self.pick.selection);
                 let message = Message::new(report::history::UNDO_FAILED);
-                self.notices.post(Severity::Error, message.clone());
-                self.reports
-                    .push(Report::new(Severity::Error, ReportSource::Program, message));
+                self.messages.notices.post(Severity::Error, message.clone());
+                self.messages.reports.push(Report::new(
+                    Severity::Error,
+                    ReportSource::Program,
+                    message,
+                ));
                 return;
             }
         };
-        self.history = result.history;
-        self.selection = result.selection;
+        self.history.edits = result.history;
+        self.pick.selection = result.selection;
         if let Some(document) = &mut self.document {
             document.model = result.model;
         }
@@ -269,13 +266,15 @@ impl ViewportApp {
             self.scene = scene;
             self.forget_undone_steps();
             self.scene.hide(self.hidden_elements());
-            self.grading_preview = None;
-            self.reports.replace_source(ReportSource::Check, checks);
+            self.preview.commands = None;
+            self.messages
+                .reports
+                .replace_source(ReportSource::Check, checks);
             self.drop_reports_about_gone_elements();
-            self.reports_panel.clear_selection();
-            self.highlight = Highlight::default();
-            self.hovered = None;
-            self.is_title_stale = true;
+            self.messages.panel.clear_selection();
+            self.pick.highlight = Highlight::default();
+            self.pick.hovered = None;
+            self.files.is_title_stale = true;
         }
         let (nothing_id, single_id, several_id, action) = if is_undo {
             (
@@ -299,7 +298,7 @@ impl ViewportApp {
                 .with("hint", self.key_hint(ctx, action)),
             several => Message::new(several_id).with("n_steps", several.len()),
         };
-        self.notices.post(Severity::Note, message);
+        self.messages.notices.post(Severity::Note, message);
     }
 
     /// Intercepts the undo and redo keys among this frame's `key_actions`: a press starts a
@@ -315,35 +314,36 @@ impl ViewportApp {
             .iter()
             .filter(|a| matches!(a, InputAction::Undo | InputAction::Redo))
         {
-            let is_same_key_held = self.history_key_hold.is_some_and(|h| h.action() == *action);
-            if !is_same_key_held && self.history_job.is_none() {
-                self.history_key_hold = Some(HistoryKeyHold::Waiting {
+            let is_same_key_held = self.history.key_hold.is_some_and(|h| h.action() == *action);
+            if !is_same_key_held && self.history.job.is_none() {
+                self.history.key_hold = Some(HistoryKeyHold::Waiting {
                     action: *action,
                     since: now,
                 });
             }
         }
         key_actions.retain(|a| !matches!(a, InputAction::Undo | InputAction::Redo));
-        let Some(hold) = self.history_key_hold else {
+        let Some(hold) = self.history.key_hold else {
             return;
         };
         let is_key_down = self
+            .settings
             .keymap
             .keys_of(hold.action())
             .any(|chord| ctx.input(|i| i.key_down(chord.key)));
         match hold {
             HistoryKeyHold::Waiting { action, .. } if !is_key_down => {
-                self.history_key_hold = None;
+                self.history.key_hold = None;
                 self.request_history_steps(action == InputAction::Undo, 1, now);
             }
             HistoryKeyHold::Waiting { action, since } if now - since >= LONG_PRESS_S => {
-                self.history_key_hold = Some(HistoryKeyHold::Consumed { action });
-                self.is_history_window_open = true;
+                self.history.key_hold = Some(HistoryKeyHold::Consumed { action });
+                self.history.is_window_open = true;
             }
             HistoryKeyHold::Waiting { since, .. } => {
                 ctx.request_repaint_after_secs((since + LONG_PRESS_S - now).max(0.0) as f32);
             }
-            HistoryKeyHold::Consumed { .. } if !is_key_down => self.history_key_hold = None,
+            HistoryKeyHold::Consumed { .. } if !is_key_down => self.history.key_hold = None,
             HistoryKeyHold::Consumed { .. } => {}
         }
     }
@@ -351,7 +351,7 @@ impl ViewportApp {
     /// The banner of a job running longer than [`BUSY_BANNER_DELAY_S`]: a spinner and the
     /// step being processed, at the top of the viewport.
     pub(super) fn show_busy_banner(&self, ctx: &egui::Context) {
-        let Some(job) = &self.history_job else {
+        let Some(job) = &self.history.job else {
             return;
         };
         let now = ctx.input(|i| i.time);
@@ -380,15 +380,15 @@ impl ViewportApp {
     /// The History window: every kept step, the done ones first; a click jumps to the state
     /// after that step (the first row: before the oldest kept step). Hidden while a job runs.
     pub(super) fn show_history_window(&mut self, ctx: &egui::Context) {
-        if !self.is_history_window_open || self.history_job.is_some() || self.document.is_none() {
-            self.history_scrolled_to = None;
+        if !self.history.is_window_open || self.history.job.is_some() || self.document.is_none() {
+            self.history.scrolled_to = None;
             return;
         }
-        self.history.note_selection(&self.selection);
-        let labels = self.history.labels();
-        let position = self.history.position();
-        let should_scroll = self.history_scrolled_to != Some(position);
-        self.history_scrolled_to = Some(position);
+        self.history.edits.note_selection(&self.pick.selection);
+        let labels = self.history.edits.labels();
+        let position = self.history.edits.position();
+        let should_scroll = self.history.scrolled_to != Some(position);
+        self.history.scrolled_to = Some(position);
         let mut target = None;
         let mut is_open = true;
         egui::Window::new(text_src::label(labels::history::HISTORY))
@@ -402,7 +402,7 @@ impl ViewportApp {
                 ui.label(
                     egui::RichText::new(
                         Message::new(status::window::history::INTRO)
-                            .with("n_kept", self.history.limit())
+                            .with("n_kept", self.history.edits.limit())
                             .resolve(),
                     )
                     .weak(),
@@ -440,11 +440,11 @@ impl ViewportApp {
                         }
                     });
             });
-        self.is_history_window_open = is_open;
+        self.history.is_window_open = is_open;
         if let Some(target) = target
             && target != position
         {
-            self.is_history_window_open = false;
+            self.history.is_window_open = false;
             let now = ctx.input(|i| i.time);
             if target < position {
                 self.request_history_steps(true, position - target, now);

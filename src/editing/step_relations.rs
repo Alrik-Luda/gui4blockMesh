@@ -9,8 +9,8 @@
 //! [`super::steps::plan_steps`] puts a step "Remove relation" before the edit.
 
 use mesh_model::{
-    AreaLimits, BlockMeshModel, LineId, LockAxes, LockedElement, ModelCommand, Relation,
-    RelationKind, VertexId, relations::measure::fit_problem,
+    BlockMeshModel, LineId, LockAxes, LockedElement, ModelCommand, Relation, RelationKind,
+    VertexId, relations::measure::fit_problem,
 };
 use text_src::{Message, StatusId, report, status};
 
@@ -473,7 +473,7 @@ impl Relate {
                     }
                     RelationChange::Solve => {
                         // An area relation keeps the limits of its own.
-                        let settled = commands_to_solve(run.model, &[place], AreaLimits::default())
+                        let settled = commands_to_solve(run.model, &[place])
                             .map_err(|refusal| StepOutcome::Refused(refusal.text()))?;
                         return run.take(settled);
                     }

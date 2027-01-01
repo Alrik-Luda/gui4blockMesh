@@ -1,6 +1,6 @@
 # Capabilities
 
-_Last changed: 2026-12-24_
+_Last changed: 2026-12-25_
 
 What gui4blockMesh does today, what is coming and what is not planned. Dictionaries follow
 OpenFOAM 14 (Foundation).
@@ -44,7 +44,7 @@ OpenFOAM 14 (Foundation).
 | Cell divisions with grading, colour by patch or region | ✅ |
 | Geometry surfaces and projection preview | ✅ |
 | Origin and world axes | ✅ |
-| Cells inside blocks | 🔜 |
+| Cells inside blocks: the worst ones outlined, by the Mesh quality dialog | ✅ |
 | Colour-blind palettes, own patch colours, line and point sizes | 🔜 |
 
 ## Editing
@@ -80,7 +80,8 @@ OpenFOAM 14 (Foundation).
 | Non-conformal couples | ✅ | |
 | Boundary conditions per patch type | 🔜 | |
 | Geometry: box, sphere, cylinder, plane, STL, OBJ | ✅ | |
-| Geometry: STEP files, curves (`projectCurve`), other searchable types | 🔜 | Kept in the dictionary, not shown |
+| Import STEP files with assemblies, STL and OBJ files, in their unit | ✅ | STEP is converted to triangles, as finely as asked |
+| Geometry: curves (`projectCurve`), other searchable types | 🔜 | Kept in the dictionary, not shown |
 | Projecting points and faces from the GUI | 🔜 | Edges can be projected today |
 
 ## Checks
@@ -89,7 +90,10 @@ OpenFOAM 14 (Foundation).
 |---|---|
 | Errors blockMesh would stop on, before export | ✅ |
 | Cell quality warnings (growth, size jumps, twisted blocks) | ✅ |
+| Mesh quality as checkMesh reports it: non-orthogonality, skewness, aspect ratio, volumes, while you edit | ✅ |
 | Checks of coupled patches as OpenFOAM 14 does them | ✅ |
+| Cyclic pairs that do not match cell by cell, wedges that are not flat, pairs to merge that lie apart | ✅ |
+| Blocks that overlap | 🔜 |
 
 ## Interface
 
@@ -99,7 +103,7 @@ OpenFOAM 14 (Foundation).
 | Keymaps: gui4blockMesh, Blender, ParaView, own keys | ✅ |
 | German interface: menus, help, reports and status bar | ✅ |
 | German user documentation: generated pages (tools, reference, glossary, reports, keys) | ✅ |
-| German pictures and hand-written pages (getting started, workflows) | 🔜 |
+| German pictures and hand-written pages (getting started, workflows) | ✅ |
 | Built-in help: a tip on every control, a longer hint, the Help window (`F1`), a glossary and an explanation of every report | ✅ |
 | Side panel: legend, tools, the picked element with its values and hierarchy, dialogs, relations | ✅ |
 | Right-click menus for blocks, the up axis and units; interface scale | ✅ |
@@ -107,6 +111,7 @@ OpenFOAM 14 (Foundation).
 | Hide and show single elements from the inventory | 🔜 |
 | Warnings that clear when their cause is fixed, or are dismissed by hand | ✅ |
 | Variables and expressions of the dictionary as an editable list, kept on writing | ✅ |
+| Tutorials in English and German, with their finished cases | ✅ |
 | Relations for CFD: face area (fixed, equal, ratio) and length ratio | ✅ |
 | Relations for CFD: wall spacing, wedge and periodic pairs | 🔜 |
 

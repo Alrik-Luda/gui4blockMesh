@@ -51,15 +51,15 @@ mod scale;
 pub mod surface;
 pub mod vector;
 
-pub use command::{CommandError, FlagUpdate, ModelCommand};
+pub use command::{CommandError, ModelCommand};
 pub use curve::{
     ArcGeometry, arc_geometry, end_direction, end_handle, handle_points, interior_points,
     points_along, sample_line_shape, sample_line_shape_evenly, with_handle_moved,
     with_interior_points,
 };
 pub use element::{
-    Block, Bound, ChangeState, CoupleTransform, DefaultPatch, ElementState, Face, FaceKind,
-    Grading, GradingEntry, GradingSegment, Line, LineShape, MappedCoupling, MappedOffset,
+    Block, Bound, CoupleTransform, DefaultPatch, ElementState, Face, FaceKind, Grading,
+    GradingEntry, GradingSegment, Line, LineShape, MOST_CELLS_ALONG, MappedCoupling, MappedOffset,
     NonConformalCouple, NonConformalSetup, Patch, PatchType, Scaling, Settings, Variable, Vertex,
 };
 pub use history::{History, HistoryStep, StepError};

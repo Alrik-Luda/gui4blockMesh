@@ -14,12 +14,6 @@ live
 ## check_while_dragging
 Check while dragging
 
-## typed_tool_values
-Typed tool values
-
-## apply_at_once
-apply at once
-
 ## typed_or_snapped
 typed or snapped
 

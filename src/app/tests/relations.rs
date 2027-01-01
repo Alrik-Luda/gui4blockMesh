@@ -1,6 +1,8 @@
 //! Relations and locks: adding them, edits kept to them, refusing and breaking,
 //! locks, the marks and the check.
 
+use crate::input::shortcuts::InputAction;
+use crate::selection::ElementKind;
 use mesh_model::{Axis, LockedElement, RelationKind};
 use project_storage::RelationConflictSetting;
 
@@ -69,7 +71,12 @@ fn a_relation_is_added_for_the_picks_and_undone_in_one_step() {
         "the edge's own 10 mm"
     );
     assert_eq!(
-        app.history.labels().last().map(Message::resolve).as_deref(),
+        app.history
+            .edits
+            .labels()
+            .last()
+            .map(Message::resolve)
+            .as_deref(),
         Some("Add relation")
     );
     app.add_relation(RelationKind::FixedLength);
@@ -96,7 +103,7 @@ fn moving_one_end_takes_the_other_along_and_a_locked_end_refuses_or_breaks() {
     let (mut app, c) = cube_with_top_along_x(&ctx);
     let up = DVec3::new(0.0, 0.004, 0.0);
     let (start3, start2) = (position(&app, c[3]), position(&app, c[2]));
-    app.move_selection_by(up, Placement::Dragged, ConflictPolicy::Refuse);
+    app.move_selection_by(up, Placement::Dragged);
     assert_eq!(position(&app, c[3]), start3 + up);
     assert!(
         (position(&app, c[2]) - (start2 + up)).length() < 1e-12,
@@ -115,7 +122,7 @@ fn moving_one_end_takes_the_other_along_and_a_locked_end_refuses_or_breaks() {
     );
     app.select_explicitly(ElementKind::Point, &[vec![c[3]]]);
     let before = position(&app, c[3]);
-    app.move_selection_by(up, Placement::Dragged, app.relation_policy());
+    app.move_selection_by(up, Placement::Dragged);
     assert_eq!(position(&app, c[3]), before, "refused");
     let notice = app.notice_text().unwrap_or_default().to_string();
     assert!(
@@ -123,12 +130,12 @@ fn moving_one_end_takes_the_other_along_and_a_locked_end_refuses_or_breaks() {
         "{notice}"
     );
     // With Alt breaking relations, the relation goes and the point moves.
-    let problem = app.session.update_editing_preferences(|p| {
+    let problem = app.settings.session.update_editing_preferences(|p| {
         p.relation_conflicts = RelationConflictSetting::BreakWithKey
     });
     assert!(problem.is_none());
     app.relations.is_alt_held = true;
-    app.move_selection_by(up, Placement::Dragged, app.relation_policy());
+    app.move_selection_by(up, Placement::Dragged);
     assert_eq!(position(&app, c[3]), before + up);
     assert!(
         app.document()
@@ -192,11 +199,7 @@ fn locked_coordinates_stay_and_unlock_frees_them() {
     let lock = app.document().unwrap().model.settings().locks[&LockedElement::Point(c[0])];
     assert_eq!(lock.rotation, [false; 3], "points do not turn");
     let start = position(&app, c[0]);
-    app.move_selection_by(
-        DVec3::new(0.001, 0.0, 0.002),
-        Placement::Dragged,
-        ConflictPolicy::Refuse,
-    );
+    app.move_selection_by(DVec3::new(0.001, 0.0, 0.002), Placement::Dragged);
     assert_eq!(position(&app, c[0]), start + DVec3::new(0.001, 0.0, 0.0));
     assert!(
         app.notice_text()
@@ -245,7 +248,12 @@ fn a_relation_that_does_not_hold_is_checked_marked_and_solved() {
     app.solve_relation(0);
     assert_eq!(app.relations.met, vec![true]);
     assert_eq!(
-        app.history.labels().last().map(Message::resolve).as_deref(),
+        app.history
+            .edits
+            .labels()
+            .last()
+            .map(Message::resolve)
+            .as_deref(),
         Some("Solve relation")
     );
 }
@@ -255,7 +263,7 @@ fn a_point_and_an_edge_or_two_points_offer_the_package_b_relations() {
     let ctx = egui::Context::default();
     let (mut app, c) = cube(&ctx);
     pick_edge(&mut app, c[0], c[1]);
-    app.selection.add(ElementKind::Point, &[c[6]]);
+    app.pick.selection.add(ElementKind::Point, &[c[6]]);
     let kinds = app.applicable_relation_kinds();
     assert!(kinds.contains(&RelationKind::Midpoint) && kinds.contains(&RelationKind::Coincident));
     assert!(!kinds.contains(&RelationKind::Parallel));
@@ -298,10 +306,10 @@ fn a_curved_edge_and_its_neighbour_offer_tangent_and_the_arc_bends_to_it() {
     arc.shape = mesh_model::LineShape::ArcThroughPoint(
         p1.lerp(p2, 0.5) + (p1 - position(&app, c[0])).normalize() * 0.003,
     );
-    assert!(app.apply_edit(
-        crate::editing::test_step("Arc"),
-        vec![mesh_model::ModelCommand::set_line(side, arc)]
-    ));
+    change_file(
+        &mut app,
+        vec![mesh_model::ModelCommand::set_line(side, arc)],
+    );
     app.select_explicitly(ElementKind::Line, &both);
     assert!(
         app.applicable_relation_kinds()
@@ -317,18 +325,14 @@ fn the_first_pick_stays_and_the_last_follows() {
     let ctx = egui::Context::default();
     let (mut app, c) = cube(&ctx);
     app.select_explicitly(ElementKind::Point, &[vec![c[3]]]);
-    app.move_selection_by(
-        DVec3::new(0.0, 0.002, 0.0),
-        Placement::Dragged,
-        ConflictPolicy::Refuse,
-    );
+    app.move_selection_by(DVec3::new(0.0, 0.002, 0.0), Placement::Dragged);
     let lifted = position(&app, c[3]);
     let start: Vec<DVec3> = c.iter().map(|p| position(&app, *p)).collect();
     let bottom = crate::selection::element_key(&[c[0], c[1]]);
     let top = crate::selection::element_key(&[c[3], c[2]]);
     // Bottom first: the top edge follows, swinging its v3 down about v2.
     app.select_explicitly(ElementKind::Line, std::slice::from_ref(&bottom));
-    app.selection.add(ElementKind::Line, &top);
+    app.pick.selection.add(ElementKind::Line, &top);
     app.add_relation(RelationKind::Parallel);
     assert_eq!(app.relations.met, vec![true]);
     for i in [0, 1, 2, 4, 5, 6, 7] {
@@ -345,7 +349,7 @@ fn the_first_pick_stays_and_the_last_follows() {
     app.handle_action(InputAction::Undo, &ctx);
     let _ = wait_until_idle(&ctx, &mut app, 200);
     app.select_explicitly(ElementKind::Line, &[top]);
-    app.selection.add(ElementKind::Line, &bottom);
+    app.pick.selection.add(ElementKind::Line, &bottom);
     app.add_relation(RelationKind::Parallel);
     assert_eq!(app.relations.met, vec![true]);
     assert_eq!(
@@ -360,7 +364,12 @@ fn the_first_pick_stays_and_the_last_follows() {
     let after: Vec<DVec3> = c.iter().map(|p| position(&app, *p)).collect();
     assert_eq!(before, after);
     assert_eq!(
-        app.history.labels().last().map(Message::resolve).as_deref(),
+        app.history
+            .edits
+            .labels()
+            .last()
+            .map(Message::resolve)
+            .as_deref(),
         Some("Swap relation roles")
     );
 }
@@ -373,7 +382,7 @@ fn the_window_counts_degrees_of_freedom_back_to_the_locks() {
     let (mut app, c) = cube(&ctx);
     let edge = |a: usize, b: usize| crate::selection::element_key(&[c[a], c[b]]);
     app.select_explicitly(ElementKind::Line, &[edge(0, 1)]);
-    app.selection.add(ElementKind::Line, &edge(3, 2));
+    app.pick.selection.add(ElementKind::Line, &edge(3, 2));
     app.add_relation(RelationKind::Parallel);
     assert!(
         app.relations.freedom.total_free > 0,
@@ -382,7 +391,7 @@ fn the_window_counts_degrees_of_freedom_back_to_the_locks() {
     app.select_explicitly(ElementKind::Point, &[vec![c[0]], vec![c[1]]]);
     app.lock_picked_in_place();
     app.select_explicitly(ElementKind::Line, &[edge(0, 1)]);
-    app.selection.add(ElementKind::Line, &edge(1, 2));
+    app.pick.selection.add(ElementKind::Line, &edge(1, 2));
     app.add_relation(RelationKind::Perpendicular);
     let freedom = &app.relations.freedom;
     let model = &app.document().unwrap().model;
@@ -418,9 +427,9 @@ fn typed_and_snapped_placements_anchor_and_dragging_by_eye_does_not() {
     let (mut app, c) = cube(&ctx);
     app.select_explicitly(ElementKind::Point, &[vec![c[3]]]);
     let up = DVec3::new(0.0, 0.004, 0.0);
-    app.move_selection_by(up, Placement::Dragged, ConflictPolicy::Refuse);
+    app.move_selection_by(up, Placement::Dragged);
     assert!(!is_anchored(&app, c[3]), "by eye: nothing deliberate");
-    app.move_selection_by(up, Placement::Typed, ConflictPolicy::Refuse);
+    app.move_selection_by(up, Placement::Typed);
     assert!(is_anchored(&app, c[3]), "typed");
     app.handle_action(InputAction::Undo, &ctx);
     let _ = wait_until_idle(&ctx, &mut app, 200);
@@ -428,44 +437,62 @@ fn typed_and_snapped_placements_anchor_and_dragging_by_eye_does_not() {
         !is_anchored(&app, c[3]) && (position(&app, c[3]).y - 0.014).abs() < 1e-12,
         "one undo step takes the move and the anchor back together"
     );
-    app.move_selection_by(up, Placement::Snapped, ConflictPolicy::Refuse);
+    app.move_selection_by(up, Placement::Snapped);
     assert!(is_anchored(&app, c[3]), "snapped");
     app.anchor_picked(false);
     assert!(!is_anchored(&app, c[3]), "released by hand");
     let problem = app
+        .settings
         .session
         .update_editing_preferences(|p| p.anchors_placed_points = false);
     assert!(problem.is_none());
-    app.move_selection_by(up, Placement::Typed, ConflictPolicy::Refuse);
+    app.move_selection_by(up, Placement::Typed);
     assert!(!is_anchored(&app, c[3]), "the preference is off");
     app.anchor_picked(true);
     assert!(is_anchored(&app, c[3]), "by hand it still works");
 }
 
 #[test]
-fn typing_the_position_a_point_already_has_anchors_it() {
+fn a_typed_place_anchors_a_point_that_is_there_already() {
+    use crate::app::element_section::Edit;
+    let ctx = egui::Context::default();
+    let (mut app, c) = cube(&ctx);
+    let at = position(&app, c[3]);
+    app.apply_element_edit(Edit::PointTo(c[3], at));
+    assert!(is_anchored(&app, c[3]));
+    assert_eq!(position(&app, c[3]), at);
+    let n_steps = app.history.edits.steps().steps().len();
+    app.apply_element_edit(Edit::PointTo(c[3], at));
+    assert_eq!(
+        app.history.edits.steps().steps().len(),
+        n_steps,
+        "once is enough"
+    );
+}
+
+#[test]
+fn moving_what_is_locked_makes_no_step_and_says_why() {
     let ctx = egui::Context::default();
     let (mut app, c) = cube(&ctx);
     app.select_explicitly(ElementKind::Point, &[vec![c[3]]]);
-    app.handle_action(InputAction::ToggleMoveTool, &ctx);
-    let x_typed = format!("{}", position(&app, c[3]).x / app.metres_per_unit());
-    app.commit_dialog_value(0, "0");
-    assert!(!is_anchored(&app, c[3]), "a shift of 0 places nothing");
-    app.transform.dialog.is_absolute = true;
-    app.commit_dialog_value(0, &x_typed);
-    assert!(
-        is_anchored(&app, c[3]),
-        "the position typed, though the point is there already"
+    app.lock_picked_in_place();
+    let (at, n_steps) = (
+        position(&app, c[3]),
+        app.history.edits.steps().steps().len(),
     );
-    app.handle_action(InputAction::Undo, &ctx);
-    let _ = wait_until_idle(&ctx, &mut app, 200);
-    assert!(!is_anchored(&app, c[3]), "one undo step takes it back");
-    let problem = app
-        .session
-        .update_editing_preferences(|p| p.anchors_placed_points = false);
-    assert!(problem.is_none());
-    app.commit_dialog_value(0, &x_typed);
-    assert!(!is_anchored(&app, c[3]), "the preference is off");
+    app.move_selection_by(DVec3::new(0.0, 0.004, 0.0), Placement::Dragged);
+    assert_eq!(position(&app, c[3]), at);
+    assert_eq!(
+        app.history.edits.steps().steps().len(),
+        n_steps,
+        "nothing happened"
+    );
+    let notice = app.notice_text().unwrap_or_default().to_string();
+    assert!(notice.contains("lock"), "{notice}");
+    // Something beside it that can move still makes one.
+    app.select_explicitly(ElementKind::Point, &[vec![c[3]], vec![c[2]]]);
+    app.move_selection_by(DVec3::new(0.0, 0.004, 0.0), Placement::Dragged);
+    assert_eq!(app.history.edits.steps().steps().len(), n_steps + 1);
 }
 
 #[test]
@@ -478,7 +505,7 @@ fn an_anchored_end_stops_a_relation_move_and_breaking_lets_it_through() {
     app.select_explicitly(ElementKind::Point, &[vec![c[3]]]);
     let (before, other) = (position(&app, c[3]), position(&app, c[2]));
     let up = DVec3::new(0.0, 0.004, 0.0);
-    app.move_selection_by(up, Placement::Dragged, app.relation_policy());
+    app.move_selection_by(up, Placement::Dragged);
     assert_eq!(position(&app, c[3]), before, "refused");
     assert_eq!(position(&app, c[2]), other, "the anchored end never moved");
     assert!(
@@ -486,11 +513,11 @@ fn an_anchored_end_stops_a_relation_move_and_breaking_lets_it_through() {
         "{:?}",
         app.notice_text()
     );
-    let problem = app.session.update_editing_preferences(|p| {
+    let problem = app.settings.session.update_editing_preferences(|p| {
         p.relation_conflicts = RelationConflictSetting::AlwaysBreak
     });
     assert!(problem.is_none());
-    app.move_selection_by(up, Placement::Dragged, app.relation_policy());
+    app.move_selection_by(up, Placement::Dragged);
     assert_eq!(position(&app, c[3]), before + up, "the relation broke");
     assert_eq!(position(&app, c[2]), other);
 }
@@ -506,14 +533,16 @@ fn turning_both_ends_of_a_fixed_direction_edge_is_refused_unless_breaking() {
         angle: 10f64.to_radians(),
     };
     let before = (position(&app, c[3]), position(&app, c[2]));
-    app.transform_selection(turn, Placement::Typed, ConflictPolicy::Refuse);
+    app.transform_selection(turn, Placement::Typed);
     assert_eq!(
         (position(&app, c[3]), position(&app, c[2])),
         before,
         "refused: the edge must stay along X"
     );
     assert!(!is_anchored(&app, c[2]), "a refused edit anchors nothing");
-    app.transform_selection(turn, Placement::Typed, ConflictPolicy::Break);
+    app.under_policy(ConflictPolicy::Break, |app| {
+        app.transform_selection(turn, Placement::Typed)
+    });
     assert_ne!(position(&app, c[2]), before.1, "broken, so it turned");
     assert!(
         app.document()
@@ -528,7 +557,7 @@ fn turning_both_ends_of_a_fixed_direction_edge_is_refused_unless_breaking() {
 
 #[test]
 fn every_relation_kind_has_a_category_and_greyed_buttons_follow_the_picks() {
-    use crate::app::relations::{RELATION_CATEGORIES, row_buttons};
+    use crate::app::relations::buttons::{RELATION_CATEGORIES, row_buttons};
     let shown: Vec<RelationButton> = RELATION_CATEGORIES
         .iter()
         .flat_map(|(_, rows)| rows.iter())
@@ -617,11 +646,11 @@ fn a_dimension_typed_in_the_view_moves_the_model_on_enter() {
     app.add_relation(RelationKind::Distance);
     app.relations.shows_marks = true;
     run_frames(&ctx, &mut app, 2);
-    app.dimension_edit = Some(crate::app::dimension_view::DimensionEdit {
+    app.dimension.edit = Some(crate::app::dimension_view::DimensionEdit {
         index: 0,
         text: "50".to_string(),
     });
-    app.dimension_edit_new = true;
+    app.dimension.is_new = true;
     run_frames_from(&ctx, &mut app, 2, 2);
     run_frame_with(
         &ctx,
@@ -629,7 +658,7 @@ fn a_dimension_typed_in_the_view_moves_the_model_on_enter() {
         4,
         vec![key_press(egui::Key::Enter, egui::Modifiers::NONE)],
     );
-    assert!(app.dimension_edit.is_none(), "Enter ends the typing");
+    assert!(app.dimension.edit.is_none(), "Enter ends the typing");
     let apart = position(&app, c[0]).distance(position(&app, c[1]));
     assert!((apart - 0.05).abs() < 1e-9, "50 mm apart now: {apart}");
 }
@@ -661,16 +690,12 @@ fn a_picked_face_takes_a_fixed_area_that_holds_and_refuses_squashing_the_face() 
     app.select_explicitly(ElementKind::Point, &[vec![c[1]]]);
     let along = DVec3::new(0.002, 0.0, 0.0);
     let before = position(&app, c[1]);
-    app.move_selection_by(along, Placement::Dragged, ConflictPolicy::Refuse);
+    app.move_selection_by(along, Placement::Dragged);
     assert!((position(&app, c[1]) - (before + along)).length() < 1e-12);
     assert!((area(&app) - start).abs() < 1e-10);
     // One that would squash the face is refused, saying where the limits are.
     let before = position(&app, c[1]);
-    app.move_selection_by(
-        DVec3::new(5.0, 0.0, 0.0),
-        Placement::Dragged,
-        ConflictPolicy::Refuse,
-    );
+    app.move_selection_by(DVec3::new(5.0, 0.0, 0.0), Placement::Dragged);
     assert_eq!(position(&app, c[1]), before, "refused");
     let notice = app.notice_text().unwrap_or_default().to_string();
     assert!(
@@ -680,13 +705,9 @@ fn a_picked_face_takes_a_fixed_area_that_holds_and_refuses_squashing_the_face() 
         "{notice}"
     );
     // The project's own limit lets it through.
-    app.project_overrides.max_face_aspect_ratio = Some(1_000_000);
-    app.project_overrides.min_face_corner_angle = Some(0);
-    app.move_selection_by(
-        DVec3::new(5.0, 0.0, 0.0),
-        Placement::Dragged,
-        ConflictPolicy::Refuse,
-    );
+    app.settings.overrides.max_face_aspect_ratio = Some(1_000_000);
+    app.settings.overrides.min_face_corner_angle = Some(0);
+    app.move_selection_by(DVec3::new(5.0, 0.0, 0.0), Placement::Dragged);
     assert!((area(&app) - start).abs() < 1e-9);
 }
 
@@ -694,18 +715,23 @@ fn a_picked_face_takes_a_fixed_area_that_holds_and_refuses_squashing_the_face() 
 fn a_move_step_takes_the_followers_along_each_time_it_is_done() {
     let ctx = egui::Context::default();
     let (mut app, c) = cube_with_top_along_x(&ctx);
-    app.has_step_tree = true;
     let up = DVec3::new(0.0, 0.004, 0.0);
     let (start3, start2) = (position(&app, c[3]), position(&app, c[2]));
     for _ in 0..2 {
-        app.move_selection_by(up, Placement::Dragged, app.relation_policy());
+        app.move_selection_by(up, Placement::Dragged);
     }
-    let steps = app.history.steps().steps().len();
-    assert_eq!(steps, 1);
+    let tree = app.history.edits.steps();
+    let own = tree.steps().len() - 1;
+    let title = tree.steps()[own - 1].action.title();
+    assert_ne!(
+        tree.steps()[own].action.title(),
+        title,
+        "one step for both moves"
+    );
     assert_eq!(position(&app, c[3]), start3 + 2.0 * up);
     assert!((position(&app, c[2]) - (start2 + 2.0 * up)).length() < 1e-12);
     super::step_tree::assert_steps_give_the_model(&app);
-    app.suppress_step(0, true);
+    app.suppress_step(own, true);
     assert_eq!(position(&app, c[2]), start2);
 
     // A deletion takes the relation with it, and suppressed it brings it back.
@@ -717,6 +743,6 @@ fn a_move_step_takes_the_followers_along_each_time_it_is_done() {
     };
     assert_eq!(n_relations(&app), 0);
     super::step_tree::assert_steps_give_the_model(&app);
-    app.suppress_step(1, true);
+    app.suppress_step(own + 1, true);
     assert_eq!(n_relations(&app), 1);
 }

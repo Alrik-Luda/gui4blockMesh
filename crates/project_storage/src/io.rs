@@ -30,7 +30,7 @@ fn io_error(path: &Path, error: &std::io::Error) -> StoreError {
 }
 
 /// Moves a damaged file next to itself as `<name>.corrupt` and builds the error.
-fn set_aside(path: &Path, message: Message<ReportId>) -> StoreError {
+pub(crate) fn set_aside(path: &Path, message: Message<ReportId>) -> StoreError {
     let mut target: PathBuf = path.to_path_buf();
     let mut name = target
         .file_name()

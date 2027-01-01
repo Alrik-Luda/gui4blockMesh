@@ -1,0 +1,20 @@
+[package]
+name = "mesh_quality"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+dialects = { path = "../dialects" }
+geometry = { path = "../geometry" }
+glam.workspace = true
+mesh_model = { path = "../mesh_model" }
+
+[dev-dependencies]
+foam_dict = { path = "../foam_dict" }
+foam_io = { path = "../foam_io" }
+
+[lints]
+workspace = true

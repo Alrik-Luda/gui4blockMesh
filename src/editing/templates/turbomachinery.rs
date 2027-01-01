@@ -101,217 +101,239 @@ fn position(p: Cylindrical, turn: f64, k: f64) -> DVec3 {
     DVec3::new(x, r * theta.cos(), r * theta.sin()) * k
 }
 
+/// One blade passage, ready to be meshed: positions are cylindrical and in the units of the
+/// rotor's data until [`Passage::at`] scales and turns them.
+struct Passage {
+    /// The radii of the hub and the casing along the axis.
+    walls: [Vec<(f64, f64)>; 2],
+    /// For each section, hub to tip, the blade side facing the passage from below and, a
+    /// pitch on, from above.
+    sides: Vec<[Vec<Cylindrical>; 2]>,
+    /// The share of the span of each section, at its leading edge; hub 0 and tip 1.
+    span: Vec<f64>,
+    /// The inlet and the outlet along the axis.
+    ends: [f64; 2],
+    /// The angle of one passage.
+    pitch: f64,
+    scale: f64,
+}
+
+impl Passage {
+    /// The passage of the rotor in `data`, scaled to a leading-edge tip radius of
+    /// `tip_radius`; it begins one hub chord before the blade and ends one and a half behind.
+    fn of(data: RotorData, tip_radius: f64) -> Self {
+        let last = data.sections.len() - 1;
+        let scale = tip_radius / data.sections[last][0][0].y;
+        // The side of each section with the larger angle faces the next blade, a pitch on: it
+        // is the passage's lower side; the other side, turned by a pitch, its upper side.
+        let mean = |side: &[Cylindrical]| side.iter().map(|p| p.z).sum::<f64>() / side.len() as f64;
+        let sides = (data.sections.into_iter())
+            .map(|[a, b]| if mean(&a) >= mean(&b) { [a, b] } else { [b, a] })
+            .collect();
+        let mut passage = Self {
+            walls: [data.hub, data.casing],
+            sides,
+            span: Vec::new(),
+            ends: [0.0; 2],
+            pitch: std::f64::consts::TAU / f64::from(data.blades.max(1)),
+            scale,
+        };
+        passage.span = (0..=last)
+            .map(|s| {
+                let p = passage.leading(s);
+                let [hub, casing] = passage.radii(p.x);
+                match s {
+                    0 => 0.0,
+                    s if s == last => 1.0,
+                    _ => ((p.y - hub) / (casing - hub)).clamp(0.0, 1.0),
+                }
+            })
+            .collect();
+        let [first, end] = passage.blade_ends();
+        let chord = passage.hub_chord();
+        passage.ends = [first - chord, end + 1.5 * chord];
+        passage
+    }
+
+    fn leading(&self, s: usize) -> Cylindrical {
+        self.sides[s][0][0]
+    }
+
+    fn trailing(&self, s: usize) -> Cylindrical {
+        *self.sides[s][0].last().expect("a blade side")
+    }
+
+    fn hub_chord(&self) -> f64 {
+        self.trailing(0).x - self.leading(0).x
+    }
+
+    /// Where along the axis the blade begins and ends, over all sections.
+    fn blade_ends(&self) -> [f64; 2] {
+        let sections = 0..self.sides.len();
+        let first = sections.clone().map(|s| self.leading(s).x);
+        let end = sections.map(|s| self.trailing(s).x);
+        [
+            first.fold(f64::INFINITY, f64::min),
+            end.fold(f64::NEG_INFINITY, f64::max),
+        ]
+    }
+
+    /// The radii of the hub and the casing at `x`.
+    fn radii(&self, x: f64) -> [f64; 2] {
+        [0, 1].map(|wall| radius_at(&self.walls[wall], x))
+    }
+
+    /// The point at `x` on the meridional line of section `s` from `x0` to the blade point
+    /// `end`, at the angle of `end`: at the section's share of the span, bent to meet the
+    /// blade point.
+    fn meridional(&self, s: usize, x0: f64, end: Cylindrical, x: f64) -> Cylindrical {
+        let on_span = |x: f64| {
+            let [hub, casing] = self.radii(x);
+            hub + self.span[s] * (casing - hub)
+        };
+        let miss = end.y - on_span(end.x);
+        let t = (x - x0) / (end.x - x0);
+        DVec3::new(x, on_span(x) + miss * t, end.z)
+    }
+
+    fn inlet(&self, s: usize) -> Cylindrical {
+        self.meridional(s, self.ends[0], self.leading(s), self.ends[0])
+    }
+
+    fn outlet(&self, s: usize) -> Cylindrical {
+        self.meridional(s, self.ends[1], self.trailing(s), self.ends[1])
+    }
+
+    /// A point's place in the mesh, on the lower side of the passage or, turned by the pitch,
+    /// on the upper one.
+    fn at(&self, p: Cylindrical, upper: bool) -> DVec3 {
+        position(p, if upper { self.pitch } else { 0.0 }, self.scale)
+    }
+
+    /// The blocks of the layer between sections `s` and `s` + 1, before, along and behind the
+    /// blade, with the patches of their outer faces. `cells` and `gradings` are those of the
+    /// three blocks along the axis.
+    fn add_layer(
+        &self,
+        dict: &mut DictBuilder,
+        s: usize,
+        cells: [u32; 3],
+        gradings: [f64; 3],
+        [n_pitch, n_layer]: [u32; 2],
+    ) {
+        let stations = |s: usize| {
+            [
+                self.inlet(s),
+                self.leading(s),
+                self.trailing(s),
+                self.outlet(s),
+            ]
+        };
+        let (below, above) = (stations(s), stations(s + 1));
+        let sides: [[PatchOf; 2]; 3] = [
+            [
+                ("inletPeriodic1", "cyclic; neighbourPatch inletPeriodic2"),
+                ("inletPeriodic2", "cyclic; neighbourPatch inletPeriodic1"),
+            ],
+            [("blade", "wall"), ("blade", "wall")],
+            [
+                ("outletPeriodic1", "cyclic; neighbourPatch outletPeriodic2"),
+                ("outletPeriodic2", "cyclic; neighbourPatch outletPeriodic1"),
+            ],
+        ];
+        for (i, patches) in sides.into_iter().enumerate() {
+            let [a0, b0, a1, b1] = [below[i], below[i + 1], above[i], above[i + 1]];
+            dict.hex_either_hand(
+                [
+                    self.at(a0, false),
+                    self.at(b0, false),
+                    self.at(b0, true),
+                    self.at(a0, true),
+                    self.at(a1, false),
+                    self.at(b1, false),
+                    self.at(b1, true),
+                    self.at(a1, true),
+                ],
+                [cells[i], n_pitch, n_layer],
+                [gradings[i], 1.0, 1.0],
+            );
+            for (upper, patch) in [false, true].into_iter().zip(patches) {
+                dict.patch([a0, b0, b1, a1].map(|p| self.at(p, upper)), patch);
+            }
+        }
+        for (i, name) in [(0, "inlet"), (3, "outlet")] {
+            let corners = [
+                self.at(below[i], false),
+                self.at(below[i], true),
+                self.at(above[i], true),
+                self.at(above[i], false),
+            ];
+            dict.patch(corners, (name, "patch"));
+        }
+    }
+
+    /// The edges of section `s`: along the hub-to-casing stream surface before and behind the
+    /// blade, along the blade's sides, and round the pitch at constant radius.
+    fn add_edges(&self, dict: &mut DictBuilder, s: usize) {
+        const SAMPLES: u32 = 12;
+        let (leading, trailing) = (self.leading(s), self.trailing(s));
+        for upper in [false, true] {
+            for (x0, end) in [(self.ends[0], leading), (self.ends[1], trailing)] {
+                let along = |i: u32| {
+                    let x = x0 + (end.x - x0) * f64::from(i) / f64::from(SAMPLES);
+                    self.at(self.meridional(s, x0, end, x), upper)
+                };
+                let inner: Vec<DVec3> = (1..SAMPLES).map(along).collect();
+                dict.spline(along(0), self.at(end, upper), &inner);
+            }
+            let side = &self.sides[s][usize::from(upper)];
+            let inner: Vec<DVec3> = (side[1..side.len() - 1].iter())
+                .map(|p| self.at(*p, upper))
+                .collect();
+            dict.spline(self.at(leading, upper), self.at(trailing, upper), &inner);
+        }
+        for p in [self.inlet(s), leading, trailing, self.outlet(s)] {
+            let mid = position(p, 0.5 * self.pitch, self.scale);
+            dict.arc(self.at(p, false), self.at(p, true), mid);
+        }
+    }
+}
+
 /// One blade passage of the rotor in `text`, scaled to a leading-edge tip radius of
 /// `tip_radius`, with `n` cells across the pitch.
 pub fn rotor_passage(text: &str, tip_radius: f64, n: u32) -> String {
-    let data = read(text);
-    let last = data.sections.len() - 1;
-    let k = tip_radius / data.sections[last][0][0].y;
-    let pitch = std::f64::consts::TAU / f64::from(data.blades.max(1));
-    // The side of each section with the larger angle faces the next blade, a pitch on: it is
-    // the passage's lower side; the other side, turned by a pitch, its upper side.
-    let sides: Vec<(Vec<Cylindrical>, Vec<Cylindrical>)> = data
-        .sections
-        .iter()
-        .map(|[a, b]| {
-            let mean =
-                |side: &[Cylindrical]| side.iter().map(|p| p.z).sum::<f64>() / side.len() as f64;
-            if mean(a) >= mean(b) {
-                (a.clone(), b.clone())
-            } else {
-                (b.clone(), a.clone())
-            }
-        })
-        .collect();
-    let leading = |s: usize| sides[s].0[0];
-    let trailing = |s: usize| *sides[s].0.last().expect("a blade side");
-    let hub_chord = trailing(0).x - leading(0).x;
-    let x_first = (0..=last)
-        .map(|s| leading(s).x)
-        .fold(f64::INFINITY, f64::min);
-    let x_end = (0..=last)
-        .map(|s| trailing(s).x)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let x_in = x_first - hub_chord;
-    let x_out = x_end + 1.5 * hub_chord;
-    let between = |x: f64| (radius_at(&data.hub, x), radius_at(&data.casing, x));
-    // The share of the span of each section, at its leading edge; hub 0 and tip 1.
-    let span: Vec<f64> = (0..=last)
-        .map(|s| {
-            if s == 0 {
-                return 0.0;
-            }
-            if s == last {
-                return 1.0;
-            }
-            let p = leading(s);
-            let (hub, casing) = between(p.x);
-            ((p.y - hub) / (casing - hub)).clamp(0.0, 1.0)
-        })
-        .collect();
-    // A meridional line of section s from x0 to the blade point `end`, at the angle of
-    // `end`: at the section's share of the span, bent to meet the blade point.
-    let meridional = |s: usize, x0: f64, end: Cylindrical| {
-        let share = span[s];
-        let on_span = move |x: f64| {
-            let (hub, casing) = between(x);
-            hub + share * (casing - hub)
-        };
-        let miss = end.y - on_span(end.x);
-        move |x: f64| {
-            let t = (x - x0) / (end.x - x0);
-            DVec3::new(x, on_span(x) + miss * t, end.z)
-        }
-    };
-    let inlet = |s: usize| meridional(s, x_in, leading(s))(x_in);
-    let outlet = |s: usize| meridional(s, x_out, trailing(s))(x_out);
-    let at = |p: Cylindrical, upper: bool| position(p, if upper { pitch } else { 0.0 }, k);
-    let mut dict = DictBuilder::new(k * (x_out - x_in));
+    let passage = Passage::of(read(text), tip_radius);
+    let [x_in, x_out] = passage.ends;
+    let [x_first, x_end] = passage.blade_ends();
+    let mut dict = DictBuilder::new(passage.scale * (x_out - x_in));
     // Cells: across the pitch n, along the blade 3 n, and before and after it graded to
     // meet the blade's cells.
     let n_pitch = n.max(1);
-    let n_chord = 3 * n_pitch;
-    let chord_cell = hub_chord / f64::from(n_chord);
-    let (n_in, n_out) = (n_pitch, 2 * n_pitch);
-    let g_in = grading_to_match(x_first - x_in, n_in, chord_cell);
-    let g_out = grading_to_match(x_out - x_end, n_out, chord_cell);
+    let cells = [n_pitch, 3 * n_pitch, 2 * n_pitch];
+    let chord_cell = passage.hub_chord() / f64::from(cells[1]);
+    let gradings = [
+        1.0 / grading_to_match(x_first - x_in, cells[0], chord_cell),
+        1.0,
+        grading_to_match(x_out - x_end, cells[2], chord_cell),
+    ];
     // Cells per layer in proportion to its share of the span, about 2 n in all, so
     // neighbouring layers of about the same height get the same count.
-    let per_layer = (2.0 * f64::from(n_pitch) / last as f64).round().max(1.0);
-    let mean_share = 1.0 / last as f64;
-    for s in 0..last {
-        let share = (span[s + 1] - span[s]) / mean_share;
+    let n_layers = passage.span.len() - 1;
+    let per_layer = (2.0 * f64::from(n_pitch) / n_layers as f64)
+        .round()
+        .max(1.0);
+    for (s, span) in passage.span.windows(2).enumerate() {
+        let share = (span[1] - span[0]) * n_layers as f64;
         let n_layer = ((per_layer * share).round() as u32).max(1);
-        let quads = [
-            (
-                [inlet(s), leading(s)],
-                [inlet(s + 1), leading(s + 1)],
-                n_in,
-                1.0 / g_in,
-            ),
-            (
-                [leading(s), trailing(s)],
-                [leading(s + 1), trailing(s + 1)],
-                n_chord,
-                1.0,
-            ),
-            (
-                [trailing(s), outlet(s)],
-                [trailing(s + 1), outlet(s + 1)],
-                n_out,
-                g_out,
-            ),
-        ];
-        for ([a0, b0], [a1, b1], n_x, grading) in quads {
-            dict.hex_either_hand(
-                [
-                    at(a0, false),
-                    at(b0, false),
-                    at(b0, true),
-                    at(a0, true),
-                    at(a1, false),
-                    at(b1, false),
-                    at(b1, true),
-                    at(a1, true),
-                ],
-                [n_x, n_pitch, n_layer],
-                [grading, 1.0, 1.0],
-            );
-        }
-        // Patches of the layer's sides.
-        let side_face =
-            |a: Cylindrical, b: Cylindrical, c: Cylindrical, d: Cylindrical, upper: bool| {
-                [at(a, upper), at(b, upper), at(c, upper), at(d, upper)]
-            };
-        let pairs: [(
-            Cylindrical,
-            Cylindrical,
-            Cylindrical,
-            Cylindrical,
-            PatchOf,
-            PatchOf,
-        ); 3] = [
-            (
-                inlet(s),
-                leading(s),
-                leading(s + 1),
-                inlet(s + 1),
-                ("inletPeriodic1", "cyclic; neighbourPatch inletPeriodic2"),
-                ("inletPeriodic2", "cyclic; neighbourPatch inletPeriodic1"),
-            ),
-            (
-                leading(s),
-                trailing(s),
-                trailing(s + 1),
-                leading(s + 1),
-                ("blade", "wall"),
-                ("blade", "wall"),
-            ),
-            (
-                trailing(s),
-                outlet(s),
-                outlet(s + 1),
-                trailing(s + 1),
-                ("outletPeriodic1", "cyclic; neighbourPatch outletPeriodic2"),
-                ("outletPeriodic2", "cyclic; neighbourPatch outletPeriodic1"),
-            ),
-        ];
-        for (a, b, c, d, lower, upper) in pairs {
-            dict.patch(side_face(a, b, c, d, false), lower);
-            dict.patch(side_face(a, b, c, d, true), upper);
-        }
-        dict.patch(
-            [
-                at(inlet(s), false),
-                at(inlet(s), true),
-                at(inlet(s + 1), true),
-                at(inlet(s + 1), false),
-            ],
-            ("inlet", "patch"),
-        );
-        dict.patch(
-            [
-                at(outlet(s), false),
-                at(outlet(s), true),
-                at(outlet(s + 1), true),
-                at(outlet(s + 1), false),
-            ],
-            ("outlet", "patch"),
-        );
+        passage.add_layer(&mut dict, s, cells, gradings, [n_pitch, n_layer]);
     }
-    // The edges of every section: along the hub-to-casing stream surface before and behind
-    // the blade, along the blade's sides, and round the pitch at constant radius.
-    let samples = 12;
-    for (s, (lower_side, upper_side)) in sides.iter().enumerate() {
-        for upper in [false, true] {
-            for (x0, end) in [(x_in, leading(s)), (x_out, trailing(s))] {
-                let line = meridional(s, x0, end);
-                let inner: Vec<DVec3> = (1..samples)
-                    .map(|i| {
-                        at(
-                            line(x0 + (end.x - x0) * f64::from(i) / f64::from(samples)),
-                            upper,
-                        )
-                    })
-                    .collect();
-                dict.spline(at(line(x0), upper), at(end, upper), &inner);
-            }
-            let side = if upper { upper_side } else { lower_side };
-            let inner: Vec<DVec3> = side[1..side.len() - 1]
-                .iter()
-                .map(|p| at(*p, upper))
-                .collect();
-            dict.spline(at(leading(s), upper), at(trailing(s), upper), &inner);
-        }
-        for p in [inlet(s), leading(s), trailing(s), outlet(s)] {
-            let mid = position(p, 0.5 * pitch, k);
-            dict.arc(at(p, false), at(p, true), mid);
-        }
+    for s in 0..=n_layers {
+        passage.add_edges(&mut dict, s);
     }
-    let hub_r = |x: f64| radius_at(&data.hub, x / k) * k;
     dict.finish(move |face| {
         let r = face.centre.y.hypot(face.centre.z);
-        if r < hub_r(face.centre.x) + 0.5 * (tip_radius - hub_r(face.centre.x)) {
+        let hub = passage.radii(face.centre.x / passage.scale)[0] * passage.scale;
+        if r < hub + 0.5 * (tip_radius - hub) {
             ("hub", "wall")
         } else {
             ("casing", "wall")

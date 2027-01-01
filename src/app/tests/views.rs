@@ -1,13 +1,17 @@
 //! Navigation, the panes of the quad view, the gizmos and the view keys.
 
 use super::*;
+use crate::input::shortcuts::InputAction;
+use crate::viewport::camera::Projection;
+use crate::viewport::gizmos::OrientationGizmo;
+use crate::viewport::scene::DisplayMode;
 
 #[test]
 fn an_orbit_started_on_the_model_turns_around_the_point_under_the_cursor() {
     let ctx = egui::Context::default();
     let mut app = ViewportApp::default();
     assert!(app.open_path(&Path::new(FIXTURES).join("variant_units.blockMeshDict")));
-    app.reports_panel.is_open = false;
+    app.messages.panel.is_open = false;
     run_frames(&ctx, &mut app, 6);
     let start = egui::pos2(640.0, 380.0);
     let expected_pivot = app
@@ -22,7 +26,7 @@ fn an_orbit_started_on_the_model_turns_around_the_point_under_the_cursor() {
         start,
         start + egui::vec2(60.0, 25.0),
         |app| {
-            pivots.push((app.orbiting_pane.is_some(), app.orbit_pivot));
+            pivots.push((app.view.orbiting_pane.is_some(), app.view.orbit_pivot));
         },
     );
     assert!(pivots.iter().all(|(is_orbiting, _)| *is_orbiting));
@@ -32,7 +36,7 @@ fn an_orbit_started_on_the_model_turns_around_the_point_under_the_cursor() {
             .all(|(_, pivot)| *pivot == Some(expected_pivot))
     );
     assert!(
-        !app.orbiting_pane.is_some() && app.orbit_pivot.is_none(),
+        !app.view.orbiting_pane.is_some() && app.view.orbit_pivot.is_none(),
         "released"
     );
 }
@@ -41,7 +45,7 @@ fn an_orbit_started_on_the_model_turns_around_the_point_under_the_cursor() {
 fn shift_wheel_flies_along_the_view_without_zooming() {
     let ctx = egui::Context::default();
     let mut app = app_with_open_fixture(&ctx);
-    let before = *app.panes.main();
+    let before = *app.view.panes.main();
     wheel(
         &ctx,
         &mut app,
@@ -51,10 +55,10 @@ fn shift_wheel_flies_along_the_view_without_zooming() {
         egui::Modifiers::SHIFT,
     );
     assert!(
-        (app.panes.main().distance - before.distance).abs() < 1e-12,
+        (app.view.panes.main().distance - before.distance).abs() < 1e-12,
         "no zoom"
     );
-    let moved = app.panes.main().world_target - before.world_target;
+    let moved = app.view.panes.main().world_target - before.world_target;
     let forward = before.compute_basis().forward;
     assert!(moved.dot(forward) > 0.0, "wheel forward flies forward");
     assert!(
@@ -81,9 +85,12 @@ fn the_display_mode_and_toggles_come_back_with_the_view() {
     app.close_document();
     let mut next_run = ViewportApp::new(Some(StoreRoot::at(folder.join("store"))));
     assert!(next_run.open_path(&dict));
-    assert_eq!(next_run.view_options.mode, DisplayMode::XRay);
-    assert!(next_run.view_options.show_divisions);
-    assert_eq!(next_run.panes.main().projection, Projection::Orthographic);
+    assert_eq!(next_run.view.options.mode, DisplayMode::XRay);
+    assert!(next_run.view.options.show_divisions);
+    assert_eq!(
+        next_run.view.panes.main().projection,
+        Projection::Orthographic
+    );
 }
 
 #[test]
@@ -91,7 +98,7 @@ fn with_rotation_locked_right_drag_pans_and_in_orthographic_shift_wheel_zooms_fi
     let ctx = egui::Context::default();
     let mut app = app_with_open_fixture(&ctx);
     app.handle_action(InputAction::ToggleRotationLock, &ctx);
-    let before = *app.panes.main();
+    let before = *app.view.panes.main();
     let start = egui::pos2(640.0, 380.0);
     drag(
         &ctx,
@@ -100,19 +107,23 @@ fn with_rotation_locked_right_drag_pans_and_in_orthographic_shift_wheel_zooms_fi
         start,
         start + egui::vec2(60.0, 0.0),
         |app| {
-            assert!(app.orbiting_pane.is_none(), "no orbit while locked");
+            assert!(app.view.orbiting_pane.is_none(), "no orbit while locked");
         },
     );
-    assert_eq!(app.panes.main().orientation, before.orientation);
-    assert_ne!(app.panes.main().world_target, before.world_target, "panned");
+    assert_eq!(app.view.panes.main().orientation, before.orientation);
+    assert_ne!(
+        app.view.panes.main().world_target,
+        before.world_target,
+        "panned"
+    );
 
     app.handle_action(InputAction::ToggleProjection, &ctx);
-    let before = *app.panes.main();
+    let before = *app.view.panes.main();
     wheel(&ctx, &mut app, 200, start, 60.0, egui::Modifiers::SHIFT);
-    let fine = before.distance - app.panes.main().distance;
-    let before = *app.panes.main();
+    let fine = before.distance - app.view.panes.main().distance;
+    let before = *app.view.panes.main();
     wheel(&ctx, &mut app, 300, start, 60.0, egui::Modifiers::NONE);
-    let plain = before.distance - app.panes.main().distance;
+    let plain = before.distance - app.view.panes.main().distance;
     assert!(fine > 0.0 && plain > 0.0, "both zoom in: {fine}, {plain}");
     assert!(fine < plain / 5.0, "Shift zooms finely: {fine} vs {plain}");
 }
@@ -125,18 +136,18 @@ fn f_fits_the_highlight_and_shift_f_everything() {
     assert!(app.open_path(&path));
     run_frames(&ctx, &mut app, 4);
     app.handle_action(InputAction::FitAll, &ctx);
-    let whole = app.panes.end_camera(PaneId::Main);
+    let whole = app.view.panes.end_camera(PaneId::Main);
     let with_subject = (0..app.reports().len())
         .find(|i| app.reports().get(*i).is_some_and(|r| r.subject.is_some()))
         .unwrap();
     app.focus_report(with_subject, false);
-    *app.panes.main_mut() = whole;
+    *app.view.panes.main_mut() = whole;
     app.handle_action(InputAction::FitView, &ctx);
-    let fitted = app.panes.end_camera(PaneId::Main);
+    let fitted = app.view.panes.end_camera(PaneId::Main);
     assert!(fitted.distance < whole.distance, "F fits the highlight");
     app.handle_action(InputAction::FitAll, &ctx);
     assert!(
-        (app.panes.end_camera(PaneId::Main).distance - whole.distance).abs() < 1e-9,
+        (app.view.panes.end_camera(PaneId::Main).distance - whole.distance).abs() < 1e-9,
         "Shift+F fits all"
     );
 }
@@ -147,10 +158,11 @@ fn the_wheel_zooms_toward_the_point_under_the_cursor() {
     let mut app = ViewportApp::default();
     // The view the full width of the window, as the rect below says.
     let _ = app
+        .settings
         .session
         .update_viewport_preferences(|p| p.shows_side_panel = false);
     assert!(app.open_path(&Path::new(FIXTURES).join("variant_units.blockMeshDict")));
-    app.reports_panel.is_open = false;
+    app.messages.panel.is_open = false;
     run_frames(&ctx, &mut app, 6);
     let rect = egui::Rect::from_min_size(egui::pos2(0.0, 24.0), egui::vec2(1280.0, 670.0));
     let pointer = egui::pos2(700.0, 400.0);
@@ -160,18 +172,20 @@ fn the_wheel_zooms_toward_the_point_under_the_cursor() {
         .expect("the model is there");
     let centre = DVec2::new(rect.center().x as f64, rect.center().y as f64);
     let before = app
+        .view
         .panes
         .main()
         .project_world_to_screen(point, centre, DEFAULT_FOCAL_LENGTH_PX)
         .unwrap();
-    let distance = app.panes.main().distance;
+    let distance = app.view.panes.main().distance;
     app.zoom_toward(PaneId::Main, Some(pointer), rect, 100.0);
     let after = app
+        .view
         .panes
         .main()
         .project_world_to_screen(point, centre, DEFAULT_FOCAL_LENGTH_PX)
         .unwrap();
-    assert!(app.panes.main().distance < distance);
+    assert!(app.view.panes.main().distance < distance);
     assert!(before.distance(after) < 1e-6, "{before} -> {after}");
 }
 
@@ -179,7 +193,7 @@ fn the_wheel_zooms_toward_the_point_under_the_cursor() {
 fn space_opens_the_quad_view_and_again_shows_the_pane_under_the_cursor() {
     let ctx = egui::Context::default();
     let mut app = app_with_open_fixture(&ctx);
-    let over_front = egui::pos2(300.0, 600.0);
+    let over_front = app.view.rect.left_bottom() + egui::vec2(100.0, -100.0);
     let space = key_press(egui::Key::Space, egui::Modifiers::NONE);
     run_frame_with(
         &ctx,
@@ -187,18 +201,21 @@ fn space_opens_the_quad_view_and_again_shows_the_pane_under_the_cursor() {
         10,
         vec![egui::Event::PointerMoved(over_front), space.clone()],
     );
-    assert!(app.panes.is_quad());
+    assert!(app.view.panes.is_quad());
     run_frames_from(&ctx, &mut app, 11, 2);
-    assert_eq!(app.hovered_pane, Some(PaneId::Front));
-    assert_eq!(app.panes.label(PaneId::Top), "Top · orthographic");
+    assert_eq!(app.view.hovered_pane, Some(PaneId::Front));
+    assert_eq!(app.view.panes.label(PaneId::Top), "Top · orthographic");
     assert!(
         app.scene
-            .model_point_at(PaneId::Top.index(), egui::pos2(320.0, 190.0))
+            .model_point_at(
+                PaneId::Top.index(),
+                app.view.rect.min + app.view.rect.size() / 4.0
+            )
             .is_some(),
         "the side panes are fitted to the model when they first show"
     );
     run_frame_with(&ctx, &mut app, 13, vec![space]);
-    assert_eq!(app.panes.layout(), PaneLayout::Single(PaneId::Front));
+    assert_eq!(app.view.panes.layout(), PaneLayout::Single(PaneId::Front));
     run_frames_from(&ctx, &mut app, 14, 2);
 }
 
@@ -210,7 +227,7 @@ fn keys_act_on_the_pane_under_the_cursor_in_the_quad_view() {
     app.handle_action(InputAction::ToggleSidePanel, &ctx);
     app.handle_action(InputAction::ToggleQuadView, &ctx);
     run_frames_from(&ctx, &mut app, 10, 2);
-    let main_before = app.panes.end_camera(PaneId::Main);
+    let main_before = app.view.panes.end_camera(PaneId::Main);
     let over_right = egui::pos2(1000.0, 600.0);
     run_frame_with(
         &ctx,
@@ -222,8 +239,12 @@ fn keys_act_on_the_pane_under_the_cursor_in_the_quad_view() {
         ],
     );
     run_frames_from(&ctx, &mut app, 13, 8);
-    assert_eq!(app.panes.label(PaneId::Right), "Top · orthographic");
-    assert_eq!(*app.panes.main(), main_before, "the 3D pane did not move");
+    assert_eq!(app.view.panes.label(PaneId::Right), "Top · orthographic");
+    assert_eq!(
+        *app.view.panes.main(),
+        main_before,
+        "the 3D pane did not move"
+    );
 }
 
 #[test]
@@ -232,8 +253,9 @@ fn side_panes_only_pan_in_the_quad_view_and_hand_over_to_the_3d_pane_when_shown_
     let mut app = app_with_open_fixture(&ctx);
     app.handle_action(InputAction::ToggleQuadView, &ctx);
     run_frames_from(&ctx, &mut app, 10, 2);
-    let (from, to) = (egui::pos2(250.0, 200.0), egui::pos2(300.0, 150.0));
-    let before = *app.panes.camera(PaneId::Top);
+    let from = app.view.rect.min + egui::vec2(150.0, 150.0);
+    let to = from + egui::vec2(50.0, -50.0);
+    let before = *app.view.panes.camera(PaneId::Top);
     drag(
         &ctx,
         &mut app,
@@ -242,8 +264,8 @@ fn side_panes_only_pan_in_the_quad_view_and_hand_over_to_the_3d_pane_when_shown_
         to,
         |_| {},
     );
-    let after = *app.panes.camera(PaneId::Top);
-    assert_eq!(app.panes.label(PaneId::Top), "Top · orthographic");
+    let after = *app.view.panes.camera(PaneId::Top);
+    assert_eq!(app.view.panes.label(PaneId::Top), "Top · orthographic");
     assert_eq!(
         after.orientation, before.orientation,
         "no rotation in the quad view"
@@ -252,7 +274,7 @@ fn side_panes_only_pan_in_the_quad_view_and_hand_over_to_the_3d_pane_when_shown_
 
     // Top alone, then rotated: the 3D pane takes over where Top stood, in perspective.
     app.handle_action(InputAction::ToggleQuadView, &ctx);
-    assert_eq!(app.panes.layout(), PaneLayout::Single(PaneId::Top));
+    assert_eq!(app.view.panes.layout(), PaneLayout::Single(PaneId::Top));
     run_frames_from(&ctx, &mut app, 200, 2);
     let mut on_the_way = Vec::new();
     drag(
@@ -262,17 +284,17 @@ fn side_panes_only_pan_in_the_quad_view_and_hand_over_to_the_3d_pane_when_shown_
         from,
         to,
         |app| {
-            on_the_way.push((app.panes.layout(), app.orbiting_pane));
+            on_the_way.push((app.view.panes.layout(), app.view.orbiting_pane));
         },
     );
-    assert_eq!(app.panes.layout(), PaneLayout::Single(PaneId::Main));
+    assert_eq!(app.view.panes.layout(), PaneLayout::Single(PaneId::Main));
     assert!(
         on_the_way
             .iter()
             .all(|(_, orbiting)| *orbiting == Some(PaneId::Main)),
         "the drag goes on orbiting in the 3D pane: {on_the_way:?}"
     );
-    let main = *app.panes.main();
+    let main = *app.view.panes.main();
     assert_eq!(main.projection, Projection::Perspective);
     assert_ne!(
         main.orientation, after.orientation,
@@ -288,12 +310,12 @@ fn side_panes_only_pan_in_the_quad_view_and_hand_over_to_the_3d_pane_when_shown_
 
     // Back to four: the side panes are aligned; the 3D pane keeps the new view.
     app.handle_action(InputAction::ToggleQuadView, &ctx);
-    assert_eq!(app.panes.label(PaneId::Top), "Top · orthographic");
-    assert_eq!(*app.panes.main(), main);
+    assert_eq!(app.view.panes.label(PaneId::Top), "Top · orthographic");
+    assert_eq!(*app.view.panes.main(), main);
 
     // Kept fixed: Top alone pans instead.
     app.handle_action(InputAction::ToggleSideViewsFixed, &ctx);
-    app.panes.toggle_quad(Some(PaneId::Top));
+    app.view.panes.toggle_quad(Some(PaneId::Top));
     run_frames_from(&ctx, &mut app, 300, 2);
     drag(
         &ctx,
@@ -303,8 +325,8 @@ fn side_panes_only_pan_in_the_quad_view_and_hand_over_to_the_3d_pane_when_shown_
         to,
         |_| {},
     );
-    assert_eq!(app.panes.layout(), PaneLayout::Single(PaneId::Top));
-    assert_eq!(app.panes.label(PaneId::Top), "Top · orthographic");
+    assert_eq!(app.view.panes.layout(), PaneLayout::Single(PaneId::Top));
+    assert_eq!(app.view.panes.label(PaneId::Top), "Top · orthographic");
 }
 
 #[test]
@@ -314,15 +336,15 @@ fn clicking_the_view_cube_near_an_edge_looks_from_that_edge() {
     app.handle_action(InputAction::SetStandardView(StandardView::Front), &ctx);
     run_frames_from(&ctx, &mut app, 10, 8);
     let cube_centre = egui::pos2(
-        crate::ui::overlay::OVERLAY_MARGIN + VIEW_CUBE_SIZE_PX / 2.0,
-        app.viewport_rect.min.y
+        app.view.rect.min.x + crate::ui::overlay::OVERLAY_MARGIN + VIEW_CUBE_SIZE_PX / 2.0,
+        app.view.rect.min.y
             + crate::ui::overlay::OVERLAY_MARGIN
             + VIEW_CUBE_ARROW_ROW_PX
             + VIEW_CUBE_SIZE_PX / 2.0,
     );
     click(&ctx, &mut app, 20, cube_centre - egui::vec2(0.0, 16.0));
     run_frames_from(&ctx, &mut app, 22, 8);
-    let forward = app.panes.main().compute_basis().forward;
+    let forward = app.view.panes.main().compute_basis().forward;
     assert!(
         (forward + DVec3::new(0.0, 1.0, 1.0).normalize()).length() < 1e-9,
         "{forward}"
@@ -339,12 +361,14 @@ fn clicking_the_view_cube_near_an_edge_looks_from_that_edge() {
     );
     run_frames_from(&ctx, &mut app, 42, 8);
     assert!(
-        (app.panes.main().compute_basis().forward + DVec3::new(0.0, 1.0, 1.0).normalize()).length()
+        (app.view.panes.main().compute_basis().forward + DVec3::new(0.0, 1.0, 1.0).normalize())
+            .length()
             < 1e-9,
         "the turn arrow keeps the direction"
     );
     assert!(
-        (app.panes.main().compute_basis().right - DVec3::new(0.0, 1.0, -1.0).normalize()).length()
+        (app.view.panes.main().compute_basis().right - DVec3::new(0.0, 1.0, -1.0).normalize())
+            .length()
             < 1e-9,
         "and turns the scene clockwise"
     );
@@ -363,14 +387,14 @@ fn the_view_ball_looks_from_a_clicked_axis_and_only_the_3d_view_shows_it() {
     run_frames_from(&ctx, &mut app, 10, 8);
     // The ball sits at the bottom of the controls side; with the view cube shown it has
     // no arrow row. Its +X bubble lies to the right of its middle in the front view.
-    let viewport_bottom = app.viewport_rect.max.y;
+    let viewport_bottom = app.view.rect.max.y;
     let ball_centre = egui::pos2(
-        crate::ui::overlay::OVERLAY_MARGIN + VIEW_BALL_SIZE_PX / 2.0,
+        app.view.rect.min.x + crate::ui::overlay::OVERLAY_MARGIN + VIEW_BALL_SIZE_PX / 2.0,
         viewport_bottom - crate::ui::overlay::OVERLAY_MARGIN - VIEW_BALL_SIZE_PX / 2.0,
     );
     click(&ctx, &mut app, 20, ball_centre + egui::vec2(32.0, 0.0));
     run_frames_from(&ctx, &mut app, 22, 8);
-    let forward = app.panes.main().compute_basis().forward;
+    let forward = app.view.panes.main().compute_basis().forward;
     assert!(
         (forward + DVec3::X).length() < 1e-9,
         "looks from +X: {forward}"
@@ -387,7 +411,7 @@ fn alt_l_locks_rotation_and_alt_shift_l_changes_the_orbit_mode() {
         10,
         vec![key_press(egui::Key::L, egui::Modifiers::NONE)],
     );
-    assert!(!app.is_rotation_locked, "plain L is free now");
+    assert!(!app.view.is_rotation_locked, "plain L is free now");
     run_frame_held(
         &ctx,
         &mut app,
@@ -395,8 +419,8 @@ fn alt_l_locks_rotation_and_alt_shift_l_changes_the_orbit_mode() {
         vec![key_press(egui::Key::L, egui::Modifiers::ALT)],
         egui::Modifiers::ALT,
     );
-    assert!(app.is_rotation_locked);
-    let orbit_mode = app.panes.main().orbit_mode;
+    assert!(app.view.is_rotation_locked);
+    let orbit_mode = app.view.panes.main().orbit_mode;
     let alt_shift = egui::Modifiers::ALT.plus(egui::Modifiers::SHIFT);
     run_frame_held(
         &ctx,
@@ -405,6 +429,9 @@ fn alt_l_locks_rotation_and_alt_shift_l_changes_the_orbit_mode() {
         vec![key_press(egui::Key::L, alt_shift)],
         alt_shift,
     );
-    assert_ne!(app.panes.main().orbit_mode, orbit_mode);
-    assert!(app.is_rotation_locked, "Alt+Shift+L does not lock as well");
+    assert_ne!(app.view.panes.main().orbit_mode, orbit_mode);
+    assert!(
+        app.view.is_rotation_locked,
+        "Alt+Shift+L does not lock as well"
+    );
 }

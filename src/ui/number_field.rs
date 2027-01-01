@@ -233,13 +233,49 @@ pub fn typed_number(
     width: f32,
     unit: FieldUnit,
 ) -> Option<FieldInput> {
+    number_field(ui, key, value, linked, width, unit).1
+}
+
+/// [`typed_number`] or [`confirmed_number`].
+pub type TypedField =
+    fn(&mut egui::Ui, &str, f64, Option<&str>, f32, FieldUnit) -> Option<FieldInput>;
+
+/// As [`typed_number`], but `Enter` in the field also returns the number it shows already: it
+/// is meant to be just that.
+pub fn confirmed_number(
+    ui: &mut egui::Ui,
+    key: &str,
+    value: f64,
+    linked: Option<&str>,
+    width: f32,
+    unit: FieldUnit,
+) -> Option<FieldInput> {
+    let (field, typed) = number_field(ui, key, value, linked, width, unit);
+    let is_confirmed =
+        linked.is_none() && field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    typed.or_else(|| is_confirmed.then_some(FieldInput::Number(value)))
+}
+
+/// The field of [`typed_number`], and what was typed.
+fn number_field(
+    ui: &mut egui::Ui,
+    key: &str,
+    value: f64,
+    linked: Option<&str>,
+    width: f32,
+    unit: FieldUnit,
+) -> (egui::Response, Option<FieldInput>) {
     let shown = linked.map_or_else(|| field_text(value), str::to_string);
     let (response, typed) = typed_text(ui, key, &shown, width, linked.is_some(), "");
-    if linked.is_some() {
-        response.help(help::variables::BOUND_FIELD);
-    }
-    let typed = typed.filter(|text| !text.is_empty())?;
-    match read(&variables_of(ui.ctx()), &typed, unit) {
+    let response = if linked.is_some() {
+        response.help(help::variables::BOUND_FIELD)
+    } else {
+        response
+    };
+    let Some(typed) = typed.filter(|text| !text.is_empty()) else {
+        return (response, None);
+    };
+    let input = match read(&variables_of(ui.ctx()), &typed, unit) {
         Ok(FieldInput::Number(number))
             if linked.is_none() && (number - value).abs() <= 1e-12 * value.abs().max(1e-12) =>
         {
@@ -250,7 +286,8 @@ pub fn typed_number(
             refuse(ui.ctx(), problem);
             None
         }
-    }
+    };
+    (response, input)
 }
 
 /// A text field whose number a dialog keeps as text in `text`: once it is left, an expression

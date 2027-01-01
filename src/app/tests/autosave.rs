@@ -2,6 +2,7 @@
 //! offered back on opening, removed by an export or a discard.
 
 use super::*;
+use crate::input::shortcuts::InputAction;
 
 /// Whether the store under `folder` holds an autosave for `dict`.
 fn has_autosave(folder: &Path, dict: &Path) -> bool {
@@ -37,7 +38,11 @@ fn unexported_work_survives_closing_and_can_be_restored() {
 
     let mut next_run = ViewportApp::new(Some(StoreRoot::at(folder.join("store"))));
     assert!(next_run.open_path(&dict));
-    let recovery = next_run.recovery.as_ref().expect("the work is offered");
+    let recovery = next_run
+        .files
+        .recovery
+        .as_ref()
+        .expect("the work is offered");
     assert!(!recovery.is_dict_changed);
     assert_eq!(
         n_points(&next_run),
@@ -45,9 +50,12 @@ fn unexported_work_survives_closing_and_can_be_restored() {
         "the file is read first"
     );
     run_frames(&ctx, &mut next_run, 2);
-    assert!(next_run.recovery.is_some(), "the dialog waits for a choice");
+    assert!(
+        next_run.files.recovery.is_some(),
+        "the dialog waits for a choice"
+    );
 
-    let restored = next_run.recovery.take().unwrap();
+    let restored = next_run.files.recovery.take().unwrap();
     next_run.restore(restored, "just now");
     assert_eq!(n_points(&next_run), with_point);
     assert!(next_run.is_modified(), "restored work counts as unexported");
@@ -74,9 +82,9 @@ fn an_export_or_a_discard_removes_the_autosave() {
     assert!(has_autosave(&folder, &dict));
     let mut next_run = ViewportApp::new(Some(StoreRoot::at(folder.join("store"))));
     assert!(next_run.open_path(&dict));
-    assert!(next_run.recovery.is_some());
-    next_run.recovery = None;
-    next_run.session.discard_autosave(&dict);
+    assert!(next_run.files.recovery.is_some());
+    next_run.files.recovery = None;
+    next_run.settings.session.discard_autosave(&dict);
     next_run.close_document();
     assert!(
         !has_autosave(&folder, &dict),
@@ -90,7 +98,7 @@ fn the_autosave_is_written_when_it_is_due() {
     let dict = place_dictionary(&folder, "case/system/blockMeshDict");
     let ctx = egui::Context::default();
     let mut app = app_with_unexported_point(&ctx, &folder, &dict);
-    let interval = app.session.settings().autosave_interval_seconds as usize;
+    let interval = app.settings.session.settings().autosave_interval_seconds as usize;
     // Frames are 0.05 s apart (`run_frame_held`).
     run_frames_from(&ctx, &mut app, 10, 3);
     assert!(!has_autosave(&folder, &dict), "not due yet");
@@ -112,6 +120,6 @@ fn a_file_changed_since_the_work_began_is_said() {
     .unwrap();
     let mut next_run = ViewportApp::new(Some(StoreRoot::at(folder.join("store"))));
     assert!(next_run.open_path(&dict));
-    assert!(next_run.recovery.as_ref().unwrap().is_dict_changed);
+    assert!(next_run.files.recovery.as_ref().unwrap().is_dict_changed);
     run_frames(&ctx, &mut next_run, 2);
 }

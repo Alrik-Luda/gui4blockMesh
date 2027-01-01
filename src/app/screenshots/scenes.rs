@@ -13,9 +13,10 @@ use crate::viewport::scene::DisplayMode;
 use crate::viewport::scene::FaceRole;
 use crate::viewport::scene::legend::LegendEvent;
 
+mod dialogs;
+mod kit;
 mod step_tree;
-mod turbine;
-use turbine::turbine;
+mod tutorials;
 
 /// The main scene: a sector of a mixer, with arcs and cyclic sides.
 const MIXER: &str = "tutorials/mixerSRF.blockMeshDict";
@@ -58,7 +59,7 @@ fn open_flat(fixture: &'static str) -> Vec<Step> {
 /// Scrolls the side panel to its end, where the Inventory is.
 fn scroll_side_panel_to_end() -> Step {
     with(|stage| {
-        if let Some(id) = stage.app.side_panel_scroll_id {
+        if let Some(id) = stage.app.side_panel.scroll_id {
             let mut state = egui::scroll_area::State::load(stage.ctx, id).unwrap_or_default();
             // egui clamps it to the content.
             state.offset.y = 1.0e5;
@@ -181,7 +182,7 @@ fn arc_edge(stage: &Stage<'_>, n: usize) -> Vec<VertexId> {
 fn pick_block(n: usize) -> Step {
     with(move |stage| {
         let corners = block_corners(stage, n);
-        stage.app.selection.add(ElementKind::Block, &corners);
+        stage.app.pick.selection.add(ElementKind::Block, &corners);
     })
 }
 
@@ -189,7 +190,7 @@ fn pick_block(n: usize) -> Step {
 fn pick_patch(name: &'static str) -> Step {
     with(move |stage| {
         for face in patch_faces(stage, name) {
-            stage.app.selection.add(ElementKind::Face, &face);
+            stage.app.pick.selection.add(ElementKind::Face, &face);
         }
     })
 }
@@ -228,7 +229,7 @@ pub fn all() -> Vec<Shot> {
                 let normal = DVec3::new(0.0, 30f64.to_radians().sin(), 30f64.to_radians().cos());
                 let plane = mesh_model::Reference::plane("Plane1", DVec3::ZERO, normal).unwrap();
                 put_in(stage, plane);
-                stage.app.selection.clear();
+                stage.app.pick.selection.clear();
                 let view = stage
                     .app
                     .plane_side_view(Some("Plane1"), DVec3::Z)
@@ -299,7 +300,7 @@ pub fn all() -> Vec<Shot> {
             open(MIXER),
             with(|stage| {
                 for corner in block_corners(stage, 2) {
-                    stage.app.selection.add(ElementKind::Point, &[corner]);
+                    stage.app.pick.selection.add(ElementKind::Point, &[corner]);
                 }
             }),
         ]),
@@ -312,9 +313,9 @@ pub fn all() -> Vec<Shot> {
                 crate::selection::BoxMode::Replace,
             )),
             Step::Wait(0.3),
-            press(|stage| stage.app.viewport_rect.center() + egui::vec2(-260.0, -160.0)),
-            pointer(|stage| stage.app.viewport_rect.center() + egui::vec2(-60.0, -20.0)),
-            pointer(|stage| stage.app.viewport_rect.center() + egui::vec2(40.0, 60.0)),
+            press(|stage| stage.app.view.rect.center() + egui::vec2(-260.0, -160.0)),
+            pointer(|stage| stage.app.view.rect.center() + egui::vec2(-60.0, -20.0)),
+            pointer(|stage| stage.app.view.rect.center() + egui::vec2(40.0, 60.0)),
             Step::Wait(0.4),
             Step::Snap,
         ],
@@ -327,24 +328,6 @@ pub fn all() -> Vec<Shot> {
             open(MIXER),
             pick_block(2),
             act(InputAction::ToggleMoveTool),
-        ]),
-    );
-    shot(
-        "transform-move-apply",
-        steps(vec![
-            open(MIXER),
-            with(|stage| {
-                // Only for this case, not saved: typed values wait for Apply.
-                stage.app.project_overrides.applies_typed_at_once = Some(false);
-            }),
-            pick_block(2),
-            act(InputAction::ToggleMoveTool),
-            with(|stage| {
-                stage.app.transform.dialog.pending =
-                    [Some("0.02".into()), Some("0.01".into()), None];
-                stage.app.transform.dialog.pending_for =
-                    Some(crate::viewport::gizmos::transform::GizmoKind::Move);
-            }),
         ]),
     );
     shot(
@@ -427,7 +410,7 @@ pub fn all() -> Vec<Shot> {
                     .collect();
                 let x = at.iter().map(|p| p.x).sum::<f64>() / at.len() as f64;
                 let y = at.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
-                if let Some(window) = &mut stage.app.revolve_window {
+                if let Some(window) = &mut stage.app.windows.revolve {
                     window.point = DVec3::new(x, y, 0.0);
                     window.direction = super::super::replicate_window::DirectionChoice::Axis(2);
                     window.is_full_rotation = false;
@@ -450,47 +433,15 @@ pub fn all() -> Vec<Shot> {
                 let axis = mesh_model::Reference::axis("Axis1", DVec3::ZERO, DVec3::X).unwrap();
                 put_in(stage, axis);
                 let face = patch_faces(stage, "outlet")[0].clone();
-                stage.app.selection.replace(ElementKind::Face, &face);
+                stage.app.pick.selection.replace(ElementKind::Face, &face);
             }),
             act(InputAction::ReferenceGeometry),
             with(|stage| {
                 // Back into the channel, so the whole plane is in view.
-                if let Some(window) = &mut stage.app.reference_window {
+                if let Some(window) = &mut stage.app.windows.reference {
                     window.offset = -0.15;
                 }
             }),
-            act(InputAction::FitAll),
-            Step::Wait(0.4),
-        ]),
-    );
-    shot(
-        "variables",
-        steps(vec![
-            open(PITZ),
-            with(|stage| {
-                // Three variables, one point's x given by one of them, then the dialog open.
-                use crate::app::variables_window::VariableEdit;
-                let rows = [("H", "25.4"), ("L", "290"), ("nInlet", "round(H/2)")];
-                for (index, (name, expression)) in rows.into_iter().enumerate() {
-                    for edit in [
-                        VariableEdit::Add,
-                        VariableEdit::Name(index, name.to_string()),
-                        VariableEdit::Expression(index, expression.to_string()),
-                    ] {
-                        stage.app.apply_variable_edit(edit);
-                    }
-                }
-                let outlet = patch_faces(stage, "outlet")[0][0];
-                stage
-                    .app
-                    .apply_element_edit(crate::app::element_section::Edit::BindCoordinate(
-                        outlet,
-                        0,
-                        "L".into(),
-                    ));
-                stage.app.selection.replace(ElementKind::Point, &[outlet]);
-            }),
-            act(InputAction::Variables),
             act(InputAction::FitAll),
             Step::Wait(0.4),
         ]),
@@ -508,7 +459,7 @@ pub fn all() -> Vec<Shot> {
             act(InputAction::SetWorkPlane(
                 crate::input::shortcuts::WorkPlaneChoice::PickedPlane,
             )),
-            with(|stage| stage.app.selection.clear()),
+            with(|stage| stage.app.pick.selection.clear()),
             act(InputAction::FitAll),
             Step::Wait(0.4),
         ]),
@@ -526,7 +477,7 @@ pub fn all() -> Vec<Shot> {
             act(InputAction::SetWorkPlane(
                 crate::input::shortcuts::WorkPlaneChoice::PickedPlane,
             )),
-            with(|stage| stage.app.selection.clear()),
+            with(|stage| stage.app.pick.selection.clear()),
             act(InputAction::LookAtWorkPlane),
             Step::Wait(0.4),
         ]),
@@ -538,7 +489,7 @@ pub fn all() -> Vec<Shot> {
             with(|stage| {
                 // A face of a cyclic patch, at an angle: the gizmo along its own axes.
                 let face = patch_faces(stage, "cyclic_half0")[0].clone();
-                stage.app.selection.replace(ElementKind::Face, &face);
+                stage.app.pick.selection.replace(ElementKind::Face, &face);
             }),
             act(InputAction::ToggleMoveTool),
             act(InputAction::ToggleLocalFrame),
@@ -579,7 +530,7 @@ pub fn all() -> Vec<Shot> {
                             ],
                         );
                         stage.app.add_relation(mesh_model::RelationKind::Angle);
-                        stage.app.selection.clear();
+                        stage.app.pick.selection.clear();
                         stage.quiet();
                     }),
                     Step::Wait(0.4),
@@ -623,7 +574,7 @@ pub fn all() -> Vec<Shot> {
                     act(InputAction::EditBlock),
                     with(|stage| {
                         // A count typed but not applied: the preview and Apply, Cancel.
-                        if let Some(window) = &mut stage.app.block_window {
+                        if let Some(window) = &mut stage.app.windows.block {
                             window.counts[0] = 35;
                         }
                     }),
@@ -642,7 +593,7 @@ pub fn all() -> Vec<Shot> {
                 vec![with(|stage| {
                     // The first block's point 1 is shared with the block after it.
                     let corner = block_corners(stage, 0)[1];
-                    stage.app.selection.add(ElementKind::Point, &[corner]);
+                    stage.app.pick.selection.add(ElementKind::Point, &[corner]);
                 })],
             ]
             .into_iter()
@@ -658,11 +609,11 @@ pub fn all() -> Vec<Shot> {
                     open_flat(CUBE),
                     vec![
                         with(move |stage| {
-                            stage.app.is_inventory_by_hierarchy = is_tree;
-                            stage.app.is_inventory_open = true;
+                            stage.app.inventory.is_by_hierarchy = is_tree;
+                            stage.app.inventory.is_open = true;
                             // A corner of the first block: the reveal opens its way.
                             let corner = block_corners(stage, 0)[6];
-                            stage.app.selection.add(ElementKind::Point, &[corner]);
+                            stage.app.pick.selection.add(ElementKind::Point, &[corner]);
                         }),
                         Step::Wait(0.4),
                         scroll_side_panel_to_end(),
@@ -681,7 +632,7 @@ pub fn all() -> Vec<Shot> {
             open(MIXER),
             with(|stage| {
                 let face = patch_faces(stage, "inlet")[0].clone();
-                stage.app.selection.add(ElementKind::Face, &face);
+                stage.app.pick.selection.add(ElementKind::Face, &face);
             }),
             act(InputAction::EditFace),
         ]),
@@ -692,7 +643,7 @@ pub fn all() -> Vec<Shot> {
             open(MIXER),
             with(|stage| {
                 let edge = arc_edge(stage, 0);
-                stage.app.selection.add(ElementKind::Line, &edge);
+                stage.app.pick.selection.add(ElementKind::Line, &edge);
             }),
             act(InputAction::EditEdge),
         ]),
@@ -707,7 +658,7 @@ pub fn all() -> Vec<Shot> {
                 vec![
                     with(|stage| {
                         let edge = long_edge(stage, 0);
-                        stage.app.selection.add(ElementKind::Line, &edge);
+                        stage.app.pick.selection.add(ElementKind::Line, &edge);
                     }),
                     act_loud(InputAction::SetEdgeShape(EdgeShapeChoice::Spline)),
                 ],
@@ -730,8 +681,8 @@ pub fn all() -> Vec<Shot> {
                         with(|stage| {
                             let first = long_edge(stage, 0);
                             let second = long_edge(stage, 2);
-                            stage.app.selection.add(ElementKind::Line, &first);
-                            stage.app.selection.add(ElementKind::Line, &second);
+                            stage.app.pick.selection.add(ElementKind::Line, &first);
+                            stage.app.pick.selection.add(ElementKind::Line, &second);
                             stage.app.add_relation(mesh_model::RelationKind::Parallel);
                             stage.quiet();
                         }),
@@ -779,7 +730,7 @@ pub fn all() -> Vec<Shot> {
             act(InputAction::Replicate(ReplicateKind::Polar)),
             with(|stage| {
                 // The mixer's rotationCentre (0 1 0), times its scale 0.1.
-                if let Some(window) = stage.app.replicate_window.as_mut() {
+                if let Some(window) = stage.app.windows.replicate.as_mut() {
                     window.point = DVec3::new(0.0, 0.1, 0.0);
                 }
             }),
@@ -803,7 +754,7 @@ pub fn all() -> Vec<Shot> {
             }),
             act(InputAction::Replicate(ReplicateKind::Mirror)),
             with(|stage| {
-                if let Some(window) = stage.app.replicate_window.as_mut() {
+                if let Some(window) = stage.app.windows.replicate.as_mut() {
                     window.point = DVec3::ZERO;
                     window.direction = super::super::replicate_window::DirectionChoice::Typed(
                         DVec3::new(1.0, -1.0, 0.0),
@@ -821,7 +772,7 @@ pub fn all() -> Vec<Shot> {
             open(MIXER),
             with(|stage| {
                 for corner in block_corners(stage, 0).into_iter().take(2) {
-                    stage.app.selection.add(ElementKind::Point, &[corner]);
+                    stage.app.pick.selection.add(ElementKind::Point, &[corner]);
                 }
             }),
             act(InputAction::MergePoints),
@@ -884,7 +835,7 @@ pub fn all() -> Vec<Shot> {
             ))),
             pick_patch("outlet"),
             act(InputAction::ExtrudeFaces),
-            with(|stage| stage.app.block_window = None),
+            with(|stage| stage.app.windows.block = None),
             act(InputAction::SelectNone),
             act(InputAction::CreateVertex),
             act(InputAction::ShowHistory),
@@ -957,7 +908,7 @@ pub fn all() -> Vec<Shot> {
                 open(MIXER),
                 act(InputAction::ShowPreferences),
                 with(move |stage| {
-                    if let Some(window) = stage.app.preferences_window.as_mut() {
+                    if let Some(window) = stage.app.settings.window.as_mut() {
                         window.tab = tab;
                     }
                 }),
@@ -975,12 +926,25 @@ pub fn all() -> Vec<Shot> {
         ]),
     );
     shot(
+        "geometry-import",
+        steps(vec![
+            with(|stage| {
+                new_dictionary(stage, "nozzle");
+                let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("crates/step/tests/fixtures/flange.step");
+                stage.app.begin_geometry_import(&file);
+            }),
+            Step::Wait(1.5),
+            with(|stage| stage.quiet()),
+        ]),
+    );
+    shot(
         "transform-snap",
         steps(vec![
             open(MIXER),
             with(|stage| {
                 let (id, _) = top_point(stage);
-                stage.app.selection.add(ElementKind::Point, &[id]);
+                stage.app.pick.selection.add(ElementKind::Point, &[id]);
             }),
             act(InputAction::ToggleMoveTool),
             Step::Wait(0.3),
@@ -1006,7 +970,7 @@ pub fn all() -> Vec<Shot> {
             open(CUBE),
             with(|stage| {
                 let edge = edge_nearest_origin(stage);
-                stage.app.selection.add(ElementKind::Line, &edge);
+                stage.app.pick.selection.add(ElementKind::Line, &edge);
             }),
             act(InputAction::SetEdgeShape(EdgeShapeChoice::Project)),
             with(|stage| {
@@ -1026,7 +990,7 @@ pub fn all() -> Vec<Shot> {
                     vec![
                         with(|stage| {
                             let (id, _) = top_point(stage);
-                            stage.app.selection.add(ElementKind::Point, &[id]);
+                            stage.app.pick.selection.add(ElementKind::Point, &[id]);
                             stage.app.lock_picked_in_place();
                             stage.quiet();
                         }),
@@ -1057,7 +1021,7 @@ pub fn all() -> Vec<Shot> {
                     vec![
                         act(InputAction::ShowPreferences),
                         with(|stage| {
-                            if let Some(window) = stage.app.preferences_window.as_mut() {
+                            if let Some(window) = stage.app.settings.window.as_mut() {
                                 window.tab = PreferencesTab::Editing;
                             }
                         }),
@@ -1070,13 +1034,8 @@ pub fn all() -> Vec<Shot> {
         ),
     );
 
-    // The turbine tutorial: inlet, blade ring and outlet, from one point to the export.
-    // Without the step tree: the tutorial still describes the tools as they were before it.
-    shot("turbine", {
-        let mut steps = turbine();
-        steps.insert(0, with(|stage| stage.app.has_step_tree = false));
-        steps
-    });
+    shots.extend(tutorials::all().into_iter().chain(dialogs::all()));
+    let mut shot = |name: &'static str, steps: Vec<Step>| shots.push(Shot { name, steps });
 
     // Create a basic mesh: one duct that grows from step to step, a picture at each.
     shot("basic-mesh", basic_mesh());
@@ -1158,7 +1117,7 @@ fn same(a: f64, b: f64) -> bool {
 /// Turns the view to look at the model from `eye`, and fits it.
 fn view_from(eye: DVec3) -> Vec<Step> {
     vec![
-        with(move |stage| stage.app.panes.main_mut().set_view_from(eye)),
+        with(move |stage| stage.app.view.panes.main_mut().set_view_from(eye)),
         act(InputAction::FitAll),
         Step::Wait(0.6),
     ]
@@ -1196,13 +1155,13 @@ fn basic_mesh() -> Vec<Step> {
         with(|stage| {
             let cases = stage.scratch.join("cases");
             let _ = std::fs::create_dir_all(&cases);
-            stage.app.browse_folder = cases;
+            stage.app.files.browse_folder = cases;
         }),
         act(InputAction::NewDictionary),
     ];
     steps.extend(snap_as("workflow/basic-01-new"));
     steps.push(with(|stage| {
-        stage.app.file_dialog = None;
+        stage.app.files.dialog = None;
         let case = stage.scratch.join("cases/duct");
         let _ = std::fs::remove_dir_all(&case);
         assert!(
@@ -1211,16 +1170,16 @@ fn basic_mesh() -> Vec<Step> {
                 .create_empty_dictionary(&case.join("system/blockMeshDict")),
             "the new dictionary is written"
         );
-        stage.app.notices.clear();
-        stage.app.reports_panel.is_open = true;
+        stage.app.messages.notices.clear();
+        stage.app.messages.panel.is_open = true;
     }));
     steps.extend(snap_as("workflow/basic-02-empty"));
 
     // The first block, under the cursor, looking at the front.
     steps.extend([
-        with(|stage| stage.app.reports_panel.is_open = false),
+        with(|stage| stage.app.messages.panel.is_open = false),
         act(InputAction::SetStandardView(StandardView::Front)),
-        pointer(|stage| stage.app.viewport_rect.center()),
+        pointer(|stage| stage.app.view.rect.center()),
         Step::Wait(0.3),
         act(InputAction::CreateBlock),
     ]);
@@ -1228,8 +1187,8 @@ fn basic_mesh() -> Vec<Step> {
 
     // A second block extruded from the right face, twice as long.
     steps.push(with(|stage| {
-        stage.app.block_window = None;
-        stage.app.selection.clear();
+        stage.app.windows.block = None;
+        stage.app.pick.selection.clear();
     }));
     steps.extend(view_from(DVec3::new(1.0, 0.7, 1.6)));
     steps.extend([
@@ -1239,7 +1198,7 @@ fn basic_mesh() -> Vec<Step> {
         with(|stage| {
             let (_, high) = bounds(stage);
             for face in faces_where(stage, |p| same(p.x, high.x)) {
-                stage.app.selection.add(ElementKind::Face, &face);
+                stage.app.pick.selection.add(ElementKind::Face, &face);
             }
         }),
         act(InputAction::ExtrudeFaces),
@@ -1255,8 +1214,8 @@ fn basic_mesh() -> Vec<Step> {
     // The outlet end made narrower: its points scaled in y.
     steps.extend([
         with(|stage| {
-            stage.app.block_window = None;
-            stage.app.selection.clear();
+            stage.app.windows.block = None;
+            stage.app.pick.selection.clear();
         }),
         act(InputAction::SetSelectionFilter(SelectionFilter::Auto)),
         with(|stage| {
@@ -1267,7 +1226,7 @@ fn basic_mesh() -> Vec<Step> {
                 .map(|(id, _)| id)
                 .collect();
             for id in ends {
-                stage.app.selection.add(ElementKind::Point, &[id]);
+                stage.app.pick.selection.add(ElementKind::Point, &[id]);
             }
         }),
         act(InputAction::ToggleScaleTool),
@@ -1282,7 +1241,7 @@ fn basic_mesh() -> Vec<Step> {
     steps.extend([
         with(|stage| {
             stage.app.leave_transform_tools();
-            stage.app.selection.clear();
+            stage.app.pick.selection.clear();
         }),
         act(InputAction::ToggleSubdivideTool),
         Step::Wait(0.3),
@@ -1314,7 +1273,7 @@ fn basic_mesh() -> Vec<Step> {
                 cells,
                 expansion,
             };
-            if let Some(window) = stage.app.block_window.as_mut() {
+            if let Some(window) = stage.app.windows.block.as_mut() {
                 window.counts[1] = 20;
                 window.gradings[1] = super::super::block_window::DirectionGrading::Segments(vec![
                     wall(4.0, 0.2, 0.3),
@@ -1330,8 +1289,8 @@ fn basic_mesh() -> Vec<Step> {
     steps.extend([
         with(|stage| {
             stage.app.apply_block_window();
-            stage.app.block_window = None;
-            stage.app.selection.clear();
+            stage.app.windows.block = None;
+            stage.app.pick.selection.clear();
             stage.quiet();
         }),
         act(InputAction::ToggleDivisions),
@@ -1342,7 +1301,7 @@ fn basic_mesh() -> Vec<Step> {
         with(|stage| {
             let (low, _) = bounds(stage);
             for face in faces_where(stage, |p| same(p.x, low.x)) {
-                stage.app.selection.add(ElementKind::Face, &face);
+                stage.app.pick.selection.add(ElementKind::Face, &face);
             }
             stage.app.patching.dialog.new_name = "inlet".to_string();
         }),
@@ -1374,13 +1333,13 @@ fn basic_mesh() -> Vec<Step> {
             .app
             .assign_faces_to(&walls, new("walls", PatchType::Wall));
         stage.app.close_assign_window();
-        stage.app.selection.clear();
+        stage.app.pick.selection.clear();
         stage.quiet();
     }));
     steps.extend(snap_as("workflow/basic-10-patches"));
 
     // The check: cells jump in size from the cut block to the long one.
-    steps.push(with(|stage| stage.app.reports_panel.is_open = true));
+    steps.push(with(|stage| stage.app.messages.panel.is_open = true));
     steps.extend(snap_as("workflow/basic-11-check"));
 
     // The fix: the long block gets as many cells along the duct as makes them match.
@@ -1401,12 +1360,12 @@ fn basic_mesh() -> Vec<Step> {
                 })
                 .expect("a block");
             let corners = block.vertices.to_vec();
-            stage.app.selection.add(ElementKind::Block, &corners);
+            stage.app.pick.selection.add(ElementKind::Block, &corners);
         }),
         act(InputAction::EditBlock),
         with(|stage| {
             let document = stage.app.document().expect("open");
-            let Some(window) = stage.app.block_window.as_ref() else {
+            let Some(window) = stage.app.windows.block.as_ref() else {
                 return;
             };
             let block = document.model.block(window.block).expect("the block");
@@ -1414,7 +1373,7 @@ fn basic_mesh() -> Vec<Step> {
             let along = (0..3)
                 .max_by(|&a, &b| axes[a].x.abs().total_cmp(&axes[b].x.abs()))
                 .expect("a direction");
-            if let Some(window) = stage.app.block_window.as_mut() {
+            if let Some(window) = stage.app.windows.block.as_mut() {
                 window.counts[along] = 40;
             }
         }),
@@ -1425,8 +1384,8 @@ fn basic_mesh() -> Vec<Step> {
     steps.extend([
         with(|stage| {
             stage.app.apply_block_window();
-            stage.app.block_window = None;
-            stage.app.selection.clear();
+            stage.app.windows.block = None;
+            stage.app.pick.selection.clear();
             stage.quiet();
             stage.app.begin_export(None);
         }),
@@ -1479,7 +1438,7 @@ fn put_in(stage: &mut Stage<'_>, reference: mesh_model::Reference) {
     crate::editing::references::command_to_add_reference(&document.model, reference)
         .apply(&mut document.model)
         .expect("applied");
-    stage.app.selection.replace_reference(&name);
+    stage.app.pick.selection.replace_reference(&name);
     stage.app.refresh_after_model_change();
 }
 
@@ -1568,8 +1527,8 @@ fn box_from_template() -> Vec<Step> {
         new_dictionary(stage, "box");
         stage.app.open_template_window();
         stage.app.insert_template();
-        stage.app.template_window = None;
-        stage.app.selection.clear();
+        stage.app.windows.template = None;
+        stage.app.pick.selection.clear();
         stage.quiet();
     })];
     steps.extend(view_from(DVec3::new(1.0, 0.7, 1.6)));
@@ -1605,7 +1564,7 @@ fn check_and_fix() -> Vec<Step> {
         open(MIXER),
         with(|stage| {
             break_mixer_cells(stage);
-            stage.app.reports_panel.is_open = true;
+            stage.app.messages.panel.is_open = true;
         }),
     ];
     steps.extend(snap_both("reports-panel", "workflow/check-02-reports"));
@@ -1622,7 +1581,7 @@ fn check_and_fix() -> Vec<Step> {
             let model = model(stage);
             let (_, changed) = model.iter_blocks().nth(2).expect("a block");
             let changed_edges = direction_edges(changed.vertices, 0);
-            let Some(window) = stage.app.block_window.as_ref() else {
+            let Some(window) = stage.app.windows.block.as_ref() else {
                 return;
             };
             let block = model.block(window.block).expect("the block");
@@ -1634,7 +1593,7 @@ fn check_and_fix() -> Vec<Step> {
                 })
                 .expect("a direction along the shared edge");
             let cells = changed.cells[0];
-            if let Some(window) = stage.app.block_window.as_mut() {
+            if let Some(window) = stage.app.windows.block.as_mut() {
                 window.counts[along] = cells;
             }
         }),
@@ -1643,15 +1602,15 @@ fn check_and_fix() -> Vec<Step> {
     steps.extend([
         with(|stage| {
             stage.app.apply_block_window();
-            stage.app.block_window = None;
-            stage.app.selection.clear();
-            stage.app.notices.clear();
+            stage.app.windows.block = None;
+            stage.app.pick.selection.clear();
+            stage.app.messages.notices.clear();
         }),
         act_loud(InputAction::ToggleDivisions),
     ]);
     steps.extend(snap_as("workflow/check-05-divisions"));
     steps.push(with(|stage| {
-        stage.app.reports_panel.is_open = false;
+        stage.app.messages.panel.is_open = false;
         stage.app.begin_export(None);
     }));
     steps.extend(snap_as("workflow/check-06-export"));
@@ -1669,8 +1628,8 @@ fn template() -> Vec<Step> {
     steps.extend([
         with(|stage| {
             stage.app.insert_template();
-            stage.app.template_window = None;
-            stage.app.selection.clear();
+            stage.app.windows.template = None;
+            stage.app.pick.selection.clear();
             stage.quiet();
         }),
         act(InputAction::FitAll),
@@ -1684,7 +1643,7 @@ fn template() -> Vec<Step> {
         pick_block(0),
         act(InputAction::EditBlock),
         with(|stage| {
-            if let Some(window) = stage.app.block_window.as_mut() {
+            if let Some(window) = stage.app.windows.block.as_mut() {
                 window.counts[0] = 25;
             }
         }),
@@ -1693,8 +1652,8 @@ fn template() -> Vec<Step> {
     steps.extend([
         with(|stage| {
             stage.app.apply_block_window();
-            stage.app.block_window = None;
-            stage.app.selection.clear();
+            stage.app.windows.block = None;
+            stage.app.pick.selection.clear();
             stage.quiet();
         }),
         Step::Wait(0.3),
@@ -1731,9 +1690,9 @@ fn curved_edges() -> Vec<Step> {
             }]
         })),
         with(|stage| {
-            stage.app.selection.clear();
+            stage.app.pick.selection.clear();
             let edge = box_front_left_edge(stage);
-            stage.app.selection.add(ElementKind::Line, &edge);
+            stage.app.pick.selection.add(ElementKind::Line, &edge);
         }),
         act(InputAction::SetEdgeShape(EdgeShapeChoice::Spline)),
         Step::Wait(0.3),
@@ -1749,7 +1708,8 @@ fn curved_edges() -> Vec<Step> {
         Step::Wait(0.3),
         act(InputAction::ToggleMoveTool),
         with(|stage| {
-            stage.app.commit_dialog_value(0, "-0.05");
+            let by = DVec3::new(-0.05, 0.0, 0.0);
+            (stage.app).move_selection_by(by, crate::app::transform::Placement::Dragged);
             stage.quiet();
         }),
     ]);
@@ -1757,9 +1717,9 @@ fn curved_edges() -> Vec<Step> {
     steps.extend([
         with(|stage| {
             stage.app.leave_transform_tools();
-            stage.app.selection.clear();
+            stage.app.pick.selection.clear();
             let edge = box_top_front_edge(stage);
-            stage.app.selection.add(ElementKind::Line, &edge);
+            stage.app.pick.selection.add(ElementKind::Line, &edge);
         }),
         act(InputAction::SetEdgeShape(EdgeShapeChoice::Arc)),
         with(|stage| {
@@ -1787,7 +1747,7 @@ fn curved_edges() -> Vec<Step> {
         }),
         act(InputAction::EditEdge),
         with(|stage| {
-            if let Some(window) = stage.app.edge_window.as_mut() {
+            if let Some(window) = stage.app.windows.edge.as_mut() {
                 window.copies_to_matching = true;
             }
         }),
@@ -1799,7 +1759,7 @@ fn curved_edges() -> Vec<Step> {
     steps.extend([
         with(|stage| {
             stage.app.apply_edge_window();
-            stage.app.selection.clear();
+            stage.app.pick.selection.clear();
             stage.quiet();
         }),
         act(InputAction::FitAll),
@@ -1823,9 +1783,9 @@ fn projection() -> Vec<Step> {
     steps.extend(snap_both("geometry-window", "workflow/edges-05-geometry"));
     steps.extend([
         with(|stage| {
-            stage.app.is_geometry_window_open = false;
+            stage.app.geometry.is_window_open = false;
             let edge = edge_nearest_origin(stage);
-            stage.app.selection.add(ElementKind::Line, &edge);
+            stage.app.pick.selection.add(ElementKind::Line, &edge);
         }),
         act(InputAction::SetEdgeShape(EdgeShapeChoice::Project)),
     ]);
@@ -1851,7 +1811,7 @@ fn periodic() -> Vec<Step> {
         act(InputAction::ToggleAssignPatch),
         with(|stage| {
             for face in patch_faces(stage, "cyclic_half0") {
-                stage.app.selection.add(ElementKind::Face, &face);
+                stage.app.pick.selection.add(ElementKind::Face, &face);
             }
             stage.app.patching.dialog.target =
                 super::super::patches::TargetChoice::Existing("cyclic_half0".to_string());
@@ -1861,7 +1821,7 @@ fn periodic() -> Vec<Step> {
     steps.extend([
         with(|stage| {
             stage.app.close_assign_window();
-            stage.app.selection.clear();
+            stage.app.pick.selection.clear();
             stage.quiet();
         }),
         act(InputAction::SetSelectionFilter(SelectionFilter::Auto)),
@@ -1902,15 +1862,15 @@ fn periodic() -> Vec<Step> {
                 .flatten()
                 .find(|id| !half0.contains(id))
                 .expect("a point of one side only");
-            stage.app.selection.add(ElementKind::Point, &[only_half1]);
+            (stage.app.pick.selection).add(ElementKind::Point, &[only_half1]);
         }),
         act(InputAction::ToggleMoveTool),
         with(|stage| {
             stage.app.commit_dialog_value(2, "0.3");
             stage.app.leave_transform_tools();
-            stage.app.selection.clear();
+            stage.app.pick.selection.clear();
             stage.quiet();
-            stage.app.reports_panel.is_open = true;
+            stage.app.messages.panel.is_open = true;
         }),
     ]);
     steps.extend(snap_both(

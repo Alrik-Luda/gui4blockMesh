@@ -1,6 +1,6 @@
 # Reference
 
-_Generated for gui4blockMesh 0.4.0_
+_Generated for gui4blockMesh 0.4.1_
 
 <!-- Generated from the help texts by a test (src/user_docs.rs); do not edit by hand.
 Rewrite with `GUI4BLOCKMESH_UPDATE_DOCS=1 cargo test -p gui4blockmesh user_docs`. -->
@@ -124,6 +124,14 @@ _Open the blockMeshDict of an OpenFOAM case folder_ \
 Menu: File > Open case folder… · Keys: `Ctrl+Shift+O`
 
 Opens a case folder and finds its blockMeshDict. When there is more than one, the [case choice window](#file_dialog-case_choice_window) asks which to open.
+
+<a id="command-file-import_geometry"></a>
+### Import geometry…
+
+_Read a STEP, STL or OBJ file and add it to the geometry_ \
+Menu: File > Import geometry…
+
+Asks for a STEP, STL or OBJ file and opens [Import geometry](#geometry-import_window), which adds it to the dictionary's [geometry](glossary.md#glossary-geometry), to project edges onto and to snap to.
 
 <a id="command-file-export"></a>
 ### Export blockMeshDict…
@@ -392,7 +400,7 @@ Shows or hides the faces between blocks in X-ray. They are hidden in the other m
 _Show or hide the cell divisions on the block faces_ \
 Menu: View > Cell divisions · Keys: `F4`
 
-Shows or hides the cell divisions: on every block face, the grid of cells blockMesh will make, from the block's [cell counts](glossary.md#glossary-cell_count) and [grading](glossary.md#glossary-grading). The points along each edge are placed as blockMesh places them. The cells inside a block are not drawn.
+Shows or hides the cell divisions: on every block face, the grid of cells blockMesh will make, from the block's [cell counts](glossary.md#glossary-cell_count) and [grading](glossary.md#glossary-grading). The points along each edge are placed as blockMesh places them. The cells inside a block are not drawn, and on a face of more than a million cells only every second, third or further line.
 
 <a id="command-display-origin"></a>
 ### Origin
@@ -629,9 +637,9 @@ _Type the exact move, rotation or scale of the transform tool_
 
 The tool dialog takes typed values for the transform tools: in the Tool section of the [side panel](#side_panel-window), or below the legend over the view while the panel is hidden. Go into it with [Tool dialog](#command-transform-dialog) (`Tab`).
 
-**Move**, and every tool while the pivot is being edited: x, y and z in the dictionary's units, either as a shift (Δ) or as the absolute position; while the pivot is being edited, Move to origin puts it at (0, 0, 0). **Rotate:** an angle in degrees about x, y and z through the pivot, each applied on its own; a positive angle turns counter-clockwise looking down the axis. **Scale:** a factor for x, y and z.
+It shows the total of the step the tool goes on with, not the next move. **Move:** along x, y and z in the dictionary's units, each as a shift or as the place to go to. **Rotate:** an angle in degrees about an axis through the pivot; a positive angle turns counter-clockwise looking down the axis. **Scale:** a factor for x, y and z. While the pivot is being edited, the fields place the pivot, by a shift (Δ) or at an absolute position, and Move to origin puts it at (0, 0, 0).
 
-The fields go one after the other, and tabbing into a field selects its value, so you can type the new one straight over it; finishing a field applies it (or, with the preference Typed tool values: apply at once switched off, keeps it until Apply, the next stop for Tab after the last field; Enter applies them too, [Leave the tool](#command-tool-select) (`Escape`) drops them). [Leave the tool](#command-tool-select) (`Escape`) leaves a field without applying it. The fields also take [variables and expressions](#variables-window). During a drag, the fields show what the drag does. Hold Ctrl while dragging to snap to points, the grid or geometry surfaces when moving, to 15° steps when rotating, and to steps of 0.1 when scaling.
+The fields go one after the other, and tabbing into a field selects its value, so you can type the new one straight over it; finishing a field applies it. [Leave the tool](#command-tool-select) (`Escape`) leaves a field without applying it. The fields also take [variables and expressions](#variables-window). During a drag, the fields show what the drag does. Hold Ctrl while dragging to snap to points, the grid or geometry surfaces when moving, to 15° steps when rotating, and to steps of 0.1 when scaling.
 
 <a id="command-transform-move"></a>
 ### Move
@@ -744,7 +752,7 @@ Goes into the [tool dialog](#tool_dialog-window) of the transform tool at its fi
 
 _The depth of the blocks just extruded and their cells along it_
 
-Right after [Extrude](#command-create-extrude) (`E`), the Extrude dialog shows the new [blocks](glossary.md#glossary-block)' depth and their [cells](glossary.md#glossary-cell_count) along the extrusion. A value applies as soon as you leave its field (or let go of a drag), each as a step of its own to undo: a new depth moves the outer faces along the extrusion, a new count goes on through every block that shares that direction. The dialog stays while the new outer faces stay picked, so a transform tool can move them as well, and closes when you pick something else, when an undo takes the extrusion back, or with its close button.
+After [Extrude](#command-create-extrude) (`E`), the step's dialog shows the new [blocks](glossary.md#glossary-block)' depth and their [cells](glossary.md#glossary-cell_count) along the extrusion. It opens again with a click on the step in the [step tree](#step_tree-window). A value applies as soon as you leave its field, as a change of the step: a new depth moves the outer faces along the extrusion, a new count goes on through every block that shares that direction, and all later steps follow. The new outer faces are picked, so a transform tool can move them as well.
 
 <a id="revolve-window"></a>
 ### Revolve
@@ -1073,11 +1081,11 @@ The Relations and locks window keeps the shape of the mesh as you edit, like the
 
 **Faces.** Pick two faces that share an edge; the first stays. "Tangent: Face" makes the second run on smoothly from the first: at each end of the shared edge, the second face's side edge is made tangent to the first face's. "Collinear: Face" does the same for straight side edges, which go on along the line of the first face's. Each adds two edge relations, which the list shows and you can remove one by one. The second face's two side edges must be alike (both straight or both curved); otherwise use the edge relations. blockMesh fills a face from its edges, so the faces are tangent exactly at the corners of the shared edge and close to it between.
 
-**Ratios and areas.** "Length: Ratio" keeps the second edge's length a multiple of the first's (straight edges and arcs; arcs by their length along the curve), and with more edges each follows the first. "Area: Fixed" holds one face's area, "Area: Equal" gives the other faces the first face's area, and "Area: Ratio" keeps the second face's area a multiple of the first's. Pick faces only; the first stays. A ratio starts at what the model measures and is set in the list. The area is the one blockMesh meshes: the surface spanned between the face's edges, curved edges and all. Only the area is held, so the sides are free to follow; but a face is never reshaped past the limits under the Editing page of the [Preferences](#preferences-window) (at first a 100:1 aspect ratio, a 10° corner). An edit that would need more is refused with the face and the limit named, and can break the area relation like any other conflict.
+**Ratios and areas.** "Length: Ratio" keeps the second edge's length a multiple of the first's (straight edges and arcs; arcs by their length along the curve), and with more edges each follows the first. "Area: Fixed" holds one face's area, "Area: Equal" gives the other faces the first face's area, and "Area: Ratio" keeps the second face's area a multiple of the first's. Pick faces only; the first stays. A ratio starts at what the model measures and is set in the list. The area is the one blockMesh meshes: the surface spanned between the face's edges, curved edges and all. Only the area is held, so the sides are free to follow; but a face is never reshaped past the relation's limits (at first a 100:1 aspect ratio, a 10° corner). The dialog of its step in the step tree changes them; the Editing page of the [Preferences](#preferences-window) has those a new relation starts with. An edit that would need more is refused with the face and the limit named, and can break the area relation like any other conflict.
 
-**Locking.** Under "Lock the picks", tick the axes whose coordinates the picked elements keep, and for edges, faces and blocks the axes they may still turn about, then click "Lock as ticked" at the end of that row. A box left empty is locked, so with no "turns about" box ticked the elements don't turn at all. [Lock in place](#command-mesh-lock) locks in every direction at once, and [Unlock](#command-mesh-unlock) takes the locks away. A [lock](glossary.md#glossary-lock) holds against your own edits too, and never breaks.
+**Locking.** Under "Lock the picks", tick the axes whose coordinates the picked elements keep, and for edges, faces and blocks the axes they may still turn about, then click "Lock as ticked" at the end of that row. A box left empty is locked, so with no "turns about" box ticked the elements don't turn at all. [Lock in place](#command-mesh-lock) locks in every direction at once, and [Unlock](#command-mesh-unlock) takes the locks away. A [lock](glossary.md#glossary-lock) holds against your own edits too, and never breaks: moving only what is locked makes no step.
 
-**Anchoring.** An [anchored](glossary.md#glossary-anchor) point is one no relation moves, though you still can. "Anchor points" anchors the picked points, and "Release anchors" frees them. Points you type or snap into place are anchored as you place them, as long as the Editing page of the [Preferences](#preferences-window) says so, which it does at first.
+**Anchoring.** An [anchored](glossary.md#glossary-anchor) point is one no relation moves, though you still can. "Anchor points" anchors the picked points, and "Release anchors" frees them. Points you type or snap into place are anchored as you place them, also with `Enter` on a coordinate a point has already, as long as the Editing page of the [Preferences](#preferences-window) says so, which it does at first.
 
 **The list** shows every relation and lock, whether it is met, and how free its followers still are ([degrees of freedom](glossary.md#glossary-degrees_of_freedom)). Select picks its elements, Solve makes an unmet one hold again, Swap turns its roles round, and Flip chooses the other way of a tangent or pairing. A relation marked over-defined says nothing the others don't already say.
 
@@ -1100,7 +1108,7 @@ Every field that holds a number also takes a variable or an expression, typed as
 
 Some fields keep the expression and follow the variable when it changes: a point's coordinates in the element section (or typed in Move as the absolute position of a single point), a block's cell counts, and the value of a [dimension](glossary.md#glossary-relation). They show it in colour and are written to the dictionary with it, `$L` or a `#calc` entry, so changing the variable in the file changes the mesh. A dimension's expression drives the points it moves: blockMesh only knows points, so the export writes the moved point's coordinates as expressions of the reference point's. Typing a plain number into the field again removes the expression. Every other field calculates the expression once: moving by `L` moves by the value `L` has now.
 
-Expressions are `#calc` expressions: `+ - * /`, brackets, `pow`, `sqrt`, `sin`, `cos`, `tan`, `degToRad`, `round`, `pi` and more. Variables are in the dictionary's units, whatever unit is shown, and angles in degrees. Each row shows the variable's value. Leaving a field of the table applies it, with everything that uses the variable, as one undo step; a new name is carried into every expression.
+Expressions are `#calc` expressions: `+ - * /`, brackets, `pow`, `sqrt`, `sin`, `cos`, `tan`, `degToRad`, `round`, `pi` and more. Variables are in the dictionary's units, whatever unit is shown, and angles in degrees; a new dictionary has the write-back unit of the [Preferences](#preferences-window) as long as it is empty. Each row shows the variable's value. Leaving a field of the table applies it, with everything that uses the variable, as one undo step; a new name is carried into every expression.
 
 The export can write numbers only instead, without the variables; see the [Export dialog](#export-window).
 
@@ -1454,11 +1462,24 @@ The Geometry window lists the surfaces of the dictionary's [geometry](glossary.m
 
 A surface file is looked up where OpenFOAM 14 looks for it: in `constant/geometry` if that folder exists, else in `constant/triSurface`. STL files, text or binary, and OBJ files are read. A file that can't be found or read is listed with the reason. Reading happens in the background, so a large file never holds up the window, and it never changes the dictionary.
 
-"Add surface file" takes an STL or OBJ file as a new `triSurface` entry. A file from outside the case is copied into its geometry folder, where blockMesh will find it.
+"Import a file" adds a STEP, STL or OBJ file as a new `triSurface` entry: see [Import geometry](#geometry-import_window).
 
 Surfaces are drawn see-through. Points, edges and faces projected onto them are shown where blockMesh will put them, and the move tool snaps to their corners, edges and faces while Ctrl is held.
 
-**Needs:** The file of the surface, and a name that is free.
+<a id="geometry-import_window"></a>
+### Import geometry
+
+_Reads a STEP, STL or OBJ file and adds it to the dictionary's geometry_
+
+Edges can be projected onto [geometry](glossary.md#glossary-geometry), and points snap to it. *File > Import geometry* reads a file for that; the view shows its sharp edges where it will be until you press Import.
+
+**STL and OBJ** files are used as they are. They do not say which unit they were drawn in, so choose it and compare the size with that of the real part. Is it another unit than the dictionary's, the entry gets a `scale`; the file stays as it is.
+
+**STEP** files hold exact shapes, which blockMesh cannot read: it projects onto triangles. So they are converted into an OBJ file, which goes into the case; the STEP file itself does not. "Largest deviation" says how far the triangles may be from the original faces. For another fineness, import the file again. The unit is that of the file. All bodies of an assembly are at their places, each a group of the OBJ file, together one geometry. Loose curves, drawings and colours are not read.
+
+A file from outside the case is copied into its geometry folder, where blockMesh will find it. Nothing there is ever overwritten.
+
+**Needs:** The file of the surface, its unit, and a name that is free.
 
 <a id="command-display-geometry"></a>
 ### Geometry surfaces
@@ -1491,6 +1512,19 @@ Click a report to select its element and bring it into view. The buttons at the 
 
 Reports go away by themselves once their problem is solved: the checks run again after every edit, a report about an element leaves when the element is gone, and a save that failed is forgotten once the next one works. The × in front of a report (or a group) dismisses it: it leaves the list and the counts in this project, and stays dismissed when it is found again, also after the project is opened again. Once the problem is solved its dismissal is forgotten, so if it comes back it is shown again. Show dismissed at the end of the list brings the dismissed reports back. Short notices about what was just done, such as "Opened …", appear over the viewport; click one to close it.
 
+<a id="mesh_quality-window"></a>
+### Mesh quality
+
+_What checkMesh would report for this mesh, and where the worst cells are_
+
+Mesh > Mesh quality opens this dialog. It works out the cells as blockMesh would make them, without running OpenFOAM, and shows the values checkMesh would report for them. While it is open the values follow every edit, a moment after it; pale values are those from before the last change.
+
+The [non-orthogonality](glossary.md#glossary-non_orthogonality) should stay under 70°, the [skewness](glossary.md#glossary-skewness) under 4 and the [aspect ratio](glossary.md#glossary-aspect_ratio) under 1000, and every cell needs a volume above zero. Faces between 70° and 90° are a warning: checkMesh counts them, but the mesh passes. The aspect ratio is left out while cells are turned inside out, as it means nothing for them. The line below the values says how many checks fail.
+
+Below are the ten worst cells beyond a limit, some for each value, by their [block](glossary.md#glossary-block) and their place in it, counted from 1 along the [directions](glossary.md#glossary-block_direction) x1, x2 and x3. Click one to select its block and bring it into view. The view outlines the cells: magenta for non-orthogonality, light blue for skewness, yellow for the aspect ratio and red for the volume; a cell too small to see has a ring around it. It outlines up to 100 cells for each value.
+
+A mesh of more than 5 million cells is worked out only when you ask for it. The checks of checkMesh on the topology and on wedge and empty patches are not made here, and patches that `mergePatchPairs` joins are taken as they are before that.
+
 <a id="command-window-reports"></a>
 ### Reports panel
 
@@ -1498,6 +1532,16 @@ _Show or hide the reports panel_ \
 Menu: View > Reports panel · Keys: `F9`
 
 Shows or hides the [reports panel](#reports-window).
+
+<a id="command-mesh-quality"></a>
+### Mesh quality…
+
+_Open or close the Mesh quality dialog: what checkMesh would report for this mesh_ \
+Menu: Mesh > Mesh quality…
+
+Opens the [Mesh quality dialog](#mesh_quality-window), or closes it when it is open: non-orthogonality, skewness, aspect ratio and volume of the cells blockMesh would make, and where the worst of them are.
+
+**Needs:** Blocks whose cells meet. A mesh of more than 5 million cells is worked out only when you ask for it.
 
 ## The side panel
 
@@ -1508,9 +1552,9 @@ _The legend, the tools, the open dialog, Relations and locks, the picked element
 
 The side panel holds, from the top: the [legend](#legend-window) of regions and patches; the Tool section, with the tools in families, one row each (Select: Box, Click; Transform mode: Geometry, Pivot, whether a transform moves the picked points or only the pivot it turns and scales about; Transform: Move, Rotate, Scale; Shape: Subdivide, Extrude, Revolve, which build or split blocks and need no pivot; Pattern: Mirror, Linear, Polar; Assign: Patch, Region), the selection mode (Auto, Points, Lines, Faces, Blocks), and the options of the tool in use (the [tool dialog](#tool_dialog-window), Subdivide, the Assign dialogs); the dialog that is open (Extrude, Revolve, Reference geometry, Pattern, Merge points, Split, Non-conformal couples, Project edges, Edit patch, Geometry, Templates, Reorder vertices, New patch group) and [Relations and locks](#relations-window); the Element section; and the [Inventory](#inventory-window) of the whole model, collapsed until you open it. History and Preferences stay windows of their own. It scrolls as one column, so a long dialog pushes the rest down instead of covering the model. Drag its edge to make it wider or narrower.
 
-The Element section shows the one picked element (point, edge, face or block). Its measures take typed values at once, each one undo step: a point's position; a block's region, the position of its point 0 and its lengths along x1, x2 and x3 (a typed length moves the far corners along the block's edges); tabbing into a field selects its value. An edge's ends, midpoint and length and a face's centre are shown. Below them sits the element's editor: the [block editor](#edit_block-window), [face editor](#edit_face-window) or [edge editor](#edit_edge-window), for cells, grading, a face's patch and an edge's shape. What you change there waits, previewed in the view, until Apply; Cancel, [Leave the tool](#command-tool-select) (`Escape`) or picking another element drops it. Below that, Made of lists what the element is built from (a block's faces, edges and points), Part of what it belongs to (a point's edges, faces, blocks, patches and regions), and Next to the blocks that share a face with a block. Lists of three or fewer are open; the others open on a click. Resting the pointer on an entry lights it up in the view, clicking it picks it, and Shift and click adds it to the picked elements. With several elements picked the section asks you to pick one. When a dialog opens, the panel scrolls it into view.
+The Element section shows the one picked element (point, edge, face or block). Its measures take typed values at once, each one undo step: a point's position; a block's region, the position of its point 0 and its lengths along x1, x2 and x3 (a typed length moves the far corners along the block's edges); tabbing into a field selects its value. A control point of a curved edge picked on its own shows its position too, here and in the options of the Move tool. An edge's ends, midpoint and length and a face's centre are shown. Below them sits the element's editor: the [block editor](#edit_block-window), [face editor](#edit_face-window) or [edge editor](#edit_edge-window), for cells, grading, a face's patch and an edge's shape. What you change there waits, previewed in the view, until Apply; Cancel, [Leave the tool](#command-tool-select) (`Escape`) or picking another element drops it. Below that, Made of lists what the element is built from (a block's faces, edges and points), Part of what it belongs to (a point's edges, faces, blocks, patches and regions), and Next to the blocks that share a face with a block. Lists of three or fewer are open; the others open on a click. Resting the pointer on an entry lights it up in the view, clicking it picks it, and Shift and click adds it to the picked elements. With several elements picked the section asks you to pick one. When a dialog opens, the panel scrolls it into view.
 
-One dialog shows at a time: opening another closes the one that was there, dropping its edits as Cancel would. Every dialog has the same frame: its title with a × to close it, over a line. The × of a tool's options (Move, Rotate, Scale, Subdivide, Assign) leaves the tool, as clicking its lit button does; the × of the other dialogs closes them as Cancel would. Dialogs sit above the Element section.
+One dialog shows at a time: opening another closes the one that was there, dropping its edits as Cancel would. Only the Variables dialog stays beside the others until it is closed. Every dialog has the same frame: its title with a × to close it, over a line. The × of a tool's options (Move, Rotate, Scale, Subdivide, Assign) leaves the tool, as clicking its lit button does; the × of the other dialogs closes them as Cancel would. Dialogs sit above the Element section.
 
 The panel sits on the side of the view opposite its controls (the view cube, the axes and the tools): on the right, unless [Controls on the right](#command-window-controls_on_right) puts the controls there. [Side panel](#command-window-side_panel) hides it; the dialogs then float as windows, and the legend and tool dialog sit over the view.
 

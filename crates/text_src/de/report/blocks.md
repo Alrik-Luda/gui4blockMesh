@@ -49,9 +49,6 @@ dieselbe Zellanzahl.
 x{first} und x{second} dieses Blocks sind über Nachbarblöcke verbunden und brauchen daher
 dieselbe Gradierung.
 
-## extrusion_changed
-Die Extrusion hat sich seitdem geändert; verschieben Sie stattdessen ihre äußeren Flächen.
-
 ## select_one_block
 Wählen Sie einen Block zum Bearbeiten (der Blockfilter hilft); {blocks} ausgewählt.
 

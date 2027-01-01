@@ -224,7 +224,8 @@ impl ViewportApp {
                 painter.add(egui::Shape::line(placed.path.clone(), stroke));
             }
             if self
-                .dimension_edit
+                .dimension
+                .edit
                 .as_ref()
                 .is_some_and(|e| e.index == *index)
             {
@@ -249,14 +250,14 @@ impl ViewportApp {
         if let Some(index) = double_clicked {
             let relation = &model.settings().relations[index];
             let shown = relation.kind.value_unit().shown(relation.value, factor);
-            self.dimension_edit = Some(DimensionEdit {
+            self.dimension.edit = Some(DimensionEdit {
                 index,
                 text: relation
                     .expression
                     .clone()
                     .unwrap_or_else(|| field_text(shown)),
             });
-            self.dimension_edit_new = true;
+            self.dimension.is_new = true;
         }
         self.show_dimension_field(ui, pane_index, &placed);
     }
@@ -269,7 +270,7 @@ impl ViewportApp {
         pane_index: usize,
         placed: &[(usize, Placed, String)],
     ) {
-        let Some(mut edit) = self.dimension_edit.clone() else {
+        let Some(mut edit) = self.dimension.edit.clone() else {
             return;
         };
         let Some((_, place, _)) = placed.iter().find(|(i, _, _)| *i == edit.index) else {
@@ -282,7 +283,7 @@ impl ViewportApp {
                 .id(ui.id().with(("dimension_field", pane_index)))
                 .text_color(SELECTION_COLOUR),
         );
-        if std::mem::take(&mut self.dimension_edit_new) {
+        if std::mem::take(&mut self.dimension.is_new) {
             response.request_focus();
         }
         let (is_enter, is_escape) = ui.input(|i| {
@@ -292,13 +293,13 @@ impl ViewportApp {
             )
         });
         if response.lost_focus() || is_escape {
-            self.dimension_edit = None;
+            self.dimension.edit = None;
             if is_enter {
                 self.set_typed_relation(edit.index, &edit.text);
             }
             return;
         }
-        self.dimension_edit = Some(edit);
+        self.dimension.edit = Some(edit);
     }
 }
 

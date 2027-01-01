@@ -1,7 +1,9 @@
 //! Replicate and Merge points.
 
 use super::*;
+use crate::input::shortcuts::InputAction;
 use crate::input::shortcuts::ReplicateKind;
+use crate::selection::ElementKind;
 
 /// Selects every point of the open model.
 fn select_everything(app: &mut ViewportApp) {
@@ -16,11 +18,11 @@ fn a_linear_pattern_one_instance_apart_is_one_undo_step_and_selects_the_copies()
     select_everything(&mut app);
     app.handle_action(InputAction::Replicate(ReplicateKind::Linear), &ctx);
     run_frames_from(&ctx, &mut app, 10, 2);
-    let window = app.replicate_window.as_mut().unwrap();
+    let window = app.windows.replicate.as_mut().unwrap();
     assert!(window.is_one_instance);
     window.copies = 3;
     app.apply_replicate_window();
-    assert!(app.replicate_window.is_none());
+    assert!(app.windows.replicate.is_none());
     assert_eq!(n_blocks(&app), 4);
     assert_eq!(
         app.document().unwrap().model.iter_vertices().count(),
@@ -28,7 +30,7 @@ fn a_linear_pattern_one_instance_apart_is_one_undo_step_and_selects_the_copies()
         "neighbouring copies share a face"
     );
     assert_eq!(
-        app.selection.explicit(ElementKind::Block).len(),
+        app.pick.selection.explicit(ElementKind::Block).len(),
         3,
         "the copies"
     );
@@ -43,7 +45,7 @@ fn a_mirror_can_replace_the_original_and_a_polar_ring_takes_its_axis_from_an_edg
     let mut app = app_with_open_fixture(&ctx);
     select_everything(&mut app);
     app.handle_action(InputAction::Replicate(ReplicateKind::Mirror), &ctx);
-    let window = app.replicate_window.as_mut().unwrap();
+    let window = app.windows.replicate.as_mut().unwrap();
     window.point = DVec3::ZERO;
     window.removes_original = true;
     run_frames_from(&ctx, &mut app, 10, 2);
@@ -62,10 +64,11 @@ fn a_mirror_can_replace_the_original_and_a_polar_ring_takes_its_axis_from_an_edg
     let mut app = app_with_open_fixture(&ctx);
     let axis = points_at(&app, &[DVec3::ZERO, DVec3::new(0.0, 0.0, 0.01)]);
     select_everything(&mut app);
-    app.selection
+    app.pick
+        .selection
         .add(ElementKind::Line, &crate::selection::element_key(&axis));
     app.handle_action(InputAction::Replicate(ReplicateKind::Polar), &ctx);
-    let window = app.replicate_window.as_ref().unwrap();
+    let window = app.windows.replicate.as_ref().unwrap();
     assert_eq!(
         window
             .axis_edge
@@ -91,11 +94,11 @@ fn merge_points_merges_into_one_and_refuses_flattening_a_block() {
     let two = points_at(&app, &[DVec3::ZERO, DVec3::new(0.01, 0.0, 0.0)]);
     app.select_explicitly(ElementKind::Point, &[vec![two[0]], vec![two[1]]]);
     app.handle_action(InputAction::MergePoints, &ctx);
-    app.merge_window.as_mut().unwrap().how = 1;
+    app.windows.merge.as_mut().unwrap().how = 1;
     run_frames_from(&ctx, &mut app, 10, 2);
     app.apply_merge_window();
     assert_eq!(app.document().unwrap().model.iter_vertices().count(), 7);
-    assert_eq!(app.selection.points().len(), 1);
+    assert_eq!(app.pick.selection.points().len(), 1);
 
     let mut app = app_with_open_fixture(&ctx);
     let bottom = points_at(
@@ -111,7 +114,7 @@ fn merge_points_merges_into_one_and_refuses_flattening_a_block() {
     app.select_explicitly(ElementKind::Point, &keys);
     app.handle_action(InputAction::MergePoints, &ctx);
     app.apply_merge_window();
-    assert!(app.merge_window.is_some(), "refused, the window stays");
+    assert!(app.windows.merge.is_some(), "refused, the window stays");
     assert_eq!(app.document().unwrap().model.iter_vertices().count(), 8);
 }
 
@@ -123,7 +126,7 @@ fn the_handles_move_the_axis_point_and_turn_its_direction() {
     app.handle_action(InputAction::Replicate(ReplicateKind::Polar), &ctx);
     run_frames_from(&ctx, &mut app, 10, 2);
     let (point, _) = app.replicate_handles().unwrap();
-    let start = app.replicate_window.as_ref().unwrap().point;
+    let start = app.windows.replicate.as_ref().unwrap().point;
     let from = screen_of(&app, point);
     drag(
         &ctx,
@@ -133,11 +136,11 @@ fn the_handles_move_the_axis_point_and_turn_its_direction() {
         from + egui::vec2(60.0, 0.0),
         |_| {},
     );
-    let window = app.replicate_window.as_ref().unwrap();
+    let window = app.windows.replicate.as_ref().unwrap();
     assert!(window.point.distance(start) > 1e-6, "the point moved");
     assert_eq!(window.direction.vector(), DVec3::Z, "the direction stayed");
     assert!(
-        app.selection.points().len() == 8,
+        app.pick.selection.points().len() == 8,
         "the drag did not touch the selection"
     );
 
@@ -157,7 +160,7 @@ fn the_handles_move_the_axis_point_and_turn_its_direction() {
         from + egui::vec2(0.0, 80.0),
         |_| {},
     );
-    let direction = app.replicate_window.as_ref().unwrap().direction.vector();
+    let direction = app.windows.replicate.as_ref().unwrap().direction.vector();
     assert!(
         direction.distance(DVec3::Z) > 0.05,
         "the tip turned it: {direction}"
@@ -180,10 +183,10 @@ fn a_region_row_lights_up_its_blocks() {
         crate::viewport::scene::legend::LegendEvent::HoverRegion(None),
         false,
     );
-    assert_eq!(app.legend_hover, Some(None));
+    assert_eq!(app.pick.legend_region, Some(None));
     run_frames_from(&ctx, &mut app, 10, 1);
     assert_eq!(
-        app.legend_hover, None,
+        app.pick.legend_region, None,
         "taken for one frame, set again while hovered"
     );
 }
@@ -204,7 +207,7 @@ fn app_with_core_and_outer(ctx: &egui::Context) -> ViewportApp {
     .unwrap();
     let mut app = ViewportApp::default();
     assert!(app.open_path(&path));
-    app.reports_panel.is_open = false;
+    app.messages.panel.is_open = false;
     run_frames(ctx, &mut app, 6);
     app
 }
@@ -224,7 +227,7 @@ fn a_mirror_onto_other_cell_counts_asks_first_and_then_resolves() {
         .vertices;
     app.select_explicitly(ElementKind::Block, &[crate::selection::element_key(&outer)]);
     app.handle_action(InputAction::Replicate(ReplicateKind::Mirror), &ctx);
-    let window = app.replicate_window.as_mut().unwrap();
+    let window = app.windows.replicate.as_mut().unwrap();
     window.point = DVec3::ZERO;
     window.direction =
         super::super::replicate_window::DirectionChoice::Typed(DVec3::new(1.0, -1.0, 0.0));
@@ -232,13 +235,14 @@ fn a_mirror_onto_other_cell_counts_asks_first_and_then_resolves() {
     app.apply_replicate_window();
     assert_eq!(n_blocks(&app), 2, "nothing applied yet");
     let window = app
-        .replicate_window
+        .windows
+        .replicate
         .as_ref()
         .expect("the window stays open");
     assert_eq!(window.mismatches.len(), 1, "it lists the face");
     run_frames_from(&ctx, &mut app, 20, 2);
     app.apply_replicate_window_resolving(crate::editing::replicate::JoinChoice::AdaptCopy);
-    assert!(app.replicate_window.is_none());
+    assert!(app.windows.replicate.is_none());
     assert_eq!(n_blocks(&app), 3);
     let model = &app.document().unwrap().model;
     assert_eq!(model.iter_blocks().next().unwrap().1.cells, [6, 10, 1]);
@@ -272,7 +276,7 @@ fn the_polar_axis_is_picked_from_an_edge_clicked_in_the_view() {
     let mut app = app_with_open_fixture(&ctx);
     select_everything(&mut app);
     app.handle_action(InputAction::Replicate(ReplicateKind::Polar), &ctx);
-    app.replicate_window.as_mut().unwrap().is_picking_axis = true;
+    app.windows.replicate.as_mut().unwrap().is_picking_axis = true;
     assert!(app.is_picking_pattern_axis());
 
     // A click on nothing leaves it waiting.
@@ -288,7 +292,7 @@ fn the_polar_axis_is_picked_from_an_edge_clicked_in_the_view() {
         ends: (edge[0], edge[1]),
     });
     app.pick_pattern_axis(Some(&hovered));
-    let window = app.replicate_window.as_ref().unwrap();
+    let window = app.windows.replicate.as_ref().unwrap();
     assert!(!window.is_picking_axis, "picking ends");
     assert_eq!(window.direction.vector(), DVec3::X);
     assert_eq!(window.point, DVec3::new(0.0, 0.01, 0.0));

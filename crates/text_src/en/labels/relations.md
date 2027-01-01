@@ -206,7 +206,7 @@ Area
 Ratio
 
 ## area_limits_note
-An area reshapes its face only within the limits under Preferences > Editing.
+An area reshapes its face only within limits, which start as those under Preferences > Editing; the dialog of its step changes them.
 
 ## value_length
 length

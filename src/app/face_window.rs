@@ -9,10 +9,11 @@
 //! of it one undo step ("Edit face").
 
 use crate::ui::help::HelpHover;
+use crate::ui::widgets::remark;
 use mesh_model::{BlockId, FaceId, HEX_EDGE_CORNERS, HEX_FACE_CORNERS, ModelCommand, VertexId};
 
 use super::ViewportApp;
-use super::block_window::{CountField, DirectionGrading, changed_count, grading_ui};
+use super::block_window::{CountField, DirectionGrading, GradingFields, changed_count};
 use crate::editing::blocks::block_changes;
 use crate::editing::patches::{
     PatchTarget, commands_to_assign, commands_to_unassign, default_patch_name, faces_of_keys,
@@ -21,7 +22,7 @@ use crate::editing::steps::StepValue;
 use crate::editing::variables::{cell_links, command_to_link_cells};
 use crate::selection::ElementKind;
 use diagnostics::Severity;
-use text_src::{Message, ReportId, labels, report, status};
+use text_src::{Message, ReportId, labels, report};
 
 /// The block side of a face: the block, its two directions in the face, and for each the
 /// edge on the face that the direction marks follow.
@@ -101,6 +102,67 @@ impl FaceWindow {
     }
 }
 
+impl FaceWindow {
+    /// The patch the face is in, to pick from `names`; a face between two blocks has none.
+    fn show_patch(&mut self, ui: &mut egui::Ui, names: &[String], default: &str) {
+        ui.horizontal(|ui| {
+            ui.strong(text_src::label(labels::edit_face::PATCH));
+            if self.is_internal {
+                ui.weak(text_src::label(
+                    labels::edit_face::INTERNAL_BETWEEN_TWO_BLOCKS_NO,
+                ));
+                return;
+            }
+            let default = Message::new(labels::edit_face::DEFAULT_PATCH)
+                .with("name", default)
+                .resolve();
+            let shown = self.patch.clone().unwrap_or_else(|| default.clone());
+            let list = egui::ComboBox::from_id_salt("edit_face_patch")
+                .selected_text(shown)
+                .width(150.0);
+            ui.scope(|ui| {
+                list.show_ui(ui, |ui| {
+                    for name in names {
+                        ui.selectable_value(&mut self.patch, Some(name.clone()), name);
+                    }
+                    ui.selectable_value(&mut self.patch, None, default);
+                });
+            });
+        });
+    }
+
+    /// The cells and grading along the face's two directions, `lengths` long. Returns the
+    /// problems found.
+    fn show_directions(
+        &mut self,
+        ui: &mut egui::Ui,
+        lengths: [f64; 2],
+        unit: &str,
+    ) -> Vec<Message<ReportId>> {
+        let Some(side) = &self.side else {
+            remark(ui, text_src::label(labels::edit_face::FACE_IN_NO_BLOCK_HAS));
+            return Vec::new();
+        };
+        let mut problems = Vec::new();
+        for (k, (direction, length)) in side.directions.iter().zip(lengths).enumerate() {
+            let row = GradingFields {
+                salt: ("edit_face", k),
+                title: &format!("x{}", direction + 1),
+                count: CountField::Editable(&mut self.counts[k], &mut self.links[k]),
+                grading: &mut self.gradings[k],
+                wall_cell: &mut self.wall_cells[k],
+                length,
+                unit,
+            };
+            problems.extend(row.show(ui));
+            ui.add_space(4.0);
+        }
+        let shared = labels::edit_face::COUNTS_AND_GRADING_BELONG_TO;
+        remark(ui, text_src::label(shared));
+        problems
+    }
+}
+
 impl ViewportApp {
     /// Mesh > Edit face…: opens the face editor on the one face selected (picked, or
     /// else implied by its corners); a note if there is not exactly one.
@@ -109,6 +171,7 @@ impl ViewportApp {
             return;
         }
         let picked: Vec<Vec<VertexId>> = self
+            .pick
             .selection
             .explicit(ElementKind::Face)
             .iter()
@@ -118,13 +181,13 @@ impl ViewportApp {
             self.scene
                 .elements_of(ElementKind::Face)
                 .into_iter()
-                .filter(|key| self.selection.contains_all(key))
+                .filter(|key| self.pick.selection.contains_all(key))
                 .collect()
         } else {
             picked
         };
         let [key] = candidates.as_slice() else {
-            self.notices.post(
+            self.messages.notices.post(
                 Severity::Note,
                 Message::new(report::faces::SELECT_ONE_FACE).with_text(
                     "faces",
@@ -208,9 +271,9 @@ impl ViewportApp {
             let links = cell_links(model, side.block);
             side.directions.map(|d| links[d].clone())
         });
-        self.block_window = None;
-        self.edge_window = None;
-        self.face_window = Some(FaceWindow {
+        self.windows.block = None;
+        self.windows.edge = None;
+        self.windows.face = Some(FaceWindow {
             face,
             is_internal,
             opening_patch: patch.clone(),
@@ -275,112 +338,37 @@ impl ViewportApp {
     /// (count, grading), and Apply and Cancel while something is pending. Closes by itself
     /// when the face is gone (an undo).
     pub(super) fn show_face_editor(&mut self, ui: &mut egui::Ui) {
-        let is_pending = self.is_editor_pending;
+        let is_pending = self.section.is_pending;
         let unit = self.unit_label();
-        let Some(window) = self.face_window.clone() else {
+        let Some(window) = self.windows.face.clone() else {
             return;
         };
         let Some(document) = &self.document else {
             return;
         };
         if document.model.face(window.face).is_none() {
-            self.face_window = None;
+            self.windows.face = None;
             return;
         }
         let names = self.scene.patch_names();
         let default = default_patch_name(&document.model);
-        let lengths: [f64; 2] = match &window.side {
-            Some(side) => match document.model.block(side.block) {
-                Some(block) => {
-                    let all = self.edge_lengths(block);
-                    side.edges.map(|e| all[e])
-                }
-                None => [0.0; 2],
-            },
-            None => [0.0; 2],
-        };
+        let side = window.side.as_ref();
+        let lengths = side.map_or([0.0; 2], |side| {
+            let all = (document.model.block(side.block)).map(|block| self.edge_lengths(block));
+            side.edges.map(|e| all.as_ref().map_or(0.0, |all| all[e]))
+        });
         let preview = self.face_window_commands(&window);
-        let Some(window) = &mut self.face_window else {
+        let Some(window) = &mut self.windows.face else {
             return;
         };
-        let shows_preview = &mut self.shows_grading_preview;
+        let shows_preview = &mut self.preview.is_wanted;
         let mut problems = Vec::new();
         let (mut is_applied, mut is_cancelled) = (false, false);
         ui.push_id("edit_face_window", |ui| {
             crate::ui::help::window_area(ui, text_src::help::edit_face::WINDOW);
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(text_src::label(labels::edit_face::PATCH)).strong());
-                if window.is_internal {
-                    ui.label(
-                        egui::RichText::new(text_src::label(
-                            labels::edit_face::INTERNAL_BETWEEN_TWO_BLOCKS_NO,
-                        ))
-                        .weak(),
-                    );
-                } else {
-                    let shown = window.patch.clone().unwrap_or_else(|| {
-                        Message::new(labels::edit_face::DEFAULT_PATCH)
-                            .with("name", &default)
-                            .resolve()
-                    });
-                    ui.scope(|ui| {
-                        egui::ComboBox::from_id_salt("edit_face_patch")
-                            .selected_text(shown)
-                            .width(150.0)
-                            .show_ui(ui, |ui| {
-                                for name in &names {
-                                    ui.selectable_value(
-                                        &mut window.patch,
-                                        Some(name.clone()),
-                                        name,
-                                    );
-                                }
-                                ui.selectable_value(
-                                    &mut window.patch,
-                                    None,
-                                    Message::new(labels::edit_face::DEFAULT_PATCH)
-                                        .with("name", &default)
-                                        .resolve(),
-                                );
-                            });
-                    });
-                }
-            });
+            window.show_patch(ui, &names, &default);
             ui.add_space(4.0);
-            match &window.side {
-                Some(side) => {
-                    for (k, (direction, length)) in side.directions.iter().zip(lengths).enumerate()
-                    {
-                        problems.extend(grading_ui(
-                            ui,
-                            ("edit_face", k),
-                            &format!("x{}", direction + 1),
-                            CountField::Editable(&mut window.counts[k], &mut window.links[k]),
-                            &mut window.gradings[k],
-                            &mut window.wall_cells[k],
-                            length,
-                            &unit,
-                        ));
-                        ui.add_space(4.0);
-                    }
-                    ui.label(
-                        egui::RichText::new(text_src::label(
-                            labels::edit_face::COUNTS_AND_GRADING_BELONG_TO,
-                        ))
-                        .small()
-                        .weak(),
-                    );
-                }
-                None => {
-                    ui.label(
-                        egui::RichText::new(text_src::label(
-                            labels::edit_face::FACE_IN_NO_BLOCK_HAS,
-                        ))
-                        .small()
-                        .weak(),
-                    );
-                }
-            }
+            problems = window.show_directions(ui, lengths, &unit);
             if let Err(problem) = &preview {
                 let colour = crate::reports::severity_colour(ui.visuals(), Severity::Warning);
                 ui.label(egui::RichText::new(problem.resolve()).small().color(colour));
@@ -395,10 +383,10 @@ impl ViewportApp {
             }
         });
         for problem in problems {
-            self.notices.post(Severity::Warning, problem);
+            self.messages.notices.post(Severity::Warning, problem);
         }
         if is_cancelled {
-            self.face_window = None;
+            self.windows.face = None;
             return;
         }
         if is_applied {
@@ -409,25 +397,21 @@ impl ViewportApp {
     /// Applies the face editor as one undo step ("Edit face"); the window closes. A
     /// conflict leaves it open with a warning.
     pub(super) fn apply_face_window(&mut self) {
-        let Some(window) = self.face_window.clone() else {
+        let Some(window) = self.windows.face.clone() else {
             return;
         };
         let commands = match self.face_window_commands(&window) {
             Ok(commands) => commands,
             Err(problem) => {
-                self.notices.post(Severity::Warning, problem);
+                self.messages.notices.post(Severity::Warning, problem);
                 return;
             }
         };
-        self.face_window = None;
+        self.windows.face = None;
         if commands.is_empty() {
             return;
         }
-        let is_done = if self.has_step_tree {
-            self.take_face_window(&window)
-        } else {
-            self.apply_edit(Message::new(status::step::EDIT_FACE), commands)
-        };
+        let is_done = self.take_face_window(&window);
         if is_done {
             let patch = match &window.patch {
                 Some(name) => Message::new(report::common::AS_GIVEN).with("text", name),
@@ -450,7 +434,7 @@ impl ViewportApp {
             } else {
                 message.with_text("patch", patch)
             };
-            self.notices.post(Severity::Note, message);
+            self.messages.notices.post(Severity::Note, message);
         }
     }
 }

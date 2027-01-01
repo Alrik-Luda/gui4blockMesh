@@ -1,7 +1,10 @@
 //! The geometry of a case: read when its dictionary opens, reported, and dropped on closing.
 
 use super::*;
+use crate::input::shortcuts::InputAction;
 use crate::project::geometry::GeometryState;
+use crate::selection::ElementKind;
+use crate::viewport::scene::ViewOptions;
 use crate::viewport::scene::{EDGE_PREVIEW_POINTS, ModelScene};
 use ::geometry::Surface;
 
@@ -29,7 +32,8 @@ pub(super) fn cone_case(name: &str, geometry_folder: Option<&str>) -> PathBuf {
 }
 
 fn geometry_messages(app: &ViewportApp) -> Vec<String> {
-    app.reports
+    app.messages
+        .reports
         .iter()
         .filter(|r| r.source == ReportSource::Geometry)
         .map(|r| r.message.to_string())
@@ -87,7 +91,7 @@ fn a_case_without_the_file_reports_it_and_closing_drops_the_geometry() {
         "{}",
         messages[0]
     );
-    assert!(app.reports_panel.is_open, "an error opens the reports");
+    assert!(app.messages.panel.is_open, "an error opens the reports");
     app.close_document();
     assert!(app.geometry().is_empty());
     assert!(geometry_messages(&app).is_empty());
@@ -148,9 +152,9 @@ fn the_surfaces_are_drawn_and_alt_g_hides_and_shows_them() {
     app.finish_geometry_job();
     let ctx = egui::Context::default();
     run_frames(&ctx, &mut app, 3);
-    assert_eq!(app.geometry_layer.surfaces().len(), 1);
-    assert!(app.geometry_layer.surfaces()[0].n_triangles() > 10);
-    assert!(app.view_options.show_geometry, "shown unless switched off");
+    assert_eq!(app.geometry.layer.surfaces().len(), 1);
+    assert!(app.geometry.layer.surfaces()[0].n_triangles() > 10);
+    assert!(app.view.options.show_geometry, "shown unless switched off");
     assert!(app.is_action_selected(InputAction::ToggleGeometry));
 
     run_frame_held(
@@ -166,7 +170,7 @@ fn the_surfaces_are_drawn_and_alt_g_hides_and_shows_them() {
         }],
         egui::Modifiers::ALT,
     );
-    assert!(!app.view_options.show_geometry);
+    assert!(!app.view.options.show_geometry);
     assert!(
         app.notice_text()
             .unwrap()
@@ -174,7 +178,7 @@ fn the_surfaces_are_drawn_and_alt_g_hides_and_shows_them() {
     );
     run_frames(&ctx, &mut app, 2);
     app.handle_action(InputAction::ToggleGeometry, &ctx);
-    assert!(app.view_options.show_geometry);
+    assert!(app.view.options.show_geometry);
     let _ = std::fs::remove_dir_all(&case);
 }
 
@@ -188,18 +192,19 @@ fn the_geometry_window_lists_every_entry_and_each_surface_has_its_switch() {
     assert!(app.is_action_selected(InputAction::ShowGeometry));
     run_frames(&ctx, &mut app, 3);
     let names: Vec<&str> = app
-        .geometry_layer
+        .geometry
+        .layer
         .surfaces()
         .iter()
         .map(|s| s.name.as_str())
         .collect();
     assert_eq!(names, ["projSphere", "projCylinder", "projBox"]);
-    app.geometry_layer.set_shown(0, false);
+    app.geometry.layer.set_shown(0, false);
     run_frames(&ctx, &mut app, 2);
-    assert!(!app.geometry_layer.is_shown(0) && app.geometry_layer.is_shown(1));
+    assert!(!app.geometry.layer.is_shown(0) && app.geometry.layer.is_shown(1));
     app.close_document();
-    assert!(!app.is_geometry_window_open);
-    assert!(app.geometry_layer.surfaces().is_empty());
+    assert!(!app.geometry.is_window_open);
+    assert!(app.geometry.layer.surfaces().is_empty());
     run_frames(&ctx, &mut app, 2);
 }
 
@@ -238,9 +243,9 @@ fn app_moving_a_point_beside_the_crate(
     let mut app = ViewportApp::default();
     app.open_case(&case);
     app.finish_geometry_job();
-    app.reports_panel.is_open = false;
+    app.messages.panel.is_open = false;
     run_frames(ctx, &mut app, 6);
-    let camera = app.panes.main_mut();
+    let camera = app.view.panes.main_mut();
     camera.world_target = DVec3::new(2.0, 0.5, 0.5);
     camera.distance = 14.0;
     run_frames_from(ctx, &mut app, 6, 3);
@@ -263,7 +268,7 @@ fn app_moving_a_point_beside_the_crate(
 
 /// The corners of the crate, the one nearest to the eye first: that one is surely seen.
 fn crate_corners_by_distance(app: &ViewportApp) -> Vec<DVec3> {
-    let eye = app.panes.main().compute_eye_position();
+    let eye = app.view.panes.main().compute_eye_position();
     let mut corners: Vec<DVec3> = (0..8)
         .map(|i| {
             DVec3::new(
@@ -479,7 +484,7 @@ fn projected_points_edges_and_faces_are_drawn_where_blockmesh_will_put_them() {
     app.handle_action(InputAction::ToggleDivisions, &ctx);
     run_frames(&ctx, &mut app, 4);
     // Undo and redo rebuild the scene on a worker with the same preview.
-    assert!(!app.projection_cache.is_empty());
+    assert!(!app.geometry.projections.is_empty());
     let _ = std::fs::remove_dir_all(&case);
 }
 
@@ -575,7 +580,8 @@ fn a_picked_surface_file_becomes_an_entry_copied_into_the_case_and_undo_removes_
     app.open_case(&case);
     let entries = |app: &ViewportApp| app.document().unwrap().model.settings().geometry.clone();
     let n_before = entries(&app).len();
-    app.add_surface_file(&picked);
+    import(&mut app, &picked);
+    app.apply_geometry_import();
     let copy = case.join("constant/geometry/cone.obj");
     assert!(copy.is_file(), "copied to where blockMesh looks");
     assert_eq!(entries(&app).len(), n_before + 1);
@@ -598,7 +604,7 @@ fn a_picked_surface_file_becomes_an_entry_copied_into_the_case_and_undo_removes_
     let _ = wait_until_idle(&ctx, &mut app, 200);
     assert_eq!(entries(&app).len(), n_before);
     assert!(copy.is_file(), "undo takes the entry back, not the copy");
-    app.add_surface_file(&outside.join("cone.txt"));
+    import(&mut app, &outside.join("cone.txt"));
     assert!(
         app.notice_text()
             .unwrap_or_default()
@@ -608,4 +614,128 @@ fn a_picked_surface_file_becomes_an_entry_copied_into_the_case_and_undo_removes_
     );
     let _ = std::fs::remove_dir_all(&case);
     let _ = std::fs::remove_dir_all(&outside);
+}
+
+/// Reads the file at `path` to import it.
+fn import(app: &mut ViewportApp, path: &Path) {
+    app.begin_geometry_import(path);
+    app.finish_reading_import();
+}
+
+/// A case with an empty dictionary in mm, opened with the step tree on.
+fn empty_case_in_mm(name: &str) -> (std::path::PathBuf, ViewportApp) {
+    let case = scratch_folder(name);
+    std::fs::create_dir_all(case.join("system")).unwrap();
+    std::fs::create_dir_all(case.join("constant")).unwrap();
+    let text = "FoamFile { format ascii; class dictionary; object blockMeshDict; }\n\
+                units [mm];\nvertices (); edges (); blocks (); boundary ();\n";
+    std::fs::write(case.join("system/blockMeshDict"), text).unwrap();
+    let mut app = ViewportApp::default();
+    app.open_path(&case.join("system/blockMeshDict"));
+    (case, app)
+}
+
+/// The size of the geometry `name`, in metres, once it is read.
+fn size_of(app: &mut ViewportApp, name: &str) -> DVec3 {
+    app.request_geometry();
+    app.finish_geometry_job();
+    let surface = (app.geometry().surface(name)).unwrap_or_else(|| {
+        panic!("no `{name}`: {:?}", geometry_messages(app));
+    });
+    let (low, high) = surface.bounds().expect("bounds");
+    high - low
+}
+
+#[test]
+fn a_step_file_is_converted_into_the_case_at_its_own_size() {
+    let (case, mut app) = empty_case_in_mm("import_step");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/step/tests/fixtures");
+    import(&mut app, &fixtures.join("inches.step"));
+    app.apply_geometry_import();
+    assert!(app.geometry.import.is_none(), "{:?}", app.notice_text());
+    let obj = std::fs::read_to_string(case.join("constant/geometry/inches.obj")).expect("written");
+    assert!(obj.starts_with("# Converted by gui4blockMesh from inches.step"));
+    let size = size_of(&mut app, "inches") * 1000.0;
+    assert!(
+        (size - DVec3::new(25.4, 50.8, 25.4)).length() < 1e-6,
+        "{size}"
+    );
+    let entry = app.document().unwrap().model.settings().geometry[0].clone();
+    let ::geometry::GeometryShape::External { entries, .. } = entry.shape else {
+        panic!("a file");
+    };
+    assert_eq!(entries[1], ("scale".to_string(), "25.4".to_string()));
+
+    // Again, finer and under another name: the first file stays.
+    import(&mut app, &fixtures.join("inches.step"));
+    let read = |app: &ViewportApp| app.geometry.import.as_ref().unwrap().read.clone().unwrap();
+    assert_eq!(app.geometry.import.as_ref().unwrap().name, "inches_2");
+    let n_before = read(&app).n_triangles;
+    app.convert_import(1e-5);
+    app.finish_reading_import();
+    assert!(read(&app).n_triangles > n_before);
+    app.apply_geometry_import();
+    assert!(case.join("constant/geometry/inches_2.obj").is_file());
+    assert_eq!(app.history.edits.steps().steps().len(), 2, "each a step");
+    let _ = std::fs::remove_dir_all(&case);
+}
+
+#[test]
+fn a_surface_file_gets_the_unit_it_was_drawn_in() {
+    let (case, mut app) = empty_case_in_mm("import_unit");
+    let outside = scratch_folder("import_unit_source");
+    std::fs::write(
+        outside.join("part.obj"),
+        "v 0 0 0\nv 2 0 0\nv 0 3 0\nf 1 2 3\n",
+    )
+    .unwrap();
+    import(&mut app, &outside.join("part.obj"));
+    let import_of = |app: &mut ViewportApp, metres: f64| {
+        let import = app.geometry.import.as_mut().unwrap();
+        assert_eq!(
+            import.metres_per_file_unit, 0.001,
+            "the dictionary's at first"
+        );
+        import.metres_per_file_unit = metres;
+    };
+    import_of(&mut app, 0.01);
+    app.apply_geometry_import();
+    let size = size_of(&mut app, "part");
+    assert!(
+        (size - DVec3::new(0.02, 0.03, 0.0)).length() < 1e-12,
+        "{size}"
+    );
+    // The same file in its first unit is the same file: no copy, and no `scale`.
+    import(&mut app, &outside.join("part.obj"));
+    app.apply_geometry_import();
+    let size = size_of(&mut app, "part_2");
+    assert!(
+        (size - DVec3::new(0.002, 0.003, 0.0)).length() < 1e-12,
+        "{size}"
+    );
+    let _ = std::fs::remove_dir_all(&case);
+    let _ = std::fs::remove_dir_all(&outside);
+}
+
+#[test]
+fn the_import_window_is_drawn_and_closed() {
+    let (case, mut app) = empty_case_in_mm("import_window");
+    let ctx = egui::Context::default();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/step/tests/fixtures");
+    app.begin_geometry_import(&fixtures.join("flange.step"));
+    run_frames(&ctx, &mut app, 1);
+    app.finish_reading_import();
+    run_frames(&ctx, &mut app, 1);
+    run_frames(&ctx, &mut app, 1);
+    let import = app.geometry.import.as_ref().expect("still there");
+    assert!(
+        import
+            .read
+            .as_ref()
+            .is_some_and(|read| read.edges.len() > 100)
+    );
+    app.geometry.is_window_open = false;
+    run_frames(&ctx, &mut app, 1);
+    assert!(app.geometry.import.is_none(), "closed with its window");
+    let _ = std::fs::remove_dir_all(&case);
 }

@@ -3,10 +3,13 @@
 //! All of them work on the straight-edged corner positions, before projection and curved
 //! edges, which is what blockMesh's own orientation check looks at too.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use glam::DVec3;
-use mesh_model::{BlockMeshModel, ElementKey, FaceKind, PatchType, VertexId, is_same_loop};
+use mesh_model::{
+    BlockId, BlockMeshModel, ElementKey, FaceKind, HEX_FACE_CORNERS, PatchType, VertexId,
+    is_same_loop,
+};
 
 use super::ExportPlan;
 use crate::{Issue, IssueKind, Severity};
@@ -24,6 +27,9 @@ const HEX_CORNER_LOCAL: [[usize; 3]; 8] = [
     [0, 1, 1],
 ];
 
+/// OpenFOAM's `small`: a face with less area counts as none.
+const OPENFOAM_SMALL: f64 = 1e-15;
+
 /// Relative size below which a corner's edge vectors count as collapsed.
 const COLLAPSE_TOLERANCE: f64 = 1e-12;
 
@@ -38,6 +44,35 @@ fn issue(
         kind,
         subject,
         message,
+    }
+}
+
+/// Faces that belong to three blocks or more: blockMesh joins two of them and stops at the rest.
+pub(super) fn check_shared_faces(plan: &ExportPlan, issues: &mut Vec<Issue>) {
+    let mut blocks_of: BTreeMap<Vec<VertexId>, Vec<BlockId>> = BTreeMap::new();
+    for block in &plan.blocks {
+        for face in block.face_loops.iter().filter(|face| face.len() >= 3) {
+            let mut key = face.clone();
+            key.sort();
+            blocks_of.entry(key).or_default().push(block.id);
+        }
+    }
+    for (corners, blocks) in blocks_of.iter().filter(|(_, blocks)| blocks.len() > 2) {
+        let list = |ids: Vec<String>| ids.join(", ");
+        issues.push(issue(
+            Severity::Error,
+            IssueKind::FaceOfManyBlocks,
+            Some(ElementKey::Block(blocks[2])),
+            Message::new(report::check::FACE_OF_MANY_BLOCKS)
+                .with(
+                    "points",
+                    list(corners.iter().map(|p| p.to_string()).collect()),
+                )
+                .with(
+                    "blocks",
+                    list(blocks.iter().map(|b| b.to_string()).collect()),
+                ),
+        ));
     }
 }
 
@@ -74,11 +109,50 @@ fn corner_orientations(corners: &[DVec3; 8]) -> Vec<Option<f64>> {
         .collect()
 }
 
+/// The area vector of a face with straight sides and its centre, as OpenFOAM works them out
+/// (`face::areaAndCentre`): of the triangles between its sides and the mean of its corners.
+fn area_and_centre(corners: [DVec3; 4]) -> (DVec3, DVec3) {
+    let mean = corners.iter().sum::<DVec3>() / 4.0;
+    let triangles: [(DVec3, DVec3); 4] = std::array::from_fn(|i| {
+        let (p, next) = (corners[i], corners[(i + 1) % 4]);
+        ((next - p).cross(mean - p), p + next + mean)
+    });
+    let area: DVec3 = triangles.iter().map(|(a, _)| *a).sum();
+    let normal = area.normalize_or_zero();
+    let weight: f64 = triangles.iter().map(|(a, _)| a.dot(normal)).sum();
+    let centre = if weight > f64::MIN_POSITIVE {
+        triangles
+            .iter()
+            .map(|(a, c)| *c * a.dot(normal))
+            .sum::<DVec3>()
+            / weight
+            / 3.0
+    } else {
+        mean
+    };
+    (area / 2.0, centre)
+}
+
+/// How many faces of the block blockMesh takes to point inwards: those that lie in front of
+/// none of the others (`blockDescriptor::check`, which stops it). Faces without an area do
+/// not count.
+fn count_inward_faces(corners: &[DVec3; 8]) -> usize {
+    let faces = HEX_FACE_CORNERS.map(|face| area_and_centre(face.map(|corner| corners[corner])));
+    let is_inward = |i: usize| {
+        let (area, centre) = faces[i];
+        area.length() > OPENFOAM_SMALL
+            && (faces.iter().enumerate())
+                .all(|(j, (_, other))| i == j || (centre - *other).dot(area) <= 0.0)
+    };
+    (0..faces.len()).filter(|i| is_inward(*i)).count()
+}
+
 /// Inside-out and twisted blocks.
 ///
-/// A block whose every measurable corner is left-handed is inside out (an error). A block
-/// whose corners disagree is twisted: blockMesh flags it unless `checkBlockFaceOrientation`
-/// is off, which users do on purpose for very distorted blocks, so it is then only a note.
+/// A block whose every measurable corner is left-handed, or whose every face points inwards,
+/// is inside out (an error). blockMesh stops at a single face that points inwards too, unless
+/// `checkBlockFaceOrientation` is off, which users do on purpose for very distorted blocks.
+/// A block whose corners disagree is twisted: a warning, as its cells may turn over.
 pub(super) fn check_block_shapes(
     model: &BlockMeshModel,
     plan: &ExportPlan,
@@ -103,12 +177,27 @@ pub(super) fn check_block_shapes(
             .collect();
         let n_negative = measured.iter().filter(|v| **v < 0.0).count();
         let subject = Some(ElementKey::Block(written.id));
-        if !measured.is_empty() && n_negative == measured.len() {
+        let n_inward = if is_orientation_checked {
+            count_inward_faces(&corners)
+        } else {
+            0
+        };
+        let is_inside_out = !measured.is_empty() && n_negative == measured.len();
+        if is_inside_out || n_inward == HEX_FACE_CORNERS.len() {
             issues.push(issue(
                 Severity::Error,
                 IssueKind::InsideOutBlock,
                 subject,
                 Message::new(report::check::INSIDE_OUT_BLOCK).with("block", written.id),
+            ));
+        } else if n_inward > 0 {
+            issues.push(issue(
+                Severity::Error,
+                IssueKind::TwistedBlock,
+                subject,
+                Message::new(report::check::TWISTED_BLOCK_REPORTED)
+                    .with("block", written.id)
+                    .with("n", n_inward),
             ));
         } else if n_negative > 0 {
             let severity = if is_orientation_checked {
@@ -120,14 +209,10 @@ pub(super) fn check_block_shapes(
                 severity,
                 IssueKind::TwistedBlock,
                 subject,
-                Message::new(if is_orientation_checked {
-                    report::check::TWISTED_BLOCK_REPORTED
-                } else {
-                    report::check::TWISTED_BLOCK
-                })
-                .with("block", written.id)
-                .with("n_negative", n_negative)
-                .with("n_measured", measured.len()),
+                Message::new(report::check::TWISTED_BLOCK)
+                    .with("block", written.id)
+                    .with("n_negative", n_negative)
+                    .with("n_measured", measured.len()),
             ));
         }
     }
@@ -275,6 +360,30 @@ pub(super) fn check_two_dimensional(
     }
 }
 
+/// The largest number OpenFOAM's 32-bit labels can hold.
+const LARGEST_LABEL: u64 = i32::MAX as u64;
+
+/// An error if the blocks have more points than OpenFOAM can number. Points that blocks share
+/// are counted for each: what blockMesh numbers before it merges them.
+pub(super) fn check_cell_total(model: &BlockMeshModel, plan: &ExportPlan, issues: &mut Vec<Issue>) {
+    let blocks = || (plan.blocks.iter()).filter_map(|w| Some((w.id, model.block(w.id)?)));
+    let n_points = |cells: [u32; 3]| {
+        (cells.iter()).fold(1_u64, |n, cells| n.saturating_mul(u64::from(*cells) + 1))
+    };
+    let total = blocks().fold(0_u64, |n, (_, b)| n.saturating_add(n_points(b.cells)));
+    if total <= LARGEST_LABEL {
+        return;
+    }
+    let largest = blocks().max_by_key(|(_, block)| n_points(block.cells));
+    let n_cells = blocks().fold(0_u64, |n, (_, block)| n.saturating_add(block.n_cells()));
+    issues.push(issue(
+        Severity::Error,
+        IssueKind::TooManyCells,
+        largest.map(|(id, _)| ElementKey::Block(id)),
+        Message::new(report::check::TOO_MANY_CELLS).with("n_cells", n_cells),
+    ));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,6 +411,25 @@ mod tests {
                 .iter()
                 .all(|v| v.is_some_and(|v| v < 0.0))
         );
+    }
+
+    #[test]
+    fn a_face_pushed_through_the_block_points_inwards() {
+        assert_eq!(count_inward_faces(&unit_cube()), 0);
+        let c = unit_cube();
+        let flipped = [c[4], c[5], c[6], c[7], c[0], c[1], c[2], c[3]];
+        assert_eq!(count_inward_faces(&flipped), 6);
+        // One corner far through the block: blockMesh of OpenFOAM 14 stops at it.
+        let mut pushed = unit_cube();
+        for corner in [0, 1, 4, 5] {
+            pushed[corner].y = 2.0;
+        }
+        assert!(count_inward_faces(&pushed) > 0);
+        // A prism has a face without an area, which does not count.
+        let mut prism = unit_cube();
+        prism[6] = prism[5];
+        prism[7] = prism[4];
+        assert_eq!(count_inward_faces(&prism), 0);
     }
 
     #[test]

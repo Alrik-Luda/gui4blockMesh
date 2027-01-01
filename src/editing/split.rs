@@ -14,6 +14,7 @@
 //! near side's) and their twins into `<name>_b`. Points that lie on each other afterwards
 //! must stay apart, so the GUI offers Split only while merging coincident points is off.
 
+use crate::editing::edges::edge_grading;
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::DVec3;
@@ -24,9 +25,11 @@ use mesh_model::{
     hex_face_loops,
 };
 
+use super::curve_cuts::point_on_edge;
 use super::patches::PairKind;
 use super::subdivide::{
-    BlockCut, EdgeCut, SubdivisionPlan, commands_for_plan, edge_samples, length_shares, pair,
+    BlockCut, EdgeCut, SubdivisionPlan, commands_for_plan, edge_samples, length_shares,
+    pair as edge_key,
 };
 use super::{NewPoint, apply_to_scratch, free_patch_name};
 use crate::selection::element_key;
@@ -50,6 +53,11 @@ impl From<Message<ReportId>> for SplitProblem {
     }
 }
 
+/// Shares of cells closer than this are the same.
+const SAME_COUNT: f64 = 1e-9;
+/// How often the place where a plane cuts a curve is made more exact, at most.
+const MAX_REFINEMENTS: usize = 40;
+
 /// Where the plane cuts the edge from `a` to `b`, as a fraction of its length from `a`, if it
 /// crosses it strictly inside.
 fn crossing(
@@ -66,8 +74,21 @@ fn crossing(
             return None;
         }
         if (d0 < 0.0) != (d1 < 0.0) {
-            let local = d0 / (d0 - d1);
-            let t = shares[i] + (shares[i + 1] - shares[i]) * local;
+            // The samples are joined by straight lines; the curve between them bulges.
+            let (mut near, mut far) = ((shares[i], d0), (shares[i + 1], d1));
+            let mut t = near.0;
+            for _ in 0..MAX_REFINEMENTS {
+                t = near.0 + (far.0 - near.0) * near.1 / (near.1 - far.1);
+                let d = side(point_on_edge(model, a, b, t)?);
+                if d == 0.0 {
+                    break;
+                }
+                *(if (d < 0.0) == (near.1 < 0.0) {
+                    &mut near
+                } else {
+                    &mut far
+                }) = (t, d);
+            }
             return (t > 0.0 && t < 1.0).then_some(t);
         }
     }
@@ -125,10 +146,9 @@ pub fn plan_split(
         };
         let (reached_edge, _, _, fraction) = cuts[0];
         for (_, u, v, t) in &cuts {
-            let key = pair(*u, *v);
+            let key = edge_key(*u, *v);
             let t_key = if *u <= *v { *t } else { 1.0 - *t };
-            let at = edge_samples(model, *u, *v)
-                .map_or(DVec3::ZERO, |s| super::subdivide::point_at_fraction(&s, *t));
+            let at = point_on_edge(model, *u, *v, *t).unwrap_or_default();
             edges.insert(
                 key,
                 EdgeCut {
@@ -192,237 +212,327 @@ pub fn commands_to_split(
             blocks: refused,
         });
     }
-    let mut scratch = model.clone();
-    let mut commands = Vec::new();
-    let mut origins = Vec::new();
-    let n_cut = plan.blocks.len();
-    if n_cut > 0 {
-        let cut = commands_for_plan(model, &plan)?;
-        apply_to_scratch(&mut scratch, &cut.commands)?;
-        commands.extend(cut.commands);
-        origins = cut.origins;
-        let renest = commands_to_renest(model, &scratch, &plan, &cut.new_points);
-        apply_to_scratch(&mut scratch, &renest)?;
-        commands.extend(renest);
+    let mut opening = Opening {
+        scratch: model.clone(),
+        commands: Vec::new(),
+        origins: Vec::new(),
+        twin_of: BTreeMap::new(),
+    };
+    if !plan.blocks.is_empty() {
+        opening.cut_blocks(model, &plan)?;
     }
     let side = |p: DVec3| {
         let d = (p - point).dot(normal);
         if d.abs() <= tolerance { 0.0 } else { d }
     };
-    let position =
-        |m: &BlockMeshModel, v: VertexId| m.vertex(v).map_or(DVec3::ZERO, |x| x.world_position);
-    // The blocks on each side (by their middle) and the points on the plane.
-    let centre = |m: &BlockMeshModel, b: &Block| {
-        b.vertices.iter().map(|v| position(m, *v)).sum::<DVec3>() / 8.0
-    };
-    let mut near_points: BTreeSet<VertexId> = BTreeSet::new();
-    let mut far_blocks: Vec<(BlockId, Block)> = Vec::new();
-    for (id, block) in scratch.iter_blocks() {
-        if side(centre(&scratch, block)) > 0.0 {
-            far_blocks.push((id, block.clone()));
-        } else {
-            near_points.extend(block.vertices.iter().copied());
-        }
-    }
-    let on_plane = |v: VertexId| side(position(&scratch, v)) == 0.0;
-    let far_points: BTreeSet<VertexId> = far_blocks
-        .iter()
-        .flat_map(|(_, b)| b.vertices.iter().copied())
-        .collect();
-    let twinned: BTreeSet<VertexId> = far_points
-        .iter()
-        .copied()
-        .filter(|v| near_points.contains(v) && on_plane(*v))
-        .collect();
-    if twinned.is_empty() {
-        return Err(Message::new(report::split::NO_FACE_BETWEEN).into());
-    }
+    let far_blocks = opening.twin_the_plane(side)?;
     // The faces on the plane between the sides, before anything changes.
-    let shared_faces: Vec<(FaceId, Vec<VertexId>)> = scratch
-        .iter_faces()
-        .filter(|(id, f)| {
-            f.vertices.iter().all(|v| twinned.contains(v)) && scratch.is_face_internal(*id)
+    let scratch = &opening.scratch;
+    let shared_faces: Vec<(FaceId, Vec<VertexId>)> = (scratch.iter_faces())
+        .filter(|(id, face)| {
+            let is_on_plane = face.vertices.iter().all(|v| opening.is_twinned(v));
+            is_on_plane && scratch.is_face_internal(*id)
         })
-        .map(|(id, f)| (id, f.vertices.clone()))
+        .map(|(id, face)| (id, face.vertices.clone()))
         .collect();
-    let mut batch: Vec<ModelCommand> = Vec::new();
-    let mut twin_of: BTreeMap<VertexId, VertexId> = BTreeMap::new();
-    for v in &twinned {
-        let id = scratch.allocate_vertex_id();
-        let original = scratch.vertex(*v).expect("a point of a block").clone();
-        batch.push(ModelCommand::add_vertex(
-            id,
-            Vertex {
-                name: None,
-                ..original
-            },
-        ));
-        twin_of.insert(*v, id);
-        origins.push(NewPoint {
-            id,
-            from: vec![*v],
-            index: 0,
-        });
-    }
-    let twin = |v: VertexId| twin_of.get(&v).copied().unwrap_or(v);
-    // The far blocks that touch a twinned point go, with their faces that touch one (out of
-    // their patches first; they come back on the twins).
-    let rebuilt: Vec<(BlockId, Block)> = far_blocks
-        .into_iter()
-        .filter(|(_, b)| b.vertices.iter().any(|v| twinned.contains(v)))
-        .collect();
-    let rebuilt_corners: BTreeSet<VertexId> = rebuilt
-        .iter()
-        .flat_map(|(_, b)| b.vertices.iter().copied())
-        .collect();
-    for (id, _) in &rebuilt {
-        batch.push(ModelCommand::RemoveBlock { id: *id });
-    }
-    let shared_ids: BTreeSet<FaceId> = shared_faces.iter().map(|(id, _)| *id).collect();
-    let rebuilt_ids: BTreeSet<BlockId> = rebuilt.iter().map(|(id, _)| *id).collect();
-    let going: Vec<(FaceId, Vec<VertexId>, mesh_model::FaceKind, Option<String>)> = scratch
-        .iter_faces()
-        .filter(|(id, f)| {
-            let users = scratch.find_blocks_using_face(*id);
-            !shared_ids.contains(id)
-                && f.vertices.iter().any(|v| twinned.contains(v))
-                && !users.is_empty()
-                && users.iter().all(|b| rebuilt_ids.contains(b))
-        })
-        .map(|(id, f)| {
-            let patch = scratch
-                .iter_patches()
-                .find(|p| p.faces.contains(&id))
-                .map(|p| p.name.clone());
-            (id, f.vertices.clone(), f.kind.clone(), patch)
-        })
-        .collect();
-    let going_ids: BTreeSet<FaceId> = going.iter().map(|(id, ..)| *id).collect();
-    for patch in scratch.iter_patches() {
-        if patch.faces.iter().any(|f| going_ids.contains(f)) {
-            let mut kept = patch.clone();
-            kept.faces.retain(|f| !going_ids.contains(f));
-            batch.push(ModelCommand::set_patch(kept));
-        }
-    }
-    batch.extend(
-        going_ids
-            .iter()
-            .map(|id| ModelCommand::RemoveFace { id: *id }),
-    );
-    // Edges: from a twinned point to the far side move to the twin; edges on the plane are
-    // copied for the far side.
-    let near_corners: BTreeSet<VertexId> = scratch
-        .iter_blocks()
-        .filter(|(id, _)| !rebuilt.iter().any(|(r, _)| r == id))
-        .flat_map(|(_, b)| b.vertices.to_vec())
-        .collect();
-    let mut copies = Vec::new();
-    for (id, line) in scratch.iter_lines() {
-        let (a, b) = (line.start, line.end);
-        let touches = twinned.contains(&a) || twinned.contains(&b);
-        if !touches || !rebuilt_corners.contains(&a) || !rebuilt_corners.contains(&b) {
-            continue;
-        }
-        let moved = Line {
-            start: twin(a),
-            end: twin(b),
-            shape: line.shape.clone(),
-        };
-        let is_on_plane = twinned.contains(&a) && twinned.contains(&b);
-        if is_on_plane && near_corners.contains(&a) && near_corners.contains(&b) {
-            copies.push(moved);
-        } else {
-            batch.push(ModelCommand::set_line(id, moved));
-        }
-    }
-    for line in copies {
-        let id = scratch.allocate_line_id();
-        batch.push(ModelCommand::add_line(id, line));
-    }
-    apply_to_scratch(&mut scratch, &batch).map_err(SplitProblem::from)?;
-    commands.extend(batch);
-    // The far blocks back, on the twins.
-    for (_, block) in &rebuilt {
-        let mut moved = block.clone();
-        moved.vertices = block.vertices.map(twin);
-        let added = commands_to_add_closed_block(&mut scratch, moved);
-        apply_to_scratch(&mut scratch, &added).map_err(SplitProblem::from)?;
-        commands.extend(added);
-    }
-    // The rebuilt faces of the far side back into their patches, of their kind.
-    let mut batch = Vec::new();
-    let mut patch_faces: BTreeMap<String, Vec<FaceId>> = BTreeMap::new();
-    for (_, loop_ids, kind, patch) in &going {
-        let moved: Vec<VertexId> = loop_ids.iter().map(|v| twin(*v)).collect();
-        let Some(face) = scratch.find_face_by_loop(&moved) else {
-            continue;
-        };
-        if *kind != mesh_model::FaceKind::Plain {
-            batch.push(ModelCommand::set_face(
-                face,
-                mesh_model::Face {
-                    vertices: scratch.face(face).expect("found").vertices.clone(),
-                    kind: kind.clone(),
-                },
-            ));
-        }
-        if let Some(name) = patch {
-            patch_faces.entry(name.clone()).or_default().push(face);
-        }
-    }
-    for (name, faces) in patch_faces {
-        if let Some(patch) = scratch.patch(&name) {
-            let mut grown = patch.clone();
-            grown.faces.extend(faces);
-            batch.push(ModelCommand::set_patch(grown));
-        }
-    }
-    // The patch pair.
-    let near_name = free_patch_name(&scratch, &format!("{name}_a"));
-    let far_name = free_patch_name(&scratch, &format!("{name}_b"));
-    let near_faces: Vec<FaceId> = shared_faces.iter().map(|(id, _)| *id).collect();
-    let far_faces: Vec<FaceId> = shared_faces
-        .iter()
-        .filter_map(|(_, l)| {
-            let moved: Vec<VertexId> = l.iter().map(|v| twin(*v)).collect();
-            scratch.find_face_by_loop(&moved)
-        })
-        .collect();
-    let n_faces = near_faces.len();
-    let types = pair.patch_types(&near_name, &far_name);
-    for ((patch_name, faces), patch_type) in [(&near_name, near_faces), (&far_name, far_faces)]
-        .into_iter()
-        .zip(types)
-    {
-        batch.push(ModelCommand::add_patch(Patch {
-            name: patch_name.clone(),
-            patch_type,
-            faces,
-            groups: Vec::new(),
-        }));
-    }
-    apply_to_scratch(&mut scratch, &batch).map_err(SplitProblem::from)?;
-    commands.extend(batch);
-    if pair == PairKind::NonConformal {
-        let mut settings = scratch.settings().clone();
-        settings.non_conformal.couples.push(NonConformalCouple {
-            name: super::patches::free_couple_name(&scratch, name),
-            owner_patch: near_name.clone(),
-            neighbour_patch: far_name.clone(),
-            transform: CoupleTransform::Automatic,
-        });
-        let couple = vec![ModelCommand::set_settings(settings)];
-        apply_to_scratch(&mut scratch, &couple).map_err(SplitProblem::from)?;
-        commands.extend(couple);
-    }
+    opening.move_far_side(&far_blocks, &shared_faces)?;
+    let patches = opening.pair_faces(&shared_faces, name, pair)?;
     Ok(Split {
-        commands,
-        origins,
-        n_cut,
-        n_faces,
-        patches: [near_name, far_name],
+        commands: opening.commands,
+        origins: opening.origins,
+        n_cut: plan.blocks.len(),
+        n_faces: shared_faces.len(),
+        patches,
     })
+}
+
+/// A face that goes and comes back on the twins: its corners, kind and patch.
+struct MovedFace {
+    id: FaceId,
+    corners: Vec<VertexId>,
+    kind: mesh_model::FaceKind,
+    patch: Option<String>,
+}
+
+/// A split being worked out on a copy of the model: the mesh opens along the plane, where
+/// every point both sides use gets a twin for the far side.
+struct Opening {
+    scratch: BlockMeshModel,
+    commands: Vec<ModelCommand>,
+    origins: Vec<NewPoint>,
+    twin_of: BTreeMap<VertexId, VertexId>,
+}
+
+impl Opening {
+    /// Runs `commands` on the copy and keeps them.
+    fn run(&mut self, commands: Vec<ModelCommand>) -> Result<(), SplitProblem> {
+        apply_to_scratch(&mut self.scratch, &commands)?;
+        self.commands.extend(commands);
+        Ok(())
+    }
+
+    /// True for a point on the plane that both sides use.
+    fn is_twinned(&self, point: &VertexId) -> bool {
+        self.twin_of.contains_key(point)
+    }
+
+    /// The twin of a point, or the point itself if it has none.
+    fn twin(&self, point: VertexId) -> VertexId {
+        self.twin_of.get(&point).copied().unwrap_or(point)
+    }
+
+    /// Cuts the blocks the plane goes through, and fits their parts into their surroundings.
+    fn cut_blocks(
+        &mut self,
+        model: &BlockMeshModel,
+        plan: &SubdivisionPlan,
+    ) -> Result<(), SplitProblem> {
+        let cut = commands_for_plan(model, plan)?;
+        self.run(cut.commands)?;
+        self.origins = cut.origins;
+        self.run(commands_to_renest(
+            model,
+            &self.scratch,
+            plan,
+            &cut.new_points,
+        ))
+    }
+
+    /// Makes a twin of every point on the plane that blocks of both sides use, with `side`
+    /// telling on which side a position is (0 on the plane). Returns the blocks of the far
+    /// side that touch a twinned point.
+    fn twin_the_plane(
+        &mut self,
+        side: impl Fn(DVec3) -> f64,
+    ) -> Result<Vec<(BlockId, Block)>, SplitProblem> {
+        let position = |v: VertexId| {
+            let vertex = self.scratch.vertex(v);
+            vertex.map_or(DVec3::ZERO, |vertex| vertex.world_position)
+        };
+        let mut near_points: BTreeSet<VertexId> = BTreeSet::new();
+        let mut far_points: BTreeSet<VertexId> = BTreeSet::new();
+        let mut far_blocks: Vec<(BlockId, Block)> = Vec::new();
+        for (id, block) in self.scratch.iter_blocks() {
+            let middle = block.vertices.iter().map(|v| position(*v)).sum::<DVec3>() / 8.0;
+            if side(middle) > 0.0 {
+                far_points.extend(block.vertices);
+                far_blocks.push((id, block.clone()));
+            } else {
+                near_points.extend(block.vertices);
+            }
+        }
+        let twinned: Vec<VertexId> = (far_points.intersection(&near_points).copied())
+            .filter(|v| side(position(*v)) == 0.0)
+            .collect();
+        if twinned.is_empty() {
+            return Err(Message::new(report::split::NO_FACE_BETWEEN).into());
+        }
+        let mut twins = Vec::new();
+        for point in twinned {
+            let id = self.scratch.allocate_vertex_id();
+            let original = self.scratch.vertex(point).expect("a point of a block");
+            let twin = Vertex {
+                name: None,
+                ..original.clone()
+            };
+            twins.push(ModelCommand::add_vertex(id, twin));
+            self.twin_of.insert(point, id);
+            self.origins.push(NewPoint {
+                id,
+                from: vec![point],
+                index: 0,
+            });
+        }
+        self.run(twins)?;
+        far_blocks.retain(|(_, block)| block.vertices.iter().any(|v| self.is_twinned(v)));
+        Ok(far_blocks)
+    }
+
+    /// Moves `far_blocks` onto the twins: they go with those of their faces that touch the
+    /// plane, their edges move or are copied, and all come back on the twins, the faces in
+    /// their patches. `shared_faces` on the plane stay with the near side.
+    fn move_far_side(
+        &mut self,
+        far_blocks: &[(BlockId, Block)],
+        shared_faces: &[(FaceId, Vec<VertexId>)],
+    ) -> Result<(), SplitProblem> {
+        let moved_ids: BTreeSet<BlockId> = far_blocks.iter().map(|(id, _)| *id).collect();
+        let moved_faces = self.faces_only_of(&moved_ids, shared_faces);
+        let going: BTreeSet<FaceId> = moved_faces.iter().map(|face| face.id).collect();
+        let mut batch: Vec<ModelCommand> = (moved_ids.iter())
+            .map(|id| ModelCommand::RemoveBlock { id: *id })
+            .collect();
+        for patch in self.scratch.iter_patches() {
+            if patch.faces.iter().any(|f| going.contains(f)) {
+                let mut kept = patch.clone();
+                kept.faces.retain(|f| !going.contains(f));
+                batch.push(ModelCommand::set_patch(kept));
+            }
+        }
+        batch.extend((going.iter()).map(|id| ModelCommand::RemoveFace { id: *id }));
+        batch.extend(self.commands_for_edges(far_blocks, &moved_ids, &going));
+        self.run(batch)?;
+        for (_, block) in far_blocks {
+            let mut moved = block.clone();
+            moved.vertices = block.vertices.map(|v| self.twin(v));
+            let added = commands_to_add_closed_block(&mut self.scratch, moved);
+            self.run(added)?;
+        }
+        self.give_back_faces(moved_faces)
+    }
+
+    /// The faces that touch the plane and belong to `blocks` alone, but for `shared_faces`.
+    fn faces_only_of(
+        &self,
+        blocks: &BTreeSet<BlockId>,
+        shared_faces: &[(FaceId, Vec<VertexId>)],
+    ) -> Vec<MovedFace> {
+        (self.scratch.iter_faces())
+            .filter(|(id, face)| {
+                let users = self.scratch.find_blocks_using_face(*id);
+                !shared_faces.iter().any(|(shared, _)| shared == id)
+                    && face.vertices.iter().any(|v| self.is_twinned(v))
+                    && !users.is_empty()
+                    && users.iter().all(|block| blocks.contains(block))
+            })
+            .map(|(id, face)| {
+                let patch = (self.scratch.iter_patches()).find(|p| p.faces.contains(&id));
+                MovedFace {
+                    id,
+                    corners: face.vertices.clone(),
+                    kind: face.kind.clone(),
+                    patch: patch.map(|p| p.name.clone()),
+                }
+            })
+            .collect()
+    }
+
+    /// The commands for the edges of `far_blocks` (with the ids `moved`) that touch the
+    /// plane: those the near side or a face that stays needs are copied for the far side, the
+    /// others move to the twins. `going` are the faces that go.
+    fn commands_for_edges(
+        &mut self,
+        far_blocks: &[(BlockId, Block)],
+        moved: &BTreeSet<BlockId>,
+        going: &BTreeSet<FaceId>,
+    ) -> Vec<ModelCommand> {
+        let far_corners: BTreeSet<VertexId> =
+            (far_blocks.iter()).flat_map(|(_, b)| b.vertices).collect();
+        let near_corners: BTreeSet<VertexId> = (self.scratch.iter_blocks())
+            .filter(|(id, _)| !moved.contains(id))
+            .flat_map(|(_, b)| b.vertices)
+            .collect();
+        // The edges of what stays: faces, also those of no block.
+        let mut kept_sides: BTreeSet<(VertexId, VertexId)> = BTreeSet::new();
+        for (_, face) in (self.scratch.iter_faces()).filter(|(id, _)| !going.contains(id)) {
+            let corners = &face.vertices;
+            let next = corners.iter().cycle().skip(1);
+            kept_sides.extend(corners.iter().zip(next).map(|(a, b)| edge_key(*a, *b)));
+        }
+        let (mut commands, mut copies) = (Vec::new(), Vec::new());
+        for (id, line) in self.scratch.iter_lines() {
+            let ends = [line.start, line.end];
+            if !ends.iter().any(|v| self.is_twinned(v))
+                || !ends.iter().all(|v| far_corners.contains(v))
+            {
+                continue;
+            }
+            let moved = Line {
+                start: self.twin(line.start),
+                end: self.twin(line.end),
+                shape: line.shape.clone(),
+            };
+            let is_on_plane = ends.iter().all(|v| self.is_twinned(v));
+            let is_near = ends.iter().all(|v| near_corners.contains(v));
+            if is_on_plane && is_near || kept_sides.contains(&edge_key(line.start, line.end)) {
+                copies.push(moved);
+            } else {
+                commands.push(ModelCommand::set_line(id, moved));
+            }
+        }
+        for line in copies {
+            let id = self.scratch.allocate_line_id();
+            commands.push(ModelCommand::add_line(id, line));
+        }
+        commands
+    }
+
+    /// Gives the faces that came back on the twins their kind and patch again.
+    fn give_back_faces(&mut self, moved_faces: Vec<MovedFace>) -> Result<(), SplitProblem> {
+        let mut batch = Vec::new();
+        let mut patch_faces: BTreeMap<String, Vec<FaceId>> = BTreeMap::new();
+        for moved in moved_faces {
+            let corners: Vec<VertexId> = moved.corners.iter().map(|v| self.twin(*v)).collect();
+            let Some(id) = self.scratch.find_face_by_loop(&corners) else {
+                continue;
+            };
+            if moved.kind != mesh_model::FaceKind::Plain
+                && let Some(face) = self.scratch.face(id)
+            {
+                let face = mesh_model::Face {
+                    vertices: face.vertices.clone(),
+                    kind: moved.kind,
+                };
+                batch.push(ModelCommand::set_face(id, face));
+            }
+            if let Some(name) = moved.patch {
+                patch_faces.entry(name).or_default().push(id);
+            }
+        }
+        for (name, faces) in patch_faces {
+            if let Some(patch) = self.scratch.patch(&name) {
+                let mut grown = patch.clone();
+                grown.faces.extend(faces);
+                batch.push(ModelCommand::set_patch(grown));
+            }
+        }
+        self.run(batch)
+    }
+
+    /// Puts `shared_faces` and their twins into a patch pair named after `name`, of the types
+    /// of `pair`, coupled if it is non-conformal; the names of the patches.
+    fn pair_faces(
+        &mut self,
+        shared_faces: &[(FaceId, Vec<VertexId>)],
+        name: &str,
+        pair: PairKind,
+    ) -> Result<[String; 2], SplitProblem> {
+        let near_name = free_patch_name(&self.scratch, &format!("{name}_a"));
+        let far_name = free_patch_name(&self.scratch, &format!("{name}_b"));
+        let near_faces: Vec<FaceId> = shared_faces.iter().map(|(id, _)| *id).collect();
+        let far_faces: Vec<FaceId> = (shared_faces.iter())
+            .filter_map(|(_, corners)| {
+                let corners: Vec<VertexId> = corners.iter().map(|v| self.twin(*v)).collect();
+                self.scratch.find_face_by_loop(&corners)
+            })
+            .collect();
+        let types = pair.patch_types(&near_name, &far_name);
+        let patches = [(&near_name, near_faces), (&far_name, far_faces)];
+        let batch = (patches.into_iter().zip(types))
+            .map(|((name, faces), patch_type)| {
+                ModelCommand::add_patch(Patch {
+                    name: name.clone(),
+                    patch_type,
+                    faces,
+                    groups: Vec::new(),
+                })
+            })
+            .collect();
+        self.run(batch)?;
+        let names = [near_name.clone(), far_name.clone()];
+        self.run(vec![super::patches::command_to_list(&self.scratch, names)])?;
+        if pair == PairKind::NonConformal {
+            let mut settings = self.scratch.settings().clone();
+            settings.non_conformal.couples.push(NonConformalCouple {
+                name: super::patches::free_couple_name(&self.scratch, name),
+                owner_patch: near_name.clone(),
+                neighbour_patch: far_name.clone(),
+                transform: CoupleTransform::Automatic,
+            });
+            self.run(vec![ModelCommand::set_settings(settings)])?;
+        }
+        Ok([near_name, far_name])
+    }
 }
 
 /// The size of the cells of an edge graded `entry` with `n` cells at `place` (0 to 1 along
@@ -482,134 +592,112 @@ fn commands_to_renest(
         .zip(new_points)
         .map(|(e, m)| (*m, e))
         .collect();
-    // The grading and count of each original edge, from the lower id to the higher.
-    let original = |u: VertexId, v: VertexId| -> Option<(GradingEntry, u32)> {
-        before.iter_blocks().find_map(|(_, block)| {
-            let entries = block.grading.edge_entries();
-            HEX_EDGE_CORNERS.iter().enumerate().find_map(|(e, [a, b])| {
-                let (x, y) = (block.vertices[*a], block.vertices[*b]);
-                if (x, y) == (u, v) {
-                    Some((entries[e].clone(), block.cells[e / 4]))
-                } else if (x, y) == (v, u) {
-                    Some((entries[e].reversed(), block.cells[e / 4]))
-                } else {
-                    None
-                }
-            })
-        })
-    };
-    // Where a point lies along the original edge of a cut point (0 at its lower id).
-    let place = |p: VertexId, edge: &EdgeCut| {
-        if p == edge.ends.0 {
-            0.0
-        } else if p == edge.ends.1 {
-            1.0
-        } else {
-            edge.fraction
-        }
-    };
-    struct Part {
-        id: BlockId,
-        block: Block,
-        direction: usize,
-        ideal: f64,
-        ratios: Vec<(usize, f64)>,
-        edges: Vec<(VertexId, VertexId)>,
+    let parts: Vec<CutPart> = (cut.iter_blocks())
+        .filter_map(|(id, block)| CutPart::of(id, block, before, &cuts))
+        .collect();
+    let groups = groups_sharing_edges(&parts);
+    let mut sums: BTreeMap<usize, (f64, usize)> = BTreeMap::new();
+    for (part, group) in parts.iter().zip(&groups) {
+        let (sum, n) = sums.entry(*group).or_insert((0.0, 0));
+        *sum += part.ideal;
+        *n += 1;
     }
-    let mut parts: Vec<Part> = Vec::new();
-    for (id, block) in cut.iter_blocks() {
+    let mut commands = Vec::new();
+    for (part, group) in parts.iter().zip(&groups) {
+        let (sum, n) = sums[group];
+        let mut block = part.block.clone();
+        // A half goes up, whatever its last digits are.
+        block.cells[part.direction] = ((sum / n as f64 + SAME_COUNT).round() as u32).max(1);
+        let mut entries = block.grading.edge_entries();
+        for (e, ratio) in &part.ratios {
+            entries[*e] = GradingEntry::Single(*ratio);
+        }
+        block.grading = Grading::from_edge_entries(entries);
+        if block != *part.block {
+            commands.push(ModelCommand::set_block(part.id, block));
+        }
+    }
+    commands
+}
+
+/// A part of a cut block.
+struct CutPart<'a> {
+    id: BlockId,
+    block: &'a Block,
+    /// The direction the cut goes across.
+    direction: usize,
+    /// Its share of the original cells along that direction.
+    ideal: f64,
+    /// For each of its edges in that direction, by its index, the ratio of the original cell
+    /// sizes at its two ends.
+    ratios: Vec<(usize, f64)>,
+    /// Those edges by their points.
+    edges: Vec<(VertexId, VertexId)>,
+}
+
+impl<'a> CutPart<'a> {
+    /// The part `block` is; `None` if it was not cut. `cuts` has the edge each cut point is
+    /// on, in the model `before` the cut.
+    fn of(
+        id: BlockId,
+        block: &'a Block,
+        before: &BlockMeshModel,
+        cuts: &BTreeMap<VertexId, &EdgeCut>,
+    ) -> Option<Self> {
+        let edges_along = |d: usize| {
+            let along = HEX_EDGE_CORNERS.iter().enumerate().skip(d * 4).take(4);
+            along.map(|(e, corners)| (e, corners.map(|c| block.vertices[c])))
+        };
         let direction = (0..3).find(|d| {
-            HEX_EDGE_CORNERS[d * 4..d * 4 + 4].iter().all(|[a, b]| {
-                let (x, y) = (block.vertices[*a], block.vertices[*b]);
-                cuts.contains_key(&x) != cuts.contains_key(&y)
-            })
-        });
-        let Some(direction) = direction else {
-            continue;
+            edges_along(*d).all(|(_, [x, y])| cuts.contains_key(&x) != cuts.contains_key(&y))
+        })?;
+        // Where a point lies along the original edge of a cut point (0 at its lower id).
+        let place = |p: VertexId, edge: &EdgeCut| match p {
+            p if p == edge.ends.0 => 0.0,
+            p if p == edge.ends.1 => 1.0,
+            _ => edge.fraction,
         };
         let mut shares = Vec::new();
-        let mut ratios = Vec::new();
-        let mut edges = Vec::new();
-        for (e, [a, b]) in HEX_EDGE_CORNERS
-            .iter()
-            .enumerate()
-            .skip(direction * 4)
-            .take(4)
-        {
-            let (a, b) = (*a, *b);
-            let (x, y) = (block.vertices[a], block.vertices[b]);
-            let m = if cuts.contains_key(&x) { x } else { y };
-            let edge = cuts[&m];
-            let Some((entry, n)) = original(edge.ends.0, edge.ends.1) else {
+        let (mut ratios, mut edges) = (Vec::new(), Vec::new());
+        for (e, [x, y]) in edges_along(direction) {
+            let edge = cuts.get(&x).or_else(|| cuts.get(&y))?;
+            let Some((entry, n)) = edge_grading(before, edge.ends.0, edge.ends.1) else {
                 continue;
             };
             let (px, py) = (place(x, edge), place(y, edge));
             shares.push((cells_before(&entry, n, px) - cells_before(&entry, n, py)).abs());
             let ratio =
                 cell_size_at(&entry, n, py) / cell_size_at(&entry, n, px).max(f64::MIN_POSITIVE);
-            ratios.push((
-                e,
-                if (ratio - 1.0).abs() < 1e-6 {
-                    1.0
-                } else {
-                    ratio
-                },
-            ));
-            edges.push(pair(x, y));
+            let is_even = (ratio - 1.0).abs() < 1e-6;
+            ratios.push((e, if is_even { 1.0 } else { ratio }));
+            edges.push(edge_key(x, y));
         }
-        if shares.is_empty() {
-            continue;
-        }
-        parts.push(Part {
+        (!shares.is_empty()).then(|| Self {
             id,
-            block: block.clone(),
+            block,
             direction,
             ideal: shares.iter().sum::<f64>() / shares.len() as f64,
             ratios,
             edges,
-        });
+        })
     }
-    // Parts sharing a cut edge get one count.
-    let mut group: Vec<usize> = (0..parts.len()).collect();
-    fn root(group: &mut [usize], i: usize) -> usize {
-        let mut r = i;
-        while group[r] != r {
-            r = group[r];
-        }
-        group[i] = r;
-        r
-    }
-    for i in 0..parts.len() {
-        for j in i + 1..parts.len() {
-            if parts[i].edges.iter().any(|e| parts[j].edges.contains(e)) {
-                let (ri, rj) = (root(&mut group, i), root(&mut group, j));
-                group[ri] = rj;
+}
+
+/// For each part the number of its group: parts that share an edge across the cut, directly
+/// or through others, are in one.
+fn groups_sharing_edges(parts: &[CutPart]) -> Vec<usize> {
+    let mut groups: Vec<usize> = (0..parts.len()).collect();
+    let mut group_of_edge: BTreeMap<(VertexId, VertexId), usize> = BTreeMap::new();
+    for (i, part) in parts.iter().enumerate() {
+        for edge in &part.edges {
+            let (own, other) = (groups[i], *group_of_edge.entry(*edge).or_insert(i));
+            let other = groups[other];
+            if own != other {
+                (groups.iter_mut().filter(|g| **g == other)).for_each(|g| *g = own);
             }
         }
     }
-    let mut sums: BTreeMap<usize, (f64, usize)> = BTreeMap::new();
-    let roots: Vec<usize> = (0..parts.len()).map(|i| root(&mut group, i)).collect();
-    for (part, r) in parts.iter().zip(&roots) {
-        let entry = sums.entry(*r).or_insert((0.0, 0));
-        entry.0 += part.ideal;
-        entry.1 += 1;
-    }
-    let mut commands = Vec::new();
-    for (part, r) in parts.iter().zip(&roots) {
-        let (sum, n) = sums[r];
-        let count = ((sum / n as f64).round() as u32).max(1);
-        let mut block = part.block.clone();
-        block.cells[part.direction] = count;
-        let mut entries = block.grading.edge_entries();
-        for (e, ratio) in &part.ratios {
-            entries[*e] = GradingEntry::Single(*ratio);
-        }
-        block.grading = Grading::from_edge_entries(entries);
-        if block != part.block {
-            commands.push(ModelCommand::set_block(part.id, block));
-        }
-    }
-    commands
+    groups
 }
 
 /// The keys of `blocks`, for selecting them.
@@ -653,6 +741,67 @@ mod tests {
         blocks (hex (0 1 2 3 4 5 6 7) (4 4 4) simpleGrading (1 1 1)
                 hex (1 8 9 2 5 10 11 6) (4 4 4) simpleGrading (1 1 1));
         boundary (walls { type wall; faces ((0 3 2 1) (1 2 9 8)); });";
+
+    #[test]
+    fn a_face_of_no_block_keeps_its_edges() {
+        let mut model = model_of(TWO_BOXES);
+        // A face on the plane's edge, beside the blocks.
+        let at = |model: &BlockMeshModel, p: DVec3| {
+            let found = (model.iter_vertices()).find(|(_, v)| v.world_position.distance(p) < 1e-9);
+            found.unwrap().0
+        };
+        let (a, b) = (at(&model, DVec3::X), at(&model, DVec3::new(2.0, 0.0, 0.0)));
+        let c = model.allocate_vertex_id();
+        let beside = Vertex::at(DVec3::new(2.0, -1.0, 0.0));
+        apply_to_scratch(&mut model, &[ModelCommand::add_vertex(c, beside)]).unwrap();
+        let commands = mesh_model::compose::commands_to_add_closed_face(
+            &mut model,
+            &[a, b, c],
+            mesh_model::FaceKind::Plain,
+        );
+        apply_to_scratch(&mut model, &commands).unwrap();
+        let (point, normal) = (DVec3::X, DVec3::X);
+        let split =
+            commands_to_split(&model, point, normal, "interface", PairKind::Walls, 1e-9).unwrap();
+        apply_to_scratch(&mut model, &split.commands).unwrap();
+        for (_, face) in model.iter_faces() {
+            let corners = &face.vertices;
+            for (a, b) in corners.iter().zip(corners.iter().cycle().skip(1)) {
+                assert!(model.find_line_between(*a, *b).is_some(), "{corners:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_plane_cuts_an_arc_in_the_plane() {
+        let mut model = model_of(
+            "vertices ((0 0 0) (2 0 0) (2 1 0) (0 1 0) (0 0 1) (2 0 1) (2 1 1) (0 1 1));
+            edges (arc 0 1 (1 -0.8 0) arc 4 5 (1 -0.8 1) arc 3 2 (1 0.7 0) arc 7 6 (1 0.7 1));
+            blocks (hex (0 1 2 3 4 5 6 7) (9 4 4) simpleGrading (1 1 1));",
+        );
+        let split = commands_to_split(
+            &model,
+            DVec3::new(0.61, 0.0, 0.0),
+            DVec3::X,
+            "interface",
+            PairKind::Walls,
+            1e-9,
+        )
+        .unwrap();
+        assert_eq!((split.n_cut, split.n_faces), (1, 1));
+        apply_to_scratch(&mut model, &split.commands).unwrap();
+        let on_plane = (model.iter_vertices())
+            .filter(|(_, v)| (v.world_position.x - 0.61).abs() <= 1e-9)
+            .count();
+        assert_eq!(on_plane, 8, "four cuts and their twins");
+        for (_, block) in model.iter_blocks() {
+            for [a, b] in HEX_EDGE_CORNERS {
+                let ends = (block.vertices[a], block.vertices[b]);
+                assert!(model.find_line_between(ends.0, ends.1).is_some());
+            }
+        }
+        assert_sound(&model);
+    }
 
     #[test]
     fn a_split_along_a_shared_face_makes_a_coincident_patch_pair() {

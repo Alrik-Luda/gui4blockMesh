@@ -4,6 +4,7 @@
 //! The tools' own windows set them up, with their previews and Apply. Once done, a step's
 //! dialog has its values, each as a field that carries the steps out again.
 
+use crate::input::shortcuts::ReplicateKind;
 use diagnostics::Severity;
 use glam::DVec3;
 use mesh_model::{BlockMeshModel, VertexId, same_position_tolerance};
@@ -11,7 +12,7 @@ use text_src::numbers::field_text;
 use text_src::{HelpId, LabelId, Message, ReportId, help, labels, report};
 
 use super::ViewportApp;
-use super::replicate_window::{DirectionChoice, MergeWindow, ReplicateMode, ReplicateWindow};
+use super::replicate_window::{DirectionChoice, MergeWindow, ReplicateWindow};
 use super::revolve_window::RevolveWindow;
 use super::split_window::SplitWindow;
 use super::step_tree::placed_fields;
@@ -38,6 +39,7 @@ pub(super) fn placed(position: DVec3) -> Placed {
     Placed {
         position,
         expressions: Default::default(),
+        is_anchored: false,
     }
 }
 
@@ -107,16 +109,16 @@ impl ReplicateWindow {
             step_axis(model, self.point, self.direction, self.axis_edge, reference)
         };
         let kind = match self.mode {
-            ReplicateMode::Mirror => PatternKind::Mirror {
+            ReplicateKind::Mirror => PatternKind::Mirror {
                 plane: axis(),
                 removes_original: self.removes_original,
             },
-            ReplicateMode::Linear => PatternKind::Linear {
+            ReplicateKind::Linear => PatternKind::Linear {
                 direction: self.direction.vector(),
                 copies,
                 spacing: (!self.is_one_instance).then(|| StepValue::number(self.spacing)),
             },
-            ReplicateMode::Polar => PatternKind::Polar {
+            ReplicateKind::Polar => PatternKind::Polar {
                 axis: axis(),
                 copies,
                 angle: (!self.is_full_rotation).then(|| StepValue::number(self.angle_deg)),
@@ -298,7 +300,10 @@ impl BuildRows<'_> {
         ui.label(text_src::label(label));
         let key = format!("{}.{label:?}", self.key);
         let typed = ui
-            .horizontal(|ui| placed_fields(ui, &key, at.position / self.factor, at, self.unit))
+            .horizontal(|ui| {
+                let place = at.position / self.factor;
+                placed_fields(ui, &key, place, at, self.unit, typed_number)
+            })
             .inner;
         ui.end_row();
         let Some((axis, input)) = typed else {
@@ -621,7 +626,8 @@ impl ViewportApp {
     ) -> bool {
         let model = self.document.as_ref().map(|document| &document.model);
         let Some(edge) = model.and_then(|model| model.find_line_between(a, b)) else {
-            self.notices
+            self.messages
+                .notices
                 .post(Severity::Note, Message::new(report::replicate::EDGE_GONE));
             return false;
         };

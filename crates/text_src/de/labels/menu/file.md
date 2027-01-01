@@ -11,6 +11,9 @@ Dictionary schließen
 ## export
 blockMeshDict exportieren…
 
+## import_geometry
+Geometrie importieren…
+
 ## open_case
 Case-Ordner öffnen…
 

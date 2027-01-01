@@ -155,8 +155,13 @@ pub fn arc_geometry(start: DVec3, end: DVec3, shape: &LineShape) -> Option<ArcGe
 
 /// `n` points spread evenly by length along the curve of `shape` from `start` to `end`,
 /// the ends left out: what a spline needs to keep the curve when it takes over.
-/// Measured on a fine sampling of the curve.
+/// Exact for an arc, else measured on a fine sampling of the curve.
 pub fn points_along(start: DVec3, end: DVec3, shape: &LineShape, n: usize) -> Vec<DVec3> {
+    if let Some(arc) = arc_geometry(start, end, shape) {
+        return (1..=n)
+            .map(|k| arc.point_at(start, k as f64 / (n + 1) as f64))
+            .collect();
+    }
     let samples = sample_line_shape(start, end, shape, 64);
     let mut lengths = Vec::with_capacity(samples.len());
     let mut total = 0.0;
@@ -280,7 +285,6 @@ fn rotate_about_axis(vector: DVec3, axis: DVec3, angle_rad: f64) -> DVec3 {
     vector * cos + axis.cross(vector) * sin + axis * axis.dot(vector) * (1.0 - cos)
 }
 
-/// Number of points for an arc of `angle_rad`: `samples_per_span` per quarter circle.
 /// Points from `start` to `end` along `shape` like [`sample_line_shape`], but with a number
 /// of pieces that doubles exactly when `per_span` doubles: an arc gets `per_span` pieces
 /// per started quarter circle (a whole number of quarters, whatever the rounding of its
@@ -298,7 +302,7 @@ pub fn sample_line_shape_evenly(
             arc_geometry(start, end, shape).map_or_else(
                 || vec![start, end],
                 |arc| {
-                    let quarters = (arc.angle_rad.abs() / (PI / 2.0) - 1e-9).ceil().max(1.0);
+                    let quarters = (quarter_circles(arc.angle_rad) - 1e-9).ceil().max(1.0);
                     let n = per_span * quarters as usize;
                     let mut points: Vec<DVec3> = (0..n)
                         .map(|k| arc.point_at(start, k as f64 / n as f64))
@@ -312,9 +316,15 @@ pub fn sample_line_shape_evenly(
     }
 }
 
+/// How many quarter circles an arc of `angle_rad` has, for the number of its points: at most
+/// a hundred turns, whatever a file says.
+fn quarter_circles(angle_rad: f64) -> f64 {
+    (angle_rad.abs() / (PI / 2.0)).min(400.0)
+}
+
+/// Number of points for an arc of `angle_rad`: `samples_per_span` per quarter circle.
 fn arc_point_count(angle_rad: f64, samples_per_span: usize) -> usize {
-    let quarters = angle_rad.abs() / (PI / 2.0);
-    ((quarters * samples_per_span as f64).ceil() as usize).max(2)
+    ((quarter_circles(angle_rad) * samples_per_span as f64).ceil() as usize).max(2)
 }
 
 /// One cubic segment from `p0` to `p1` with neighbours `e0` and `e1`, at `mu` in 0..1.
@@ -420,6 +430,16 @@ mod tests {
             middle.x > 0.0 && middle.y > 0.0,
             "turns from +x to +y the short way"
         );
+    }
+
+    #[test]
+    fn an_arc_of_an_odd_angle_has_only_so_many_points() {
+        let shape = LineShape::ArcAngleAxis {
+            angle_deg: 1.0e300,
+            axis: DVec3::Z,
+        };
+        assert!(sample_line_shape(DVec3::X, DVec3::Y, &shape, 8).len() < 10_000);
+        assert!(sample_line_shape_evenly(DVec3::X, DVec3::Y, &shape, 8).len() < 10_000);
     }
 
     #[test]

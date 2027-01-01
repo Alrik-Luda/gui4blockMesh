@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use glam::DVec3;
 use mesh_model::{BlockMeshModel, ElementKey, ElementState, FaceId, FaceKind, LineShape, VertexId};
 
 use super::{ExportPlan, format};
@@ -26,13 +27,17 @@ pub(crate) fn collect_issues(model: &BlockMeshModel, plan: &ExportPlan) -> Vec<I
     super::non_conformal::check_couples(model, &mut issues);
     super::shared_edges::check_shared_edges(model, plan, &mut issues);
     super::block_checks::check_block_shapes(model, plan, &mut issues);
+    super::block_checks::check_shared_faces(plan, &mut issues);
     super::block_checks::check_points(model, plan, &mut issues);
     super::block_checks::check_sweep_faces(model, &mut issues);
     super::block_checks::check_two_dimensional(model, plan, &mut issues);
+    super::block_checks::check_cell_total(model, plan, &mut issues);
     super::grading_checks::check_grading_values(model, plan, &mut issues);
     super::grading_checks::check_steep_grading(model, plan, &mut issues);
     super::grading_checks::check_cell_size_jumps(model, plan, &mut issues);
     super::quality_checks::check_symmetry_planes(model, &mut issues);
+    super::quality_checks::check_wedges(model, &mut issues);
+    super::quality_checks::check_merge_pairs(model, &mut issues);
     super::quality_checks::check_aspect_ratio(model, plan, &mut issues);
     issues
 }
@@ -236,8 +241,11 @@ const TURN_BACK_COSINE: f64 = -0.866;
 
 /// The shapes of edges: what OpenFOAM 14's `arcEdge` stops on (a point on the
 /// edge's line, "lies on the line of edge"; an angle not above zero), arcs of a full turn or
-/// more, and splines whose points coincide or turn back on themselves.
+/// more, and splines whose points coincide or turn back on themselves; and a note on curves
+/// of no block, which blockMesh does not get (it would stop: "does not correspond to a block
+/// edge").
 fn check_edge_shapes(model: &BlockMeshModel, plan: &ExportPlan, issues: &mut Vec<Issue>) {
+    let block_edges = plan.block_edges(model);
     for (id, line) in model.iter_lines() {
         let (Some(start), Some(end)) = (model.vertex(line.start), model.vertex(line.end)) else {
             continue;
@@ -245,85 +253,76 @@ fn check_edge_shapes(model: &BlockMeshModel, plan: &ExportPlan, issues: &mut Vec
         if !plan.is_loop_writable(&[line.start, line.end]) {
             continue;
         }
-        let (p, q) = (start.world_position, end.world_position);
-        let name = format!("{}–{}", plan.label(line.start), plan.label(line.end));
-        let mut report = |severity, message: Message<ReportId>| {
-            push(
-                issues,
-                severity,
-                IssueKind::EdgeShape,
-                Some(ElementKey::Line(id)),
-                message,
-            );
+        let ends = (start.world_position, end.world_position);
+        let key = (line.start.min(line.end), line.start.max(line.end));
+        let is_written = match &line.shape {
+            LineShape::Straight => false,
+            LineShape::Spline(p) | LineShape::PolyLine(p) | LineShape::BSpline(p) => !p.is_empty(),
+            _ => true,
         };
-        match &line.shape {
-            LineShape::ArcThroughPoint(_) => {
-                if mesh_model::arc_geometry(p, q, &line.shape).is_none() {
-                    report(
-                        Severity::Error,
-                        Message::new(report::check::ARC_POINT_ON_LINE).with("name", name),
-                    );
-                }
-            }
-            LineShape::ArcAngleAxis { angle_deg, axis } => {
-                if angle_deg.is_nan() || *angle_deg <= 0.0 {
-                    report(
-                        Severity::Error,
-                        Message::new(report::check::ARC_ANGLE_NOT_POSITIVE)
-                            .with("name", name)
-                            .with("angle_deg", angle_deg),
-                    );
-                } else if axis.length() == 0.0 {
-                    report(
-                        Severity::Error,
-                        Message::new(report::check::ARC_ZERO_AXIS).with("name", name),
-                    );
-                } else if *angle_deg >= 360.0 {
-                    report(
-                        Severity::Warning,
-                        Message::new(report::check::ARC_FULL_TURN)
-                            .with("name", name)
-                            .with("angle_deg", angle_deg),
-                    );
-                } else if mesh_model::arc_geometry(p, q, &line.shape)
-                    .is_none_or(|arc| arc.radius <= p.distance(q) * 1e-9)
-                {
-                    report(
-                        Severity::Warning,
-                        Message::new(report::check::ARC_AXIS_ALONG_EDGE).with("name", name),
-                    );
-                }
-            }
-            LineShape::Spline(points)
-            | LineShape::PolyLine(points)
-            | LineShape::BSpline(points) => {
-                let mut knots = vec![p];
-                knots.extend_from_slice(points);
-                knots.push(q);
-                let scale = knots
-                    .windows(2)
-                    .map(|w| w[0].distance(w[1]))
-                    .fold(0.0, f64::max);
-                if knots
-                    .windows(2)
-                    .any(|w| w[0].distance(w[1]) <= scale * 1e-9)
-                {
-                    report(
-                        Severity::Warning,
-                        Message::new(report::check::CURVE_POINTS_COINCIDE).with("name", name),
-                    );
-                } else if knots.windows(3).any(|w| {
-                    let (a, b) = ((w[1] - w[0]).normalize(), (w[2] - w[1]).normalize());
-                    a.dot(b) < TURN_BACK_COSINE
-                }) {
-                    report(
-                        Severity::Warning,
-                        Message::new(report::check::CURVE_TURNS_BACK).with("name", name),
-                    );
-                }
-            }
-            _ => {}
+        let is_on_no_block = is_written && !block_edges.is_empty() && !block_edges.contains(&key);
+        let finding = if is_on_no_block {
+            Some((Severity::Note, report::check::CURVE_OF_NO_BLOCK))
+        } else {
+            shape_finding(ends, &line.shape)
+        };
+        let Some((severity, id_of_text)) = finding else {
+            continue;
+        };
+        let name = format!("{}–{}", plan.label(line.start), plan.label(line.end));
+        let mut message = Message::new(id_of_text).with("name", name);
+        if let LineShape::ArcAngleAxis { angle_deg, .. } = &line.shape {
+            message = message.with("angle_deg", angle_deg);
         }
+        let subject = Some(ElementKey::Line(id));
+        push(issues, severity, IssueKind::EdgeShape, subject, message);
+    }
+}
+
+/// What is wrong with the shape of an edge between two points, if anything is.
+fn shape_finding((p, q): (DVec3, DVec3), shape: &LineShape) -> Option<(Severity, ReportId)> {
+    match shape {
+        LineShape::ArcThroughPoint(_) => (mesh_model::arc_geometry(p, q, shape).is_none())
+            .then_some((Severity::Error, report::check::ARC_POINT_ON_LINE)),
+        LineShape::ArcAngleAxis { angle_deg, axis } => {
+            let is_flat = || {
+                mesh_model::arc_geometry(p, q, shape)
+                    .is_none_or(|arc| arc.radius <= p.distance(q) * 1e-9)
+            };
+            if angle_deg.is_nan() || *angle_deg <= 0.0 {
+                Some((Severity::Error, report::check::ARC_ANGLE_NOT_POSITIVE))
+            } else if axis.length() == 0.0 {
+                Some((Severity::Error, report::check::ARC_ZERO_AXIS))
+            } else if *angle_deg >= 360.0 {
+                Some((Severity::Warning, report::check::ARC_FULL_TURN))
+            } else if is_flat() {
+                Some((Severity::Warning, report::check::ARC_AXIS_ALONG_EDGE))
+            } else {
+                None
+            }
+        }
+        LineShape::Spline(points) | LineShape::PolyLine(points) | LineShape::BSpline(points) => {
+            let mut knots = vec![p];
+            knots.extend_from_slice(points);
+            knots.push(q);
+            let lengths = || knots.windows(2).map(|w| w[0].distance(w[1]));
+            let scale = lengths().fold(0.0, f64::max);
+            let turns_back = |w: &[DVec3]| {
+                let (a, b) = ((w[1] - w[0]).normalize(), (w[2] - w[1]).normalize());
+                a.dot(b) < TURN_BACK_COSINE
+            };
+            if scale == 0.0 {
+                // blockMesh divides by the length of the curve.
+                Some((Severity::Error, report::check::CURVE_IS_A_POINT))
+            } else if lengths().any(|length| length <= scale * 1e-9) {
+                Some((Severity::Warning, report::check::CURVE_POINTS_COINCIDE))
+            } else if knots.windows(3).any(turns_back) {
+                Some((Severity::Warning, report::check::CURVE_TURNS_BACK))
+            } else {
+                None
+            }
+        }
+        _ => None,
     }
 }
 
@@ -341,9 +340,10 @@ fn check_patches(model: &BlockMeshModel, plan: &ExportPlan, issues: &mut Vec<Iss
                 && plan.count_blocks_using_loop(&face.vertices) > 0
                 && face.vertices.len() >= 3;
             if !writable {
+                // It is left out, and the rest stands.
                 push(
                     issues,
-                    Severity::Error,
+                    Severity::Warning,
                     IssueKind::PatchFaceNotWritable,
                     Some(key.clone()),
                     Message::new(report::check::PATCH_FACE_NOT_WRITABLE)

@@ -2,6 +2,8 @@
 //! along its normal.
 
 use super::*;
+use crate::input::shortcuts::InputAction;
+use crate::selection::ElementKind;
 
 #[test]
 fn a_typed_local_y_move_takes_a_face_along_its_normal() {
@@ -22,7 +24,7 @@ fn a_typed_local_y_move_takes_a_face_along_its_normal() {
         .expect("an outer face");
     let normal = mesh_model::loop_normal(&corners).unwrap();
     let centre = corners.iter().sum::<DVec3>() / corners.len() as f64;
-    app.selection.replace(ElementKind::Face, &loop_ids);
+    app.pick.selection.replace(ElementKind::Face, &loop_ids);
     app.handle_action(InputAction::ToggleMoveTool, &ctx);
     assert!(app.is_action_enabled(InputAction::ToggleLocalFrame));
     app.handle_action(InputAction::ToggleLocalFrame, &ctx);
@@ -37,7 +39,6 @@ fn a_typed_local_y_move_takes_a_face_along_its_normal() {
         "pivot at the centre"
     );
 
-    app.transform.dialog.is_absolute = false;
     app.commit_dialog_value(1, "0.1");
     let moved = app
         .document()
@@ -53,7 +54,9 @@ fn a_typed_local_y_move_takes_a_face_along_its_normal() {
     );
 
     // Points alone give no frame: world coordinates.
-    app.selection.replace(ElementKind::Point, &[loop_ids[0]]);
+    app.pick
+        .selection
+        .replace(ElementKind::Point, &[loop_ids[0]]);
     assert!(!app.is_transform_local());
     assert_eq!(app.transform_axes(), glam::DMat3::IDENTITY);
 }

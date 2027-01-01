@@ -66,12 +66,6 @@ pub(super) fn meaning_of<T: Copy>(words: &[(T, &str)], word: &str) -> Option<T> 
     (words.iter().find(|(_, known)| *known == word)).map(|(value, _)| *value)
 }
 
-/// Writes parts by kind, and one alone by its step's number and points.
-pub(super) trait PartWriter {
-    fn list(&self, parts: &[Part]) -> String;
-    fn single(&self, part: Part) -> String;
-}
-
 impl Writer<'_> {
     fn plain(&self, value: &StepValue) -> String {
         self.step_value(value, 1.0, 1.0)
@@ -81,9 +75,9 @@ impl Writer<'_> {
         self.step_value(value, self.factor, self.ratio)
     }
 
-    pub(super) fn axis(&self, axis: &StepAxis, parts: &dyn PartWriter) -> String {
+    pub(super) fn axis(&self, axis: &StepAxis) -> String {
         let edge = (axis.edge).map_or_else(String::new, |edge| {
-            format!("edge {} ", parts.single(Part::Line(edge)))
+            format!("edge {} ", self.single(Part::Line(edge)))
         });
         let edge = match &axis.reference {
             Some(name) => format!("reference {name} "),
@@ -94,7 +88,7 @@ impl Writer<'_> {
     }
 
     /// The line of `build`, the step `step`, after its number.
-    pub(super) fn build(&self, build: &Build, step: &Step, parts: &dyn PartWriter) -> String {
+    pub(super) fn build(&self, build: &Build, step: &Step) -> String {
         let or = |value: &Option<StepValue>, word: &str, text: &dyn Fn(&StepValue) -> String| {
             value.as_ref().map_or_else(|| word.to_string(), text)
         };
@@ -111,8 +105,8 @@ impl Writer<'_> {
                 self.plain(segments),
                 or(angle, "full", &|v| self.plain(v)),
                 self.plain(cells),
-                self.axis(axis, parts),
-                parts.list(picked)
+                self.axis(axis),
+                self.list(picked)
             ),
             Build::Pattern { picked, kind, join } => {
                 let mut line = match kind {
@@ -121,7 +115,7 @@ impl Writer<'_> {
                         removes_original,
                     } => {
                         let alone = if *removes_original { " alone" } else { "" };
-                        format!("mirror {}{alone}", self.axis(plane, parts))
+                        format!("mirror {}{alone}", self.axis(plane))
                     }
                     PatternKind::Linear {
                         direction,
@@ -141,13 +135,13 @@ impl Writer<'_> {
                         "polar copies {} angle {} {}",
                         self.plain(copies),
                         or(angle, "full", &|v| self.plain(v)),
-                        self.axis(axis, parts)
+                        self.axis(axis)
                     ),
                 };
                 if let Some(join) = join {
                     let _ = write!(line, " join {}", word_of(&JOIN_WORDS, join));
                 }
-                line + &parts.list(picked)
+                line + &self.list(picked)
             }
             Build::Subdivide {
                 edge,
@@ -156,14 +150,14 @@ impl Writer<'_> {
                 fraction,
             } => format!(
                 "subdivide {} from {} cuts {} at {}",
-                parts.single(Part::Line(*edge)),
+                self.single(Part::Line(*edge)),
                 self.name(*from),
                 self.plain(cuts),
                 self.plain(fraction)
             ),
             Build::Split { plane, name, pair } => format!(
                 "split {} pair {} name {name}",
-                self.axis(plane, parts),
+                self.axis(plane),
                 word_of(&PAIR_WORDS, pair)
             ),
             Build::Template {
@@ -187,8 +181,8 @@ impl Writer<'_> {
             }
             Build::Join { blocks: [a, b] } => format!(
                 "join {} {}",
-                parts.single(Part::Block(*a)),
-                parts.single(Part::Block(*b))
+                self.single(Part::Block(*a)),
+                self.single(Part::Block(*b))
             ),
             Build::Merge { picked, into } => {
                 let into = match into {
@@ -197,14 +191,16 @@ impl Writer<'_> {
                     MergeInto::At(at) => format!("at {}", self.position(at)),
                     MergeInto::Closer(distance) => format!("closer {}", self.length(distance)),
                 };
-                format!("merge {into}{}", parts.list(picked))
+                format!("merge {into}{}", self.list(picked))
             }
         };
         if !step.made.points.is_empty() {
             line.push_str(" made");
         }
-        for point in &step.made.points {
-            let from: Vec<&str> = point.from.iter().map(|id| self.name(*id)).collect();
+        for point in self.names.points_of(step) {
+            let mut from = point.from.clone();
+            from.sort_by_key(|id| self.names.rank(*id));
+            let from: Vec<&str> = from.iter().map(|id| self.name(*id)).collect();
             let index = match point.index {
                 index if from.is_empty() => format!("@{index}"),
                 0 => String::new(),

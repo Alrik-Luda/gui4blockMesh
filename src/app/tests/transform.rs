@@ -1,6 +1,8 @@
 //! The move tool: drags, locks, the pivot, the tool dialog, snapping and stacks.
 
 use super::*;
+use crate::input::shortcuts::InputAction;
+use crate::selection::ElementKind;
 use text_src::Message;
 
 #[test]
@@ -30,14 +32,19 @@ fn a_move_drag_follows_the_cursor_in_the_view_plane_and_is_one_undo_step() {
         (on_screen - egui::vec2(60.0, -20.0)).length() < 0.5,
         "the point follows the cursor: {on_screen:?}"
     );
-    let camera = app.panes.main();
+    let camera = app.view.panes.main();
     assert!(
         (camera.world_to_view(moved).z - camera.world_to_view(start).z).abs() < 1e-9,
         "no movement in depth"
     );
     assert_eq!(
-        app.history.labels().last().map(Message::resolve).as_deref(),
-        Some("Move points")
+        app.history
+            .edits
+            .labels()
+            .last()
+            .map(Message::resolve)
+            .as_deref(),
+        Some("Move 1 point")
     );
     assert!(app.is_modified());
     tap_and_wait(&ctx, &mut app, 300, egui::Key::Z, egui::Modifiers::COMMAND);
@@ -96,7 +103,11 @@ fn x_locks_the_move_to_the_x_axis_and_esc_cancels_a_drag_then_leaves_the_tool() 
         vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)],
     );
     assert_eq!(position_of(&app, id), moved, "Esc takes the drag back");
-    assert_eq!(app.mouse_tool, MouseTool::Move, "and stays in the tool");
+    assert_eq!(
+        app.pick.mouse_tool,
+        MouseTool::Move,
+        "and stays in the tool"
+    );
     run_frame_with(&ctx, &mut app, 206, vec![press(false)]);
     assert_eq!(position_of(&app, id), moved);
     run_frame_with(
@@ -105,7 +116,7 @@ fn x_locks_the_move_to_the_x_axis_and_esc_cancels_a_drag_then_leaves_the_tool() 
         207,
         vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)],
     );
-    assert_eq!(app.mouse_tool, MouseTool::Select);
+    assert_eq!(app.pick.mouse_tool, MouseTool::Select);
     assert_eq!(
         app.transform.constraint,
         crate::editing::TransformConstraint::Free,
@@ -123,16 +134,16 @@ fn the_dialog_moves_by_a_delta_or_to_a_position_in_the_dictionary_units() {
     );
     app.commit_dialog_value(0, "2");
     assert!((position_of(&app, id) - (start + DVec3::X * 0.002)).length() < 1e-12);
-    app.transform.dialog.is_absolute = true;
+    app.transform.dialog.goes_to_place[1] = true;
     app.commit_dialog_value(1, "7,5");
     assert!((position_of(&app, id).y - 0.0075).abs() < 1e-12);
-    let labels = app.history.labels();
+    let labels = app.history.edits.labels();
     assert_eq!(
         labels[labels.len() - 2..]
             .iter()
             .map(Message::resolve)
             .collect::<Vec<_>>(),
-        ["Move points", "Move points"]
+        ["Move 1 point", "Edit step 1"]
     );
 
     run_frames_from(&ctx, &mut app, 20, 2);
@@ -144,7 +155,7 @@ fn the_dialog_moves_by_a_delta_or_to_a_position_in_the_dictionary_units() {
     );
     run_frames_from(&ctx, &mut app, 23, 1);
     assert!(
-        ctx.memory(|m| m.has_focus(crate::app::tool_dialog::field_id(0))),
+        ctx.memory(|m| m.has_focus(app.transform.dialog.total_fields[0])),
         "Tab enters the dialog at x"
     );
     run_frame_with(
@@ -154,9 +165,9 @@ fn the_dialog_moves_by_a_delta_or_to_a_position_in_the_dictionary_units() {
         vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)],
     );
     run_frames_from(&ctx, &mut app, 25, 1);
-    assert!(!ctx.memory(|m| m.has_focus(crate::app::tool_dialog::field_id(0))));
+    assert!(!ctx.memory(|m| m.has_focus(app.transform.dialog.total_fields[0])));
     assert_eq!(
-        app.mouse_tool,
+        app.pick.mouse_tool,
         MouseTool::Move,
         "the first Esc only leaves the dialog"
     );
@@ -207,7 +218,6 @@ fn a_placed_pivot_moves_nothing_and_resets_when_the_selection_changes() {
         12,
         vec![key_press(egui::Key::P, egui::Modifiers::NONE)],
     );
-    app.transform.dialog.is_absolute = false;
     app.commit_dialog_value(0, "1");
     assert!(
         (app.transform_pivot().unwrap().x - (midpoint.x + 0.001)).abs() < 1e-12,
@@ -274,21 +284,26 @@ fn ctrl_snaps_a_point_exactly_onto_another_and_the_stack_opens_a_disc() {
         run_frame_with(&ctx, &mut app, frame, vec![egui::Event::PointerMoved(ring)]);
         frame += 1;
     }
-    assert!(app.stack_disc.open.is_none(), "not before 0.8 s");
+    assert!(app.pick.stack_disc.open.is_none(), "not before 0.8 s");
     for _ in 0..12 {
         run_frame_with(&ctx, &mut app, frame, vec![egui::Event::PointerMoved(ring)]);
         frame += 1;
     }
-    let open = app.stack_disc.open.clone().expect("the disc opens");
+    let open = app.pick.stack_disc.open.clone().expect("the disc opens");
     let second = open.member_position(1);
     click(&ctx, &mut app, frame, second);
     assert_eq!(
-        app.selection.points().iter().copied().collect::<Vec<_>>(),
+        app.pick
+            .selection
+            .points()
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
         [moving.max(target)],
         "the clicked member is selected"
     );
     assert!(
-        app.stack_disc.open.is_none(),
+        app.pick.stack_disc.open.is_none(),
         "a plain click closes the disc"
     );
 }
@@ -313,7 +328,7 @@ fn with_an_axis_lock_ctrl_snaps_to_the_grid_of_that_axis() {
         egui::Modifiers::COMMAND,
     );
     let moved = position_of(&app, id);
-    let step = app.grid_step_at(app.panes.main(), start);
+    let step = app.grid_step_at(app.view.panes.main(), start);
     assert!(moved.x != start.x);
     assert!(
         crate::editing::snap::is_multiple_of(moved.x, step),
@@ -356,133 +371,6 @@ fn while_the_pivot_is_edited_only_move_is_open_to_it() {
 }
 
 #[test]
-fn with_typed_values_waiting_for_apply_a_move_waits_and_applies_as_one_step() {
-    let ctx = egui::Context::default();
-    let mut app = app_with_open_fixture(&ctx);
-    let problem = app
-        .session
-        .update_editing_preferences(|p| p.applies_typed_at_once = false);
-    assert!(problem.is_none());
-    let points: Vec<Vec<mesh_model::VertexId>> = app.scene.elements_of(ElementKind::Point);
-    app.select_explicitly(ElementKind::Point, &points[..1]);
-    app.handle_action(InputAction::ToggleMoveTool, &ctx);
-    run_frames_from(&ctx, &mut app, 10, 3);
-    let id = points[0][0];
-    let before = app
-        .document()
-        .unwrap()
-        .model
-        .vertex(id)
-        .unwrap()
-        .world_position;
-    let steps = app.history.labels().len();
-    // Typed into x and y, as Tab would leave them.
-    app.transform.dialog.pending = [Some("2".into()), Some("3".into()), None];
-    app.transform.dialog.pending_for = Some(crate::viewport::gizmos::transform::GizmoKind::Move);
-    run_frames_from(&ctx, &mut app, 13, 3);
-    assert_eq!(
-        app.document()
-            .unwrap()
-            .model
-            .vertex(id)
-            .unwrap()
-            .world_position,
-        before,
-        "nothing moves before Apply"
-    );
-    app.apply_pending_dialog_values();
-    let factor = app.metres_per_unit();
-    let after = app
-        .document()
-        .unwrap()
-        .model
-        .vertex(id)
-        .unwrap()
-        .world_position;
-    assert!((after - before - DVec3::new(2.0, 3.0, 0.0) * factor).length() < 1e-12);
-    assert_eq!(app.history.labels().len(), steps + 1, "one step to undo");
-    assert!(app.transform.dialog.pending.iter().all(Option::is_none));
-}
-
-#[test]
-fn tab_after_the_last_field_reaches_apply_and_enter_applies() {
-    let ctx = egui::Context::default();
-    let mut app = app_with_open_fixture(&ctx);
-    let _ = app
-        .session
-        .update_editing_preferences(|p| p.applies_typed_at_once = false);
-    let points: Vec<Vec<mesh_model::VertexId>> = app.scene.elements_of(ElementKind::Point);
-    app.select_explicitly(ElementKind::Point, &points[..1]);
-    app.handle_action(InputAction::ToggleMoveTool, &ctx);
-    run_frames_from(&ctx, &mut app, 10, 3);
-    let id = points[0][0];
-    let before = app
-        .document()
-        .unwrap()
-        .model
-        .vertex(id)
-        .unwrap()
-        .world_position;
-    let mut frame = 13;
-    let mut step = |app: &mut ViewportApp, events: Vec<egui::Event>| {
-        run_frame_with(&ctx, app, frame, events);
-        frame += 1;
-        run_frame_with(&ctx, app, frame, vec![]);
-        frame += 1;
-    };
-    // Tab into the dialog, then: 2, Tab, 3, Tab, Tab past z.
-    step(
-        &mut app,
-        vec![key_press(egui::Key::Tab, egui::Modifiers::NONE)],
-    );
-    for events in [
-        vec![
-            egui::Event::Text("2".into()),
-            key_press(egui::Key::Tab, egui::Modifiers::NONE),
-        ],
-        vec![
-            egui::Event::Text("3".into()),
-            key_press(egui::Key::Tab, egui::Modifiers::NONE),
-        ],
-        vec![key_press(egui::Key::Tab, egui::Modifiers::NONE)],
-    ] {
-        step(&mut app, events);
-    }
-    assert_eq!(
-        app.document()
-            .unwrap()
-            .model
-            .vertex(id)
-            .unwrap()
-            .world_position,
-        before,
-        "nothing moved yet"
-    );
-    let apply = app.transform.dialog.apply_id;
-    assert!(
-        apply.is_some() && ctx.memory(|m| m.focused()) == apply,
-        "Apply has the focus"
-    );
-    step(
-        &mut app,
-        vec![key_press(egui::Key::Enter, egui::Modifiers::NONE)],
-    );
-    let factor = app.metres_per_unit();
-    let after = app
-        .document()
-        .unwrap()
-        .model
-        .vertex(id)
-        .unwrap()
-        .world_position;
-    assert!(
-        (after - before - DVec3::new(2.0, 3.0, 0.0) * factor).length() < 1e-9,
-        "moved by (2, 3, 0): {:?}",
-        (after - before) / factor
-    );
-}
-
-#[test]
 fn tab_goes_from_field_to_field_and_applies_each_at_once() {
     let ctx = egui::Context::default();
     let mut app = app_with_open_fixture(&ctx);
@@ -504,6 +392,9 @@ fn tab_goes_from_field_to_field_and_applies_each_at_once() {
         run_frame_with(&ctx, app, frame + 1, vec![]);
         frame += 2;
     };
+    let has_focus = |app: &ViewportApp, field: usize| {
+        ctx.memory(|m| m.has_focus(app.transform.dialog.total_fields[field]))
+    };
     step(
         &mut app,
         vec![key_press(egui::Key::Tab, egui::Modifiers::NONE)],
@@ -515,10 +406,7 @@ fn tab_goes_from_field_to_field_and_applies_each_at_once() {
             key_press(egui::Key::Tab, egui::Modifiers::NONE),
         ],
     );
-    assert!(
-        ctx.memory(|m| m.has_focus(crate::app::tool_dialog::field_id(1))),
-        "Tab from x goes to y, not further"
-    );
+    assert!(has_focus(&app, 1), "Tab from x goes to y, not further");
     step(
         &mut app,
         vec![
@@ -526,7 +414,7 @@ fn tab_goes_from_field_to_field_and_applies_each_at_once() {
             key_press(egui::Key::Tab, egui::Modifiers::NONE),
         ],
     );
-    assert!(ctx.memory(|m| m.has_focus(crate::app::tool_dialog::field_id(2))));
+    assert!(has_focus(&app, 2));
     let factor = app.metres_per_unit();
     let after = app
         .document()

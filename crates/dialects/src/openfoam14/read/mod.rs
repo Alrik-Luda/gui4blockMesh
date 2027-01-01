@@ -6,9 +6,11 @@
 //! lines, then blocks (which create their missing lines and faces), then face kinds, then
 //! patches. Problems never abort the import: the offending entry is skipped and reported.
 
+mod boundary;
 mod coupled;
 mod items;
 
+use crate::openfoam14::read::items::parse_faces;
 pub(super) use coupled::read_transform as read_transform_of;
 pub(super) use items::entry_text;
 
@@ -17,13 +19,12 @@ use std::collections::{BTreeMap, HashMap};
 use foam_dict::{Dict, IncludeResolver, Value};
 use mesh_model::compose::{commands_to_add_closed_block, commands_to_add_closed_face};
 use mesh_model::{
-    Block, BlockMeshModel, DefaultPatch, FaceId, FaceKind, HEX_FACE_CORNERS, History, Line,
-    LineShape, ModelCommand, Patch, Scaling, Settings, Vertex, VertexId,
+    Block, BlockMeshModel, FaceKind, History, Line, LineShape, ModelCommand, Scaling, Settings,
+    Vertex, VertexId,
 };
 
 use self::items::{
-    ParsedBlock, ParsedPatch, PatchFace, Ref, list_items, parse_blocks, parse_boundary,
-    parse_edges, parse_faces, parse_geometry, parse_legacy_patches, parse_vertices, patch_type_of,
+    ParsedBlock, Ref, list_items, parse_blocks, parse_edges, parse_geometry, parse_vertices,
 };
 use super::LOOSE_GEOMETRY_MARKER;
 use super::format::metres_per_unit;
@@ -68,10 +69,7 @@ pub(super) fn read_dictionary(
     }
     importer.read_all(&resolved.dict, text)?;
     importer.read_non_conformal(includes);
-    let Importer {
-        mut model, issues, ..
-    } = importer;
-    model.mark_exported();
+    let Importer { model, issues, .. } = importer;
     // The comments that keep loose geometry are read, not dropped.
     let n_markers = text
         .lines()
@@ -196,6 +194,22 @@ fn loop_of(raw: &[VertexId]) -> Vec<VertexId> {
     loop_ids
 }
 
+/// The points listed in `(3 7 8 9)`.
+fn points_in_brackets(text: &str) -> Option<Vec<Ref>> {
+    let inner = text.strip_prefix('(')?.strip_suffix(')')?;
+    Some(inner.split_whitespace().map(Ref::of_token).collect())
+}
+
+/// An entry of `edges` or `faces` as the values it is made of; none if it cannot be read.
+fn items_of(entry: &str) -> Vec<Value> {
+    let parsed = foam_dict::parse(&format!("entry ({entry});"));
+    let values = parsed.ok().and_then(|output| {
+        let list = output.dict.find_values("entry")?.first()?.as_list()?;
+        Some(list.to_vec())
+    });
+    values.unwrap_or_default()
+}
+
 /// State while building the model.
 struct Importer {
     model: BlockMeshModel,
@@ -278,52 +292,9 @@ impl Importer {
 
     /// Reads every section of the dictionary; `text` is the file as written.
     fn read_all(&mut self, dict: &Dict, text: &str) -> Result<(), ImportError> {
-        let mut passthrough_entries = Vec::new();
-        let used_names = macro_names_used(text);
         // The raw dictionary, nothing resolved: where the variables and expressions are.
         let raw = foam_dict::parse(text).ok().map(|output| output.dict);
-        let marked = super::variables::marked_variables(text);
-        let variables = raw
-            .as_ref()
-            .map(|raw| {
-                super::variables::read_variables(
-                    raw,
-                    &|keyword| KNOWN_KEYWORDS.contains(&keyword),
-                    &|keyword| used_names.contains(keyword) || marked.contains(keyword),
-                )
-            })
-            .unwrap_or_default();
-        let mut variable_names: Vec<&str> = Vec::new();
-        for entry in &dict.entries {
-            if let Some(keyword) = entry.keyword() {
-                if KNOWN_KEYWORDS.contains(&keyword)
-                    || variables.iter().any(|v| v.name == keyword)
-                    || keyword.starts_with(super::variables::GENERATED_PREFIX)
-                {
-                    continue;
-                }
-                if used_names.contains(keyword) {
-                    // Only used by macros, which are evaluated: an export writes plain
-                    // numbers, so nothing would refer to the variable any more.
-                    variable_names.push(keyword);
-                } else {
-                    self.report(
-                        Severity::Note,
-                        Message::new(report::import::ENTRY_KEPT).with("keyword", keyword),
-                    );
-                    passthrough_entries.push(items::entry_text(entry));
-                }
-            }
-        }
-        if !variable_names.is_empty() || UNKEPT_DIRECTIVES.iter().any(|d| text.contains(d)) {
-            self.report(Severity::Warning, parametric_warning(&variable_names));
-        }
-        if text.contains("#eval") || text.contains("${{") {
-            self.report(
-                Severity::Warning,
-                Message::new(report::import::EVAL_EVALUATED),
-            );
-        }
+        let (variables, passthrough_entries) = self.read_unknown_entries(dict, raw.as_ref(), text);
         let mut settings = Settings {
             scaling: self.read_scaling(dict)?,
             passthrough_entries,
@@ -350,51 +321,9 @@ impl Importer {
         self.read_faces(dict);
         self.read_patches(dict);
         self.read_loose_geometry(text);
-        let mut findings = Vec::new();
-        let kept = super::relation_comments::read(
-            text,
-            &self.model,
-            &|label| self.vertex(&Ref::of_token(label)),
-            self.factor,
-            &mut findings,
-        );
-        self.issues.extend(findings);
-        if !(kept.relations.is_empty() && kept.locks.is_empty()) {
-            self.report(
-                Severity::Note,
-                Message::new(report::import::RELATIONS_READ)
-                    .with_text(
-                        "relations",
-                        Message::new(report::count::RELATIONS).with("n", kept.relations.len()),
-                    )
-                    .with_text(
-                        "locks",
-                        Message::new(report::count::LOCKS).with("n", kept.locks.len()),
-                    ),
-            );
-        }
-        settings.relations = kept.relations;
-        settings.locks = kept.locks;
-        settings.references = kept.references;
+        self.read_relations(&mut settings, text);
         if let Some(raw) = &raw {
             self.read_variables(&mut settings, raw, variables);
-        }
-        let anchors: Vec<ModelCommand> = kept
-            .anchored
-            .iter()
-            .filter_map(|id| {
-                let vertex = self.model.vertex(*id)?.clone();
-                Some(ModelCommand::set_vertex(
-                    *id,
-                    Vertex {
-                        is_anchored: true,
-                        ..vertex
-                    },
-                ))
-            })
-            .collect();
-        if !anchors.is_empty() {
-            self.run(Message::new(status::step::IMPORT_ANCHORS), anchors);
         }
         settings.default_patch = self.read_default_patch(dict);
         settings.merge_patch_pairs = self.read_merge_pairs(dict);
@@ -406,6 +335,92 @@ impl Importer {
             vec![ModelCommand::set_settings(settings)],
         );
         Ok(())
+    }
+
+    /// The entries blockMesh does not know: variables, which are kept as such, and others,
+    /// which are kept as written. Reports what an export cannot write back.
+    fn read_unknown_entries(
+        &mut self,
+        dict: &Dict,
+        raw: Option<&Dict>,
+        text: &str,
+    ) -> (Vec<mesh_model::Variable>, Vec<String>) {
+        let used_names = macro_names_used(text);
+        let marked = super::variables::marked_variables(text);
+        let variables = raw.map_or_else(Vec::new, |raw| {
+            super::variables::read_variables(
+                raw,
+                &|keyword| KNOWN_KEYWORDS.contains(&keyword),
+                &|keyword| used_names.contains(keyword) || marked.contains(keyword),
+            )
+        });
+        let is_known = |keyword: &str| {
+            KNOWN_KEYWORDS.contains(&keyword)
+                || variables.iter().any(|v| v.name == keyword)
+                || keyword.starts_with(super::variables::GENERATED_PREFIX)
+        };
+        let (mut unkept_names, mut kept) = (Vec::new(), Vec::new());
+        for entry in &dict.entries {
+            let Some(keyword) = entry.keyword().filter(|keyword| !is_known(keyword)) else {
+                continue;
+            };
+            if used_names.contains(keyword) {
+                // Only used by macros, which are evaluated: an export writes plain
+                // numbers, so nothing would refer to the variable any more.
+                unkept_names.push(keyword);
+            } else {
+                let note = Message::new(report::import::ENTRY_KEPT).with("keyword", keyword);
+                self.report(Severity::Note, note);
+                kept.push(items::entry_text(entry));
+            }
+        }
+        if !unkept_names.is_empty() || UNKEPT_DIRECTIVES.iter().any(|d| text.contains(d)) {
+            self.report(Severity::Warning, parametric_warning(&unkept_names));
+        }
+        if text.contains("#eval") || text.contains("${{") {
+            let evaluated = Message::new(report::import::EVAL_EVALUATED);
+            self.report(Severity::Warning, evaluated);
+        }
+        (variables, kept)
+    }
+
+    /// Reads the relations, locks and reference geometry kept in the comments into the
+    /// settings, and marks the anchored points.
+    fn read_relations(&mut self, settings: &mut Settings, text: &str) {
+        let mut findings = Vec::new();
+        let kept = super::relation_comments::read(
+            text,
+            &self.model,
+            &|label| self.vertex(&Ref::of_token(label)),
+            self.factor,
+            &mut findings,
+        );
+        self.issues.extend(findings);
+        if !(kept.relations.is_empty() && kept.locks.is_empty()) {
+            let relations = Message::new(report::count::RELATIONS).with("n", kept.relations.len());
+            let locks = Message::new(report::count::LOCKS).with("n", kept.locks.len());
+            self.report(
+                Severity::Note,
+                Message::new(report::import::RELATIONS_READ)
+                    .with_text("relations", relations)
+                    .with_text("locks", locks),
+            );
+        }
+        settings.relations = kept.relations;
+        settings.locks = kept.locks;
+        settings.references = kept.references;
+        let anchors: Vec<ModelCommand> = (kept.anchored.iter())
+            .filter_map(|id| {
+                let anchored = Vertex {
+                    is_anchored: true,
+                    ..self.model.vertex(*id)?.clone()
+                };
+                Some(ModelCommand::set_vertex(*id, anchored))
+            })
+            .collect();
+        if !anchors.is_empty() {
+            self.run(Message::new(status::step::IMPORT_ANCHORS), anchors);
+        }
     }
 
     /// Reads `createNonConformalCouplesDict` beside the dictionary, if there is one,
@@ -436,78 +451,91 @@ impl Importer {
     }
 
     /// The loose edges and faces kept in marked comments (`// gui4blockMesh loose-edge
-    /// (3 7)`, `// gui4blockMesh loose-face (3 7 8 9)`): each comes back as a straight line
-    /// or a plain face unless the model has it already; a note says how many.
+    /// (3 7)`, `// gui4blockMesh loose-face (3 7 8 9)`, or with an entry as `edges` and
+    /// `faces` have them): each comes back unless the model has it already; a note says how
+    /// many.
     fn read_loose_geometry(&mut self, text: &str) {
+        let count =
+            |model: &BlockMeshModel| (model.iter_lines().count(), model.iter_faces().count());
+        let before = count(&self.model);
         let (mut n_edges, mut n_faces) = (0usize, 0usize);
         for line in text.lines() {
             let Some(rest) = line.trim().strip_prefix(LOOSE_GEOMETRY_MARKER) else {
                 continue;
             };
             let rest = rest.trim_start();
-            let (is_face, list) = if let Some(list) = rest.strip_prefix("loose-edge") {
-                (false, list)
-            } else if let Some(list) = rest.strip_prefix("loose-face") {
-                (true, list)
-            } else {
-                continue;
-            };
-            let inner = list
-                .trim()
-                .strip_prefix('(')
-                .and_then(|inside| inside.strip_suffix(')'));
-            let references: Option<Vec<Ref>> =
-                inner.map(|inside| inside.split_whitespace().map(Ref::of_token).collect());
-            let Some(ids) = references.and_then(|r| self.vertices_of(&r)) else {
-                self.report(
-                    Severity::Warning,
-                    Message::new(report::import::COMMENT_POINT_MISSING).with("line", line.trim()),
-                );
-                continue;
-            };
-            if is_face {
-                if !(3..=4).contains(&ids.len()) || self.model.find_face_by_loop(&ids).is_some() {
-                    continue;
-                }
-                let commands = commands_to_add_closed_face(&mut self.model, &ids, FaceKind::Plain);
-                if self.run(Message::new(status::step::IMPORT_LOOSE_FACE), commands) {
-                    n_faces += 1;
-                }
-            } else {
-                let [start, end] = ids[..] else {
-                    continue;
-                };
-                if start == end || self.model.find_line_between(start, end).is_some() {
-                    continue;
-                }
-                let id = self.model.allocate_line_id();
-                let line = Line {
-                    start,
-                    end,
-                    shape: LineShape::Straight,
-                };
-                if self.run(
-                    Message::new(status::step::IMPORT_LOOSE_EDGE),
-                    vec![ModelCommand::add_line(id, line)],
-                ) {
-                    n_edges += 1;
-                }
+            if let Some(entry) = rest.strip_prefix("loose-edge") {
+                n_edges += usize::from(self.read_loose_edge(entry.trim(), line.trim()));
+            } else if let Some(entry) = rest.strip_prefix("loose-face") {
+                n_faces += usize::from(self.read_loose_face(entry.trim(), line.trim()));
             }
         }
-        if n_edges + n_faces > 0 {
+        if count(&self.model) != before {
+            let edges = Message::new(report::count::LOOSE_EDGES).with("n", n_edges);
+            let faces = Message::new(report::count::LOOSE_FACES).with("n", n_faces);
             self.report(
                 Severity::Note,
                 Message::new(report::import::LOOSE_GEOMETRY_READ)
-                    .with_text(
-                        "loose_edges",
-                        Message::new(report::count::LOOSE_EDGES).with("n", n_edges),
-                    )
-                    .with_text(
-                        "loose_faces",
-                        Message::new(report::count::LOOSE_FACES).with("n", n_faces),
-                    ),
+                    .with_text("loose_edges", edges)
+                    .with_text("loose_faces", faces),
             );
         }
+    }
+
+    /// The points of a loose edge or face; a warning about its comment `line` if one is gone.
+    fn loose_points(&mut self, points: Option<Vec<Ref>>, line: &str) -> Option<Vec<VertexId>> {
+        let ids = points.and_then(|points| self.vertices_of(&points));
+        if ids.is_none() {
+            let missing = Message::new(report::import::COMMENT_POINT_MISSING).with("line", line);
+            self.report(Severity::Warning, missing);
+        }
+        ids
+    }
+
+    /// Reads the loose edge `entry` of the comment `line`; true if the model has it only now.
+    fn read_loose_edge(&mut self, entry: &str, line: &str) -> bool {
+        let (points, shape) = if entry.starts_with('(') {
+            (points_in_brackets(entry), LineShape::Straight)
+        } else {
+            let items = items_of(entry);
+            let parsed = parse_edges(&items, self.factor, &mut Vec::new());
+            match parsed.into_iter().next() {
+                Some(edge) => (Some(vec![edge.start, edge.end]), edge.shape),
+                None => (None, LineShape::Straight),
+            }
+        };
+        let points = self.loose_points(points, line).unwrap_or_default();
+        let [start, end] = points[..] else {
+            return false;
+        };
+        if start == end || self.model.find_line_between(start, end).is_some() {
+            return false;
+        }
+        let id = self.model.allocate_line_id();
+        let added = ModelCommand::add_line(id, Line { start, end, shape });
+        self.run(Message::new(status::step::IMPORT_LOOSE_EDGE), vec![added])
+    }
+
+    /// Reads the loose face `entry` of the comment `line`; true if the model has it only now.
+    fn read_loose_face(&mut self, entry: &str, line: &str) -> bool {
+        let (points, kind) = if entry.starts_with('(') {
+            (points_in_brackets(entry), FaceKind::Plain)
+        } else {
+            let parsed = parse_faces(&items_of(entry), &mut Vec::new());
+            match parsed.into_iter().next() {
+                Some(face) => (Some(face.corners), face.kind),
+                None => (None, FaceKind::Plain),
+            }
+        };
+        let Some(ids) = self.loose_points(points, line) else {
+            return false;
+        };
+        let ids = loop_of(&ids);
+        if !(3..=4).contains(&ids.len()) || self.model.find_face_by_loop(&ids).is_some() {
+            return false;
+        }
+        let commands = commands_to_add_closed_face(&mut self.model, &ids, kind);
+        self.run(Message::new(status::step::IMPORT_LOOSE_FACE), commands)
     }
 
     /// `units`, `scale` or `convertToMeters`; sets the factor to metres per unit.
@@ -719,234 +747,5 @@ impl Importer {
 
     fn block_corners_of(&self, block: &ParsedBlock) -> Option<[VertexId; 8]> {
         self.vertices_of(&block.corners)?.try_into().ok()
-    }
-
-    fn read_faces(&mut self, dict: &Dict) {
-        let Some(values) = dict.find_values("faces") else {
-            return;
-        };
-        let mut problems = Vec::new();
-        let items = list_items(values, &mut problems, "faces");
-        let faces = parse_faces(items, &mut problems);
-        self.report_all(problems);
-        for face in faces {
-            let Some(raw) = self.vertices_of(&face.corners) else {
-                self.report(
-                    Severity::Error,
-                    Message::new(report::import::FACE_POINT_MISSING),
-                );
-                continue;
-            };
-            let loop_ids = loop_of(&raw);
-            if loop_ids.len() < 3 {
-                self.report(
-                    Severity::Warning,
-                    Message::new(report::import::FACE_DEGENERATE),
-                );
-                continue;
-            }
-            let loop_ids = if matches!(face.kind, FaceKind::Sweep(_)) {
-                // For `sweep` the order is part of the meaning; it is never reordered.
-                loop_ids
-            } else {
-                self.block_face_order(loop_ids, Message::new(report::import::CROSSED_FACES_ENTRY))
-            };
-            self.set_face_kind(&loop_ids, face.kind);
-        }
-    }
-
-    /// A loop as an existing face orders it, if the loop lists that face's four corners in a
-    /// crossed order (for example `0 1 3 2` for the face `0 1 2 3`).
-    ///
-    /// blockMesh matches faces by their set of points, so such a loop means the same face; the
-    /// model keeps faces as loops, so the face's own order is used and a note is reported.
-    /// Loops that already match a face, or match none by their points, are returned unchanged.
-    fn block_face_order(
-        &mut self,
-        loop_ids: Vec<VertexId>,
-        note: Message<ReportId>,
-    ) -> Vec<VertexId> {
-        if loop_ids.len() != 4 || self.model.find_face_by_loop(&loop_ids).is_some() {
-            return loop_ids;
-        }
-        let mut wanted = loop_ids.clone();
-        wanted.sort_unstable();
-        let found = self.model.iter_faces().find_map(|(_, face)| {
-            let mut corners = face.vertices.clone();
-            corners.sort_unstable();
-            (corners == wanted).then(|| face.vertices.clone())
-        });
-        match found {
-            Some(ordered) => {
-                self.report(Severity::Note, note);
-                ordered
-            }
-            None => loop_ids,
-        }
-    }
-
-    /// Gives the face with this loop its kind, creating the face if no block made it.
-    ///
-    /// The loop keeps the order the file gives: for a `sweep` face the start point and the
-    /// direction decide how the face is interpolated, so the block's own order is not enough.
-    fn set_face_kind(&mut self, loop_ids: &[VertexId], kind: FaceKind) {
-        match self.model.find_face_by_loop(loop_ids) {
-            Some(id) => {
-                let Some(mut face) = self.model.face(id).cloned() else {
-                    return;
-                };
-                face.kind = kind;
-                if loop_ids.len() == 4 {
-                    face.vertices = loop_ids.to_vec();
-                }
-                self.run(
-                    Message::new(status::step::IMPORT_FACE_KIND),
-                    vec![ModelCommand::set_face(id, face)],
-                );
-            }
-            None => {
-                let commands = commands_to_add_closed_face(&mut self.model, loop_ids, kind);
-                self.run(Message::new(status::step::IMPORT_FACE), commands);
-            }
-        }
-    }
-
-    fn read_patches(&mut self, dict: &Dict) {
-        let mut problems = Vec::new();
-        let mut messages = Vec::new();
-        let parsed = if let Some(values) = dict.find_values("boundary") {
-            let items = list_items(values, &mut problems, "boundary");
-            parse_boundary(items, self.factor, &mut problems, &mut messages)
-        } else if let Some(values) = dict.find_values("patches") {
-            self.report(
-                Severity::Warning,
-                Message::new(report::import::PATCHES_CONVERTED),
-            );
-            let items = list_items(values, &mut problems, "patches");
-            parse_legacy_patches(items, &mut problems, &mut messages)
-        } else {
-            Vec::new()
-        };
-        self.report_all(problems);
-        for (severity, message) in messages {
-            self.report(severity, message);
-        }
-        for patch in parsed {
-            self.add_patch(patch);
-        }
-    }
-
-    /// The loop of a patch face, or `None` if it cannot be resolved.
-    /// The four corners of a patch face as written (repeats kept), or `None` if unresolved.
-    fn patch_face_corners(&self, face: &PatchFace) -> Option<Vec<VertexId>> {
-        match face {
-            PatchFace::Corners(references) => self.vertices_of(references),
-            PatchFace::BlockFace { block, index } => {
-                let position = match block {
-                    Ref::Index(i) => *i,
-                    Ref::Name(name) => *self.block_names.get(name)?,
-                };
-                let corners = (*self.block_corners.get(position)?)?;
-                Some(HEX_FACE_CORNERS[*index].map(|c| corners[c]).to_vec())
-            }
-        }
-    }
-
-    fn add_patch(&mut self, parsed: ParsedPatch) {
-        let mut faces: Vec<FaceId> = Vec::new();
-        let mut degenerate_faces: Vec<Vec<VertexId>> = Vec::new();
-        for face in &parsed.faces {
-            let Some(corners) = self.patch_face_corners(face) else {
-                self.report(
-                    Severity::Error,
-                    Message::new(report::import::PATCH_FACE_MISSING).with("patch", &parsed.name),
-                );
-                continue;
-            };
-            let loop_ids = loop_of(&corners);
-            if loop_ids.len() < 3 {
-                degenerate_faces.push(corners);
-                continue;
-            }
-            let loop_ids = self.block_face_order(
-                loop_ids,
-                Message::new(report::import::CROSSED_PATCH_FACE).with("patch", &parsed.name),
-            );
-            match self.model.find_face_by_loop(&loop_ids) {
-                Some(id) if !faces.contains(&id) => faces.push(id),
-                Some(_) => {}
-                None => self.report(
-                    Severity::Error,
-                    Message::new(report::import::PATCH_FACE_UNMATCHED).with("patch", &parsed.name),
-                ),
-            }
-        }
-        if !degenerate_faces.is_empty() {
-            self.report(
-                Severity::Note,
-                Message::new(report::import::PATCH_COLLAPSED_FACES)
-                    .with("patch", &parsed.name)
-                    .with_text(
-                        "faces",
-                        Message::new(report::count::FACES).with("n", degenerate_faces.len()),
-                    ),
-            );
-            self.patch_degenerate_faces
-                .insert(parsed.name.clone(), degenerate_faces);
-        }
-        self.patch_order.push(parsed.name.clone());
-        if !parsed.extra_entries.is_empty() {
-            self.report(
-                Severity::Note,
-                Message::new(report::import::PATCH_ENTRIES_KEPT).with("patch", &parsed.name),
-            );
-            self.patch_passthrough
-                .insert(parsed.name.clone(), parsed.extra_entries);
-        }
-        let patch = Patch {
-            name: parsed.name,
-            patch_type: parsed.patch_type,
-            faces,
-            groups: parsed.groups,
-        };
-        self.run(
-            Message::new(status::step::IMPORT_PATCH),
-            vec![ModelCommand::add_patch(patch)],
-        );
-    }
-
-    fn read_default_patch(&mut self, dict: &Dict) -> Option<DefaultPatch> {
-        let body = dict.find_dict("defaultPatch")?;
-        let word = |key: &str| {
-            body.find_values(key)
-                .and_then(|v| v.first())
-                .and_then(Value::as_word)
-        };
-        // blockMesh's defaults when an entry is missing: name `defaultFaces`, type `empty`.
-        let name = word("name").unwrap_or("defaultFaces").to_string();
-        Some(DefaultPatch {
-            name,
-            patch_type: patch_type_of(word("type").unwrap_or("empty")),
-        })
-    }
-
-    fn read_merge_pairs(&mut self, dict: &Dict) -> Vec<(String, String)> {
-        let Some(values) = dict.find_values("mergePatchPairs") else {
-            return Vec::new();
-        };
-        let mut problems = Vec::new();
-        let items = list_items(values, &mut problems, "mergePatchPairs");
-        let pairs = items
-            .iter()
-            .filter_map(|pair| {
-                let names = pair.as_list()?;
-                Some((
-                    names.first()?.as_word()?.to_string(),
-                    names.get(1)?.as_word()?.to_string(),
-                ))
-            })
-            .collect();
-        self.report_all(problems);
-        pairs
     }
 }

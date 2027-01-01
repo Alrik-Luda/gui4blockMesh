@@ -78,24 +78,8 @@ impl ReportsPanel {
     /// Draws the panel's contents (the reports not dismissed). Returns what was clicked:
     /// a report to focus, reports to dismiss, or the dismissed ones to bring back.
     pub fn show(&mut self, ui: &mut egui::Ui, reports: &ReportList) -> PanelOutcome {
-        let counts = reports.counts();
         let mut outcome = PanelOutcome::default();
-        let mut clicked = None;
-        ui.horizontal(|ui| {
-            ui.strong(text_src::label(labels::reports::REPORTS));
-            ui.separator();
-            for severity in Severity::MOST_SERIOUS_FIRST {
-                let slot = Self::filter_slot(severity);
-                let text = format!("{}s ({})", severity.label(), counts.of(severity));
-                ui.toggle_value(&mut self.is_shown[slot], text)
-                    .help(help::reports::FILTER_SEVERITY);
-            }
-            ui.separator();
-            ui.checkbox(
-                &mut self.is_grouped,
-                text_src::label(labels::reports::GROUP_SIMILAR),
-            );
-        });
+        self.show_filters(ui, reports);
         ui.separator();
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -106,85 +90,97 @@ impl ReportsPanel {
                 }
                 if self.is_grouped {
                     for group in reports.groups() {
-                        let Some(first) = reports.get(group.report_indices[0]) else {
-                            continue;
-                        };
-                        if !self.is_shown[Self::filter_slot(first.severity)] {
-                            continue;
-                        }
-                        if group.report_indices.len() == 1 {
-                            ui.horizontal(|ui| {
-                                if dismiss_button(ui) {
-                                    outcome.dismissed = group.report_indices.clone();
-                                }
-                                if self.report_row(ui, reports, group.report_indices[0]) {
-                                    clicked = Some(group.report_indices[0]);
-                                }
-                            });
-                            continue;
-                        }
-                        let header = Message::new(labels::reports::GROUP_HEADER)
-                            .with("severity", first.severity.label())
-                            .with("source", first.source.label())
-                            .with_text("message", first.message.clone())
-                            .with("n_similar", group.report_indices.len() - 1)
-                            .resolve();
-                        ui.horizontal(|ui| {
-                            if dismiss_button(ui) {
-                                outcome.dismissed = group.report_indices.clone();
-                            }
-                            ui.vertical(|ui| {
-                                egui::CollapsingHeader::new(
-                                    egui::RichText::new(header)
-                                        .color(severity_colour(ui.visuals(), first.severity)),
-                                )
-                                .id_salt(("report_group", group.report_indices[0]))
-                                .show(ui, |ui| {
-                                    for index in &group.report_indices {
-                                        if self.report_row(ui, reports, *index) {
-                                            clicked = Some(*index);
-                                        }
-                                    }
-                                });
-                            });
-                        });
+                        self.show_group(ui, reports, &group.report_indices, &mut outcome);
                     }
                 } else {
-                    for index in 0..reports.len() {
-                        let Some(report) = reports.get(index) else {
-                            continue;
-                        };
-                        if reports.is_dismissed(report)
-                            || !self.is_shown[Self::filter_slot(report.severity)]
-                        {
-                            continue;
-                        }
-                        ui.horizontal(|ui| {
-                            if dismiss_button(ui) {
-                                outcome.dismissed = vec![index];
-                            }
-                            if self.report_row(ui, reports, index) {
-                                clicked = Some(index);
-                            }
-                        });
+                    let standing = (0..reports.len())
+                        .filter(|i| reports.get(*i).is_some_and(|r| !reports.is_dismissed(r)));
+                    for index in standing {
+                        self.show_group(ui, reports, &[index], &mut outcome);
                     }
                 }
                 if n_dismissed > 0 {
                     ui.add_space(4.0);
-                    let text = Message::new(labels::reports::SHOW_DISMISSED)
-                        .with("n", n_dismissed)
-                        .resolve();
+                    let text = Message::new(labels::reports::SHOW_DISMISSED).with("n", n_dismissed);
                     outcome.restores_dismissed = ui
-                        .small_button(text)
+                        .small_button(text.resolve())
                         .help(help::reports::SHOW_DISMISSED)
                         .clicked();
                 }
             });
-        if clicked.is_some() {
-            self.selected = clicked;
+        if outcome.clicked.is_some() {
+            self.selected = outcome.clicked;
         }
-        outcome.clicked = clicked;
         outcome
+    }
+
+    /// The panel's head: which severities are shown, and whether similar reports are grouped.
+    fn show_filters(&mut self, ui: &mut egui::Ui, reports: &ReportList) {
+        let counts = reports.counts();
+        ui.horizontal(|ui| {
+            ui.strong(text_src::label(labels::reports::REPORTS));
+            ui.separator();
+            for severity in Severity::MOST_SERIOUS_FIRST {
+                let name = match severity {
+                    Severity::Error => labels::reports::ERRORS_SHOWN,
+                    Severity::Warning => labels::reports::WARNINGS_SHOWN,
+                    Severity::Note => labels::reports::NOTES_SHOWN,
+                };
+                let text = Message::new(name).with("n", counts.of(severity)).resolve();
+                ui.toggle_value(&mut self.is_shown[Self::filter_slot(severity)], text)
+                    .help(help::reports::FILTER_SEVERITY);
+            }
+            ui.separator();
+            ui.checkbox(
+                &mut self.is_grouped,
+                text_src::label(labels::reports::GROUP_SIMILAR),
+            );
+        });
+    }
+
+    /// The reports at `indices`, which are alike, with a button that dismisses them: a line,
+    /// or several folded under a heading. Nothing if their severity is not shown.
+    fn show_group(
+        &self,
+        ui: &mut egui::Ui,
+        reports: &ReportList,
+        indices: &[usize],
+        outcome: &mut PanelOutcome,
+    ) {
+        let Some(first) = indices.first().and_then(|i| reports.get(*i)) else {
+            return;
+        };
+        if !self.is_shown[Self::filter_slot(first.severity)] {
+            return;
+        }
+        ui.horizontal(|ui| {
+            if dismiss_button(ui) {
+                outcome.dismissed = indices.to_vec();
+            }
+            let mut show_rows = |ui: &mut egui::Ui| {
+                for index in indices {
+                    if self.report_row(ui, reports, *index) {
+                        outcome.clicked = Some(*index);
+                    }
+                }
+            };
+            if indices.len() == 1 {
+                show_rows(ui);
+                return;
+            }
+            let header = Message::new(labels::reports::GROUP_HEADER)
+                .with("severity", first.severity.label())
+                .with("source", first.source.label())
+                .with_text("message", first.message.clone())
+                .with("n_similar", indices.len() - 1);
+            let colour = severity_colour(ui.visuals(), first.severity);
+            let header = egui::RichText::new(header.resolve()).color(colour);
+            ui.vertical(|ui| {
+                egui::CollapsingHeader::new(header)
+                    .id_salt(("report_group", indices[0]))
+                    .show(ui, show_rows);
+            });
+        });
     }
 
     /// One report as a clickable line. Returns true if it was clicked.

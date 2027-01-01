@@ -1,7 +1,6 @@
 //! Regions in the app: the Assign region window and the right-click menu on
 //! blocks while it is open. A region is blockMesh's cell zone, the name after a block's
-//! corners; the region row of Edit block sets it for its one block through the same
-//! `commands_to_set_region`.
+//! corners; the region row of the Element section sets it for its one block.
 //!
 //! Mesh > Regions shows the Regions list: each region with its blocks; a click selects them
 //! (`Shift` + click adds them to the selection).
@@ -115,7 +114,7 @@ impl ViewportApp {
         let Some(document) = &self.document else {
             return Vec::new();
         };
-        let picked = self.selection.explicit(ElementKind::Block);
+        let picked = self.pick.selection.explicit(ElementKind::Block);
         document
             .model
             .iter_blocks()
@@ -155,7 +154,7 @@ impl ViewportApp {
     /// happened; true if anything changed.
     pub(super) fn set_region_of(&mut self, blocks: &[BlockId], region: Option<&str>) -> bool {
         if blocks.is_empty() {
-            self.notices.post(
+            self.messages.notices.post(
                 Severity::Note,
                 Message::new(report::regions::PICK_BLOCKS_FIRST),
             );
@@ -167,29 +166,27 @@ impl ViewportApp {
         let change = match commands_to_set_region(&document.model, blocks, region) {
             Ok(change) => change,
             Err(problem) => {
-                self.notices.post(Severity::Warning, problem);
+                self.messages.notices.post(Severity::Warning, problem);
                 return false;
             }
         };
         let note = region_note(&change, blocks.len(), region);
         if change.commands.is_empty() {
-            self.notices.post(Severity::Note, note);
+            self.messages.notices.post(Severity::Note, note);
             return false;
         }
         let label = match region {
             Some(region) => Message::new(status::step::ASSIGN_BLOCKS).with("region", region),
             None => Message::new(status::step::UNASSIGN_BLOCKS),
         };
-        let is_done = if self.has_step_tree {
+        let is_done = {
             let mut blocks = blocks.to_vec();
             blocks.sort();
             let region = region.map(str::to_string);
             self.take_mark(label, Mark::Region { blocks, region })
-        } else {
-            self.apply_edit(label, change.commands)
         };
         if is_done {
-            self.notices.post(Severity::Note, note);
+            self.messages.notices.post(Severity::Note, note);
         }
         is_done
     }
@@ -202,7 +199,7 @@ impl ViewportApp {
         dock: Option<&mut egui::Ui>,
         overlay: Option<&mut OverlayLayout>,
     ) {
-        if self.assign_window != Some(super::patches::AssignKind::Region) {
+        if self.windows.assign != Some(super::patches::AssignKind::Region) {
             return;
         }
         self.region_state.dialog.had_focus = self.region_state.dialog.has_focus_now;
@@ -218,80 +215,74 @@ impl ViewportApp {
             ctx.memory_mut(|m| m.request_focus(region_name_field_id()));
         }
         let (mut is_assign_clicked, mut is_unassign_clicked, mut is_open) = (false, false, true);
-        super::side_panel::tool_frame(
-            ctx,
-            dock,
+        super::side_panel::Dialog::with_id(
             id,
-            place,
-            &Message::new(labels::tools::FAMILY_TOOL)
+            Message::new(labels::tools::FAMILY_TOOL)
                 .with("family", text_src::label(labels::tools::ASSIGN))
                 .with("tool", text_src::label(labels::tools::REGION))
                 .resolve(),
-            &mut is_open,
             text_src::help::patch_editor::ASSIGN_REGION_WINDOW,
-            |ui| {
-                let dialog = &mut self.region_state.dialog;
-                let shown = match &dialog.target {
-                    RegionChoice::Existing(name) => name.clone(),
-                    RegionChoice::New => text_src::label(labels::regions::NEW_REGION).to_string(),
-                };
-                egui::ComboBox::from_id_salt("region_target")
-                    .selected_text(shown)
-                    .width(FIELD_WIDTH)
-                    .show_ui(ui, |ui| {
-                        for name in &names {
-                            ui.selectable_value(
-                                &mut dialog.target,
-                                RegionChoice::Existing(name.clone()),
-                                name,
-                            );
-                        }
+        )
+        .show_at(ctx, dock, place, &mut is_open, |ui| {
+            let dialog = &mut self.region_state.dialog;
+            let shown = match &dialog.target {
+                RegionChoice::Existing(name) => name.clone(),
+                RegionChoice::New => text_src::label(labels::regions::NEW_REGION).to_string(),
+            };
+            egui::ComboBox::from_id_salt("region_target")
+                .selected_text(shown)
+                .width(FIELD_WIDTH)
+                .show_ui(ui, |ui| {
+                    for name in &names {
                         ui.selectable_value(
                             &mut dialog.target,
-                            RegionChoice::New,
-                            text_src::label(labels::regions::NEW_REGION),
+                            RegionChoice::Existing(name.clone()),
+                            name,
                         );
-                    });
-                if dialog.target == RegionChoice::New {
-                    ui.horizontal(|ui| {
-                        ui.label(text_src::label(labels::common::NAME));
-                        let field = ui.add(
-                            egui::TextEdit::singleline(&mut dialog.new_name)
-                                .id(region_name_field_id())
-                                .desired_width(FIELD_WIDTH)
-                                .hint_text(text_src::label(labels::regions::FLUID)),
-                        );
-                        if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            is_assign_clicked = true;
-                        }
-                    });
-                }
-                ui.horizontal(|ui| {
-                    is_assign_clicked |= ui
-                        .button(text_src::label(labels::common::ASSIGN_ENTER))
-                        .clicked();
-                    is_unassign_clicked |= ui
-                        .button(text_src::label(labels::common::UNASSIGN_U))
-                        .clicked();
+                    }
+                    ui.selectable_value(
+                        &mut dialog.target,
+                        RegionChoice::New,
+                        text_src::label(labels::regions::NEW_REGION),
+                    );
                 });
-                let status = if n_picked == 0 {
-                    Message::new(status::window::regions::NONE_PICKED)
-                } else {
-                    Message::new(status::window::regions::PICKED).with_text(
-                        "blocks",
-                        Message::new(report::count::BLOCKS).with("n", n_picked),
-                    )
-                };
-                ui.label(egui::RichText::new(status.resolve()).small().weak());
-                ui.label(
-                    egui::RichText::new(text_src::label(
-                        labels::regions::REGION_IS_WRITTEN_AS_BLOCK,
-                    ))
+            if dialog.target == RegionChoice::New {
+                ui.horizontal(|ui| {
+                    ui.label(text_src::label(labels::common::NAME));
+                    let field = ui.add(
+                        egui::TextEdit::singleline(&mut dialog.new_name)
+                            .id(region_name_field_id())
+                            .desired_width(FIELD_WIDTH)
+                            .hint_text(text_src::label(labels::regions::FLUID)),
+                    );
+                    if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        is_assign_clicked = true;
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                is_assign_clicked |= ui
+                    .button(text_src::label(labels::common::ASSIGN_ENTER))
+                    .clicked();
+                is_unassign_clicked |= ui
+                    .button(text_src::label(labels::common::UNASSIGN_U))
+                    .clicked();
+            });
+            let status = if n_picked == 0 {
+                Message::new(status::window::regions::NONE_PICKED)
+            } else {
+                Message::new(status::window::regions::PICKED).with_text(
+                    "blocks",
+                    Message::new(report::count::BLOCKS).with("n", n_picked),
+                )
+            };
+            ui.label(egui::RichText::new(status.resolve()).small().weak());
+            ui.label(
+                egui::RichText::new(text_src::label(labels::regions::REGION_IS_WRITTEN_AS_BLOCK))
                     .small()
                     .weak(),
-                );
-            },
-        );
+            );
+        });
         self.region_state.dialog.has_focus_now =
             ctx.memory(|m| m.has_focus(region_name_field_id()));
         if is_assign_clicked {
@@ -313,7 +304,7 @@ impl ViewportApp {
         response: &egui::Response,
         hovered: Option<&Hovered>,
     ) {
-        if self.assign_window != Some(super::patches::AssignKind::Region) {
+        if self.windows.assign != Some(super::patches::AssignKind::Region) {
             self.region_state.menu_blocks = None;
             return;
         }
@@ -325,8 +316,8 @@ impl ViewportApp {
                         Some(picked)
                     } else {
                         let key: Vec<VertexId> = element_key(&block.corners);
-                        self.selection.replace(ElementKind::Block, &key);
-                        self.history.hold_selection(&self.selection);
+                        self.pick.selection.replace(ElementKind::Block, &key);
+                        self.history.edits.hold_selection(&self.pick.selection);
                         Some(vec![block.id])
                     }
                 }
@@ -394,7 +385,9 @@ impl ViewportApp {
             None => {}
         }
         if is_finished && !keeps_selection_held {
-            self.history.release_held_selection(&self.selection);
+            self.history
+                .edits
+                .release_held_selection(&self.pick.selection);
         }
     }
 
@@ -416,9 +409,15 @@ impl ViewportApp {
     pub(super) fn select_region(&mut self, region: Option<&str>, is_adding: bool) {
         let mut keys = self.region_block_keys(region);
         if is_adding {
-            keys.extend(self.selection.explicit(ElementKind::Block).iter().cloned());
+            keys.extend(
+                self.pick
+                    .selection
+                    .explicit(ElementKind::Block)
+                    .iter()
+                    .cloned(),
+            );
         }
-        self.selection.replace_all(ElementKind::Block, &keys);
-        self.active_kind = ElementKind::Block;
+        self.pick.selection.replace_all(ElementKind::Block, &keys);
+        self.pick.active_kind = ElementKind::Block;
     }
 }

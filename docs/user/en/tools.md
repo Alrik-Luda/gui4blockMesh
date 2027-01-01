@@ -1,11 +1,11 @@
 # Tools
 
-_Generated for gui4blockMesh 0.4.0_
+_Generated for gui4blockMesh 0.4.1_
 
 <!-- Generated from the help texts by a test (src/user_docs.rs); do not edit by hand.
 Rewrite with `GUI4BLOCKMESH_UPDATE_DOCS=1 cargo test -p gui4blockmesh user_docs`. -->
 
-What each part of gui4blockMesh does, with its commands and their keys in the default keymap. Each window and command has its full text in the [Reference](reference.md); the words are explained in the [Glossary](glossary.md), and every report in [Reports](reports.md). Step-by-step ways through common tasks are in [Workflows](workflows.md), and every key in [Keys and menus](keys.md).
+What each part of gui4blockMesh does, with its commands and their keys in the default keymap. Each window and command has its full text in the [Reference](reference.md); the words are explained in the [Glossary](glossary.md), and every report in [Reports](reports.md). Whole meshes from start to finish are in the [Tutorials](tutorials/README.md), ways through common tasks in [Workflows](workflows.md), and every key in [Keys and menus](keys.md).
 
 ## Files and history
 
@@ -76,6 +76,7 @@ A value applies as soon as you leave its field, each as a step of its own to und
 | [New blockMeshDict…](reference.md#command-file-new_dictionary) | `Ctrl+N` | Start an empty blockMeshDict and choose where it will be written |
 | [Open blockMeshDict…](reference.md#command-file-open_dictionary) | `Ctrl+O` | Open a blockMeshDict file |
 | [Open case folder…](reference.md#command-file-open_case) | `Ctrl+Shift+O` | Open the blockMeshDict of an OpenFOAM case folder |
+| [Import geometry…](reference.md#command-file-import_geometry) | – | Read a STEP, STL or OBJ file and add it to the geometry |
 | [Export blockMeshDict…](reference.md#command-file-export) | `Ctrl+E` | Check the mesh and write it as a blockMeshDict |
 | [Close dictionary](reference.md#command-file-close) | `Ctrl+W` | Close the dictionary and go back to the start screen |
 | [Quit](reference.md#command-file-quit) | `Ctrl+Q` | Close gui4blockMesh |
@@ -217,7 +218,6 @@ The tool dialog takes typed values for the transform tools: in the Tool section 
 #### In-window options
 
 - **Move to origin**: Puts the pivot at the origin (0, 0, 0), so the selection rotates and scales about it. Only the pivot moves.
-- **Apply**: Applies the values typed above: a move or a scale as one step, a rotation about each axis typed in turn
 - **Local coordinates**: Work along the picked face's, plane's or edge's own axes instead of the world's (L)
 - **to geometry surfaces**: Onto a vertex, else an edge, else the face of a geometry surface under the cursor. Points of the model come first.
 
@@ -248,8 +248,6 @@ The tool dialog takes typed values for the transform tools: in the Tool section 
 
 ![The move tool](../images/tools/transform-move.png)
 
-![With Typed tool values: apply at once switched off, typed values wait in their fields for Apply](../images/tools/transform-move-apply.png)
-
 ![Transform mode Pivot: the move dialog places the pivot, with Move to origin](../images/tools/transform-pivot.png)
 
 ![The rotate tool, locked to z](../images/tools/transform-rotate-locked.png)
@@ -268,7 +266,7 @@ New points, edges, faces and blocks are made from what is selected, or at the po
 
 ### Extrude
 
-Right after [Extrude](reference.md#command-create-extrude) (`E`), the Extrude dialog shows the new [blocks](glossary.md#glossary-block)' depth and their [cells](glossary.md#glossary-cell_count) along the extrusion. A value applies as soon as you leave its field (or let go of a drag), each as a step of its own to undo: a new depth moves the outer faces along the extrusion, a new count goes on through every block that shares that direction. The dialog stays while the new outer faces stay picked, so a transform tool can move them as well, and closes when you pick something else, when an undo takes the extrusion back, or with its close button. [More](reference.md#extrude-window)
+After [Extrude](reference.md#command-create-extrude) (`E`), the step's dialog shows the new [blocks](glossary.md#glossary-block)' depth and their [cells](glossary.md#glossary-cell_count) along the extrusion. It opens again with a click on the step in the [step tree](reference.md#step_tree-window). A value applies as soon as you leave its field, as a change of the step: a new depth moves the outer faces along the extrusion, a new count goes on through every block that shares that direction, and all later steps follow. The new outer faces are picked, so a transform tool can move them as well. [More](reference.md#extrude-window)
 
 #### In-window options
 
@@ -759,7 +757,18 @@ The Geometry window lists the surfaces of the dictionary's [geometry](glossary.m
 
 #### In-window options
 
-- **Add a surface file…**: Pick an STL or OBJ file: it becomes a triSurface entry. A file from outside the case is copied into its geometry folder, where blockMesh looks for it.
+- **Import a file…**: Pick a STEP, STL or OBJ file: it becomes a triSurface entry. A file from outside the case is copied into its geometry folder, where blockMesh looks for it.
+
+### Import geometry
+
+Edges can be projected onto [geometry](glossary.md#glossary-geometry), and points snap to it. *File > Import geometry* reads a file for that; the view shows its sharp edges where it will be until you press Import. [More](reference.md#geometry-import_window)
+
+#### In-window options
+
+- **Unit of the file**: The unit the file was drawn in; it does not say so itself. Look at the size below: it has to be that of the real part
+- **Size**: The box round the file, as large as it will be in the mesh
+- **Largest deviation**: How far the triangles may be from the original faces. Smaller is more exact and gives more triangles; keep it well below the height of the first cell at a wall
+- **Import**: Put the file into the case's geometry folder and add it to the dictionary's geometry
 
 ### Commands
 
@@ -772,9 +781,11 @@ The Geometry window lists the surfaces of the dictionary's [geometry](glossary.m
 
 | Tool | Needs |
 |---|---|
-| [Geometry](reference.md#geometry-window) | The file of the surface, and a name that is free. |
+| [Import geometry](reference.md#geometry-import_window) | The file of the surface, its unit, and a name that is free. |
 
 ![The Geometry window](../images/tools/geometry-window.png)
+
+![A STEP file about to be imported, its edges in the view](../images/tools/geometry-import.png)
 
 ## Checks and reports
 
@@ -801,15 +812,33 @@ The model is checked as you edit, and the reports panel lists what the checks fo
 
   The views stand upright around it. In a turntable orbit it is also the axis the view turns about. The axes in the corner of the view offer the same menu.
 
+### Mesh quality
+
+Mesh > Mesh quality opens this dialog. It works out the cells as blockMesh would make them, without running OpenFOAM, and shows the values checkMesh would report for them. While it is open the values follow every edit, a moment after it; pale values are those from before the last change. [More](reference.md#mesh_quality-window)
+
+#### In-window options
+
+- **Show the worst cells**: Outline the worst cells in the view, over the model
+- **Calculate**: Work out this mesh even though it is large; it can take a while and a lot of memory
+
 ### Commands
 
 | Command | Keys | Does |
 |---|---|---|
 | [Reports panel](reference.md#command-window-reports) | `F9` | Show or hide the reports panel |
+| [Mesh quality…](reference.md#command-mesh-quality) | – | Open or close the Mesh quality dialog: what checkMesh would report for this mesh |
+
+### What the tools need
+
+| Tool | Needs |
+|---|---|
+| [Mesh quality…](reference.md#command-mesh-quality) | Blocks whose cells meet. A mesh of more than 5 million cells is worked out only when you ask for it. |
 
 ![The reports panel](../images/tools/reports-panel.png)
 
 ![The block of a report, selected and in view](../images/tools/reports-focused.png)
+
+![The Mesh quality dialog on a channel whose top was pulled sideways, and the worst cells outlined](../images/tools/mesh-quality.png)
 
 ## The side panel
 
@@ -865,7 +894,6 @@ The Preferences window sets how gui4blockMesh looks and works. Every change appl
 - **Merge coincident points**: A point dropped exactly onto another (as a Ctrl snap does) merges into the one already there
 - **Anchor placed points**: A point you type or snap into place is anchored: relations never move it, only you do. Anchor and release by hand in the Relations window
 - **Check while dragging**: Off: the check runs when the drag ends (faster on big models)
-- **Typed tool values**: On: a value typed in the move, rotate or scale dialog applies when you leave its field. Off: typed values wait until Apply, the next stop for Tab after the last field
 - **Cells of a new block**: Per direction, where no neighbouring block decides
 - **Edits that conflict with relations**: When the relations between edges cannot give way to an edit. A broken relation is removed (undo brings it back), and the notice names it. Locks never break.
 - **Area relations: largest aspect ratio**: How far an area relation (fixed, equal or ratio of areas) may stretch a face to keep its area: the mean length of one pair of opposite sides over the other's. An edit that would stretch a face further is refused, and the notice says which face; a face already past the limit may stay so

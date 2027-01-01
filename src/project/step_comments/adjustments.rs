@@ -26,7 +26,7 @@ use std::fmt::Write as _;
 use glam::DVec3;
 use mesh_model::{BlockMeshModel, GradingEntry, GradingSegment, LineShape};
 
-use super::builds::{PartWriter, direction, meaning_of, named, word_of};
+use super::builds::{direction, meaning_of, named, word_of};
 use super::{Reader, Token, Writer, exact, step_value};
 use crate::editing::edge_shapes::ShapeKind;
 use crate::editing::step_adjustments::{Adjustment, CellSettings, CurvePlace, EdgeFrom, PointEdit};
@@ -94,10 +94,10 @@ impl Writer<'_> {
         format!("({at})")
     }
 
-    fn edge_from(&self, edge: &EdgeFrom, parts: &dyn PartWriter) -> String {
+    fn edge_from(&self, edge: &EdgeFrom) -> String {
         format!(
             "{} from {}",
-            parts.single(Part::Line(edge.line)),
+            self.single(Part::Line(edge.line)),
             self.name(edge.from)
         )
     }
@@ -125,7 +125,7 @@ impl Writer<'_> {
     }
 
     /// The line of `adjustment`, after its number.
-    pub(super) fn adjustment(&self, adjustment: &Adjustment, parts: &dyn PartWriter) -> String {
+    pub(super) fn adjustment(&self, adjustment: &Adjustment) -> String {
         match adjustment {
             Adjustment::Shape {
                 edges,
@@ -139,7 +139,7 @@ impl Writer<'_> {
                     let _ = write!(line, " onto ({})", geometry.join(" "));
                 }
                 let edges: Vec<Part> = edges.iter().copied().map(Part::Line).collect();
-                line + &parts.list(&edges)
+                line + &self.list(&edges)
             }
             Adjustment::Curve { edge, shape, place } => {
                 let beside = (place.beside).map_or_else(String::new, |beside| {
@@ -147,7 +147,7 @@ impl Writer<'_> {
                 });
                 format!(
                     "shape-edge {} at {} {} {beside}{}",
-                    self.edge_from(edge, parts),
+                    self.edge_from(edge),
                     self.plain_place(place.start),
                     self.plain_place(place.end),
                     self.shape(shape)
@@ -159,27 +159,23 @@ impl Writer<'_> {
                     PointEdit::Remove(index) => format!("remove {index}"),
                     PointEdit::Flip => "flip".to_string(),
                 };
-                format!("edge-point {} {edit}", self.edge_from(edge, parts))
+                format!("edge-point {} {edit}", self.edge_from(edge))
             }
             Adjustment::RemovePoints(points) => {
                 let mut line = "delete-points".to_string();
                 for (edge, indices) in points {
                     let indices: Vec<String> = indices.iter().map(usize::to_string).collect();
-                    let edge = self.edge_from(edge, parts);
+                    let edge = self.edge_from(edge);
                     let _ = write!(line, " {edge} ({})", indices.join(" "));
                 }
                 line
             }
-            Adjustment::CopyShape(edge) => format!("copy-shape {}", self.edge_from(edge, parts)),
+            Adjustment::CopyShape(edge) => format!("copy-shape {}", self.edge_from(edge)),
             Adjustment::Grade { edge, entry } => {
-                format!(
-                    "grade-edge {} {}",
-                    self.edge_from(edge, parts),
-                    grading(entry)
-                )
+                format!("grade-edge {} {}", self.edge_from(edge), grading(entry))
             }
             Adjustment::Cells { block, settings } => {
-                let mut line = format!("cells {}", parts.single(Part::Block(*block)));
+                let mut line = format!("cells {}", self.single(Part::Block(*block)));
                 if settings.counts.iter().any(Option::is_some) {
                     let counts = settings.counts.each_ref().map(|count| {
                         (count.as_ref()).map_or("-".to_string(), |c| self.step_value(c, 1.0, 1.0))
@@ -206,10 +202,10 @@ impl Writer<'_> {
                     None => "reorder inside-out".to_string(),
                 };
                 let blocks: Vec<Part> = blocks.iter().copied().map(Part::Block).collect();
-                line + &parts.list(&blocks)
+                line + &self.list(&blocks)
             }
             Adjustment::Snap { picked, plane } => {
-                format!("snap {}{}", self.axis(plane, parts), parts.list(picked))
+                format!("snap {}{}", self.axis(plane), self.list(picked))
             }
             Adjustment::Length {
                 block,
@@ -217,7 +213,7 @@ impl Writer<'_> {
                 length,
             } => format!(
                 "length {} {} {}",
-                parts.single(Part::Block(*block)),
+                self.single(Part::Block(*block)),
                 word_of(&DIRECTION_WORDS, direction),
                 self.step_value(length, self.factor, self.ratio)
             ),
@@ -460,5 +456,5 @@ fn cell_settings(tokens: &[Token]) -> Option<CellSettings> {
             _ => return None,
         };
     }
-    (!settings.is_empty()).then_some(settings)
+    Some(settings)
 }

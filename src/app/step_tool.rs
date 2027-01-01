@@ -83,12 +83,12 @@ fn is_of(change: &Change, operation: GizmoKind) -> bool {
 impl ViewportApp {
     /// True while the dialog of the transform tools shows a step's total.
     pub(super) fn has_tool_total(&self) -> bool {
-        self.has_step_tree && self.is_transform_tool_active() && !self.transform.is_pivot_editing
+        self.is_transform_tool_active() && !self.transform.is_pivot_editing
     }
 
     /// The transform of step `index`, if it is one that is carried out.
     pub(super) fn active_transform(&self, index: usize) -> Option<&Transform> {
-        let step = self.history.steps().steps().get(index)?;
+        let step = self.history.edits.steps().steps().get(index)?;
         match &step.action {
             StepAction::Transform(transform) if step.outcome == StepOutcome::Active => {
                 Some(transform)
@@ -109,8 +109,8 @@ impl ViewportApp {
             known.operation == operation
                 && known.pivot_at == pivot_at
                 && known.axes == axes
-                && known.tree.is_same(self.history.steps())
-                && known.selection == self.selection
+                && known.tree.is_same(self.history.edits.steps())
+                && known.selection == self.pick.selection
         });
         if !is_known {
             self.step_tree.tool = self.tool_picks(operation, pivot_at, axes);
@@ -138,7 +138,7 @@ impl ViewportApp {
 
     /// Closes the open step if it is a transform.
     pub(super) fn close_transform_step(&mut self) {
-        let steps = self.history.steps().steps();
+        let steps = self.history.edits.steps().steps();
         let is_transform = self.step_tree.open.is_some_and(|index| {
             (steps.get(index)).is_some_and(|step| matches!(step.action, StepAction::Transform(_)))
         });
@@ -158,7 +158,7 @@ impl ViewportApp {
         let picked = self.parts_of_selection()?;
         let references = self.picked_references();
         let pivot = self.step_pivot()?;
-        let tree = self.history.steps();
+        let tree = self.history.edits.steps();
         let changes = match operation {
             // A turn about any of the tool's axes may go on.
             GizmoKind::Rotate => (0..3)
@@ -181,7 +181,7 @@ impl ViewportApp {
             Some(index)
         });
         Some(ToolPicks {
-            selection: self.selection.clone(),
+            selection: self.pick.selection.clone(),
             tree: tree.clone(),
             operation,
             pivot_at,
@@ -200,7 +200,7 @@ impl ViewportApp {
             .tool
             .as_ref()
             .filter(|_| self.has_tool_total())?;
-        let steps = self.history.steps().steps();
+        let steps = self.history.edits.steps().steps();
         let own = self.step_tree.open.and_then(|index| {
             let transform = self.active_transform(index)?;
             (is_of(&transform.change, tool.operation)
@@ -275,7 +275,7 @@ impl ViewportApp {
         }
         if let Some(index) = total.index {
             let at = |app: &Self| {
-                let step = app.history.steps().steps().get(index)?;
+                let step = app.history.edits.steps().steps().get(index)?;
                 step.made.pivot.map(|(_, to)| to)
             };
             let before = at(self);
@@ -286,7 +286,7 @@ impl ViewportApp {
                 self.carry_pivot(after - before);
             }
             if let (true, Some(at)) = (is_pivot, after) {
-                let selection = self.selection.clone();
+                let selection = self.pick.selection.clone();
                 self.transform.set_pivot(at, &selection);
             }
             return;
@@ -295,7 +295,7 @@ impl ViewportApp {
         if let TypedChange::Pivot(axis, input) = &typed {
             let mut at = total.pivot.1;
             at[*axis] = input.value() * unit;
-            let selection = self.selection.clone();
+            let selection = self.pick.selection.clone();
             self.transform.set_pivot(at, &selection);
             return;
         }
@@ -341,7 +341,7 @@ impl ViewportApp {
             return;
         };
         self.cancel_transform_drag();
-        self.mouse_tool = transform.change.tool();
+        self.pick.mouse_tool = transform.change.tool();
         self.transform.is_pivot_editing = false;
         self.transform.is_local = match &transform.change {
             Change::Move { frame: axes, .. } | Change::Scale { axes, .. } => {
@@ -349,9 +349,9 @@ impl ViewportApp {
             }
             Change::Rotate { axis, .. } => axis.abs().max_element() < 1.0 - 1e-12,
         };
-        let at = self.history.steps().steps()[index].made.pivot;
+        let at = self.history.edits.steps().steps()[index].made.pivot;
         if let (StepPivot::Point(_) | StepPivot::At(_), Some((_, at))) = (&transform.pivot, at) {
-            let selection = self.selection.clone();
+            let selection = self.pick.selection.clone();
             self.transform.set_pivot(at, &selection);
         }
     }
@@ -360,7 +360,7 @@ impl ViewportApp {
     pub(super) fn point_snapped_to(&self, at: DVec3) -> Option<(VertexId, DVec3)> {
         let model = &self.document.as_ref()?.model;
         (model.iter_vertices())
-            .find(|(id, v)| v.world_position == at && !self.selection.contains(*id))
+            .find(|(id, v)| v.world_position == at && !self.pick.selection.contains(*id))
             .map(|(id, v)| (id, v.world_position))
     }
 }

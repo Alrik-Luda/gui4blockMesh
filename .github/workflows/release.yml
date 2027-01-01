@@ -10,11 +10,11 @@ jobs:
   licences:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Collect the licence texts of the libraries inside the programs
         run: python3 licensing/third_party_licenses.py THIRD-PARTY-LICENSES.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: third-party-licences
           path: THIRD-PARTY-LICENSES.txt
@@ -40,7 +40,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Check that the tag matches the version in Cargo.toml
@@ -55,7 +55,7 @@ jobs:
         run: cargo build --release --locked
       - if: runner.os == 'macOS'
         run: .github/scripts/macos_app.sh target/release
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: third-party-licences
       - name: Pack the program with its licence, the licences of its libraries and the readme
@@ -71,7 +71,7 @@ jobs:
           else
             tar -czf "../${{ matrix.archive }}" ./*
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.archive }}
           path: ${{ matrix.archive }}
@@ -80,8 +80,8 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: archives
           merge-multiple: true

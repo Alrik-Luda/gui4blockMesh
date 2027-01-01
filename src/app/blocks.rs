@@ -6,15 +6,14 @@
 //! once.
 
 use mesh_model::{FaceId, VertexId};
-use text_src::{Message, report, status};
+use text_src::{Message, report};
 
 use super::ViewportApp;
 use crate::editing::blocks::plan_block;
 use crate::editing::create::Corner;
-use crate::editing::extrude::commands_to_extrude;
 use crate::editing::patches::faces_of_keys;
 use crate::editing::steps::{StepAction, StepCells, StepCount, StepValue};
-use crate::selection::{ElementKind, Selection, SelectionFilter, element_key};
+use crate::selection::{ElementKind, element_key};
 use diagnostics::Severity;
 
 impl ViewportApp {
@@ -36,10 +35,10 @@ impl ViewportApp {
         let Some(frame) = self.create_frame() else {
             return;
         };
-        if !self.selection.explicit(ElementKind::Line).is_empty()
-            || !self.selection.explicit(ElementKind::Block).is_empty()
+        if !self.pick.selection.explicit(ElementKind::Line).is_empty()
+            || !self.pick.selection.explicit(ElementKind::Block).is_empty()
         {
-            self.notices.post(
+            self.messages.notices.post(
                 Severity::Note,
                 Message::new(report::create::CREATE_BLOCK_WRONG_PICK),
             );
@@ -52,13 +51,14 @@ impl ViewportApp {
             .collect();
         let has_loose_points = !loops.is_empty()
             && self
+                .pick
                 .selection
                 .explicit(ElementKind::Point)
                 .iter()
                 .flatten()
                 .any(|point| !loops.iter().any(|l| l.contains(point)));
         if has_loose_points {
-            self.notices.post(
+            self.messages.notices.post(
                 Severity::Note,
                 Message::new(report::create::CREATE_BLOCK_MIXED_PICK),
             );
@@ -67,7 +67,7 @@ impl ViewportApp {
         let points = self.selected_positions();
         match plan_block(&points, &loops, &frame) {
             Ok(corners) => self.create_block_from(corners, &loops),
-            Err(note) => self.notices.post(Severity::Note, note),
+            Err(note) => self.messages.notices.post(Severity::Note, note),
         }
     }
 
@@ -86,7 +86,8 @@ impl ViewportApp {
             .any(|(_, block)| element_key(&block.vertices) == key)
         {
             self.select_explicitly(ElementKind::Block, &[key]);
-            self.notices
+            self.messages
+                .notices
                 .post(Severity::Note, Message::new(report::create::BLOCK_EXISTS));
             return;
         }
@@ -106,80 +107,34 @@ impl ViewportApp {
     }
 
     /// Mesh > Shape > Extrude (`E`): every picked face grows a block along its normal by the
-    /// default depth at the faces' centre ([`commands_to_extrude`]). The new outer faces are
-    /// selected, so a transform tool can move them at once; the Extrude dialog opens with
-    /// the depth and the cells along it. Faces two blocks share are left out with a note.
+    /// default depth at the faces' centre. The new outer faces are selected, so a transform
+    /// tool can move them at once; the step's dialog opens with the depth and the cells along
+    /// it. Faces two blocks share are left out with a note.
     pub(super) fn extrude_faces(&mut self) {
         let Some(frame) = self.create_frame() else {
             return;
         };
         let faces: Vec<FaceId> = self.picked_faces().into_iter().map(|(id, _)| id).collect();
         let default_cells = self.default_block_cells();
-        let Some(document) = self.document.as_ref().filter(|_| !faces.is_empty()) else {
-            self.notices.post(
+        if faces.is_empty() {
+            self.messages.notices.post(
                 Severity::Note,
                 Message::new(report::create::PICK_FACES_TO_EXTRUDE),
             );
             return;
-        };
-        if self.has_step_tree {
-            self.take_step(StepAction::Extrude {
-                faces,
-                depth: StepValue {
-                    value: frame.size,
-                    expression: None,
-                },
-                toward: -frame.forward,
-                along: StepCount {
-                    fallback: default_cells,
-                    typed: None,
-                    link: None,
-                },
-            });
-            return;
         }
-        let extruded = match commands_to_extrude(
-            &document.model,
-            &faces,
-            frame.size,
-            -frame.forward,
-            default_cells,
-        ) {
-            Ok(extruded) => extruded,
-            Err(note) => {
-                self.notices.post(Severity::Note, note);
-                return;
-            }
-        };
-        let mut selection = Selection::default();
-        selection.replace_all(ElementKind::Face, &extruded.outer_faces);
-        if !self.apply_edit_selecting(
-            Message::new(status::step::EXTRUDE_FACES),
-            extruded.commands,
-            selection,
-        ) {
-            return;
-        }
-        if self.selection_filter == SelectionFilter::Auto {
-            self.active_kind = ElementKind::Face;
-        }
-        if !extruded.blocks.is_empty() {
-            self.extrude_window = Some(super::extrude_window::ExtrudeWindow {
-                copies: extruded.copies,
-                blocks: extruded.blocks.clone(),
-                typed: extruded.depth / self.metres_per_unit(),
-                cells: default_cells,
-                picks: self.selection.clone(),
-            });
-        }
-        if extruded.n_internal > 0 {
-            self.notices.post(
-                Severity::Note,
-                Message::new(report::create::SHARED_FACES_LEFT_OUT).with_text(
-                    "faces",
-                    Message::new(report::count::FACES).with("n", extruded.n_internal),
-                ),
-            );
-        }
+        self.take_step(StepAction::Extrude {
+            faces,
+            depth: StepValue {
+                value: frame.size,
+                expression: None,
+            },
+            toward: -frame.forward,
+            along: StepCount {
+                fallback: default_cells,
+                typed: None,
+                link: None,
+            },
+        });
     }
 }

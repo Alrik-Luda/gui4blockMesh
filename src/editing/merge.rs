@@ -52,7 +52,7 @@ pub fn merge_point_into(
             .collect()
     };
     let of_target = faces_of(target);
-    let going: Vec<FaceId> = (faces_of(old).into_iter())
+    let going: BTreeSet<FaceId> = (faces_of(old).into_iter())
         .filter(|(id, f)| {
             let key = swapped_key(f);
             key.len() < 3
@@ -63,14 +63,13 @@ pub fn merge_point_into(
         .map(|(id, _)| id)
         .collect();
     let mut commands = Vec::new();
-    for face in &going {
-        for patch in scratch.iter_patches().filter(|p| p.faces.contains(face)) {
-            let mut without = patch.clone();
-            without.faces.retain(|f| f != face);
-            commands.push(ModelCommand::set_patch(without));
-        }
-        commands.push(ModelCommand::RemoveFace { id: *face });
+    let is_going = |face: &FaceId| going.contains(face);
+    for patch in (scratch.iter_patches()).filter(|patch| patch.faces.iter().any(is_going)) {
+        let mut without = patch.clone();
+        without.faces.retain(|face| !is_going(face));
+        commands.push(ModelCommand::set_patch(without));
     }
+    commands.extend((going.iter()).map(|id| ModelCommand::RemoveFace { id: *id }));
     let mut inverses = Vec::new();
     for command in &commands {
         inverses.push(command.apply(scratch).map_err(|error| error.message())?);
@@ -159,6 +158,29 @@ mod tests {
             .read(text, &foam_dict::NoIncludes)
             .unwrap()
             .model
+    }
+
+    #[test]
+    fn faces_that_vanish_together_leave_their_patch_together() {
+        // Two blocks on top of each other beside two others; the points in the middle come
+        // last, and then both faces between them are double.
+        let text = "vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1) \
+                    (0 0 2) (1 0 2) (1 1 2) (0 1 2) \
+                    (1 0 0) (2 0 0) (2 1 0) (1 1 0) (2 0 1) (2 1 1) \
+                    (1 0 2) (2 0 2) (2 1 2) (1 1 2) (1 0 1) (1 1 1)); \
+                    blocks (hex (0 1 2 3 4 5 6 7) (2 2 2) simpleGrading (1 1 1) \
+                    hex (4 5 6 7 8 9 10 11) (2 2 2) simpleGrading (1 1 1) \
+                    hex (12 13 14 15 22 16 17 23) (2 2 2) simpleGrading (1 1 1) \
+                    hex (22 16 17 23 18 19 20 21) (2 2 2) simpleGrading (1 1 1)); \
+                    boundary (walls { type wall; faces ((12 22 23 15) (22 18 21 23)); });";
+        let mut model = (dialects::openfoam14::OpenFoam14)
+            .read(text, &foam_dict::NoIncludes)
+            .unwrap()
+            .model;
+        let ids: BTreeSet<VertexId> = model.iter_vertices().skip(12).map(|(id, _)| id).collect();
+        let merge = merge_coincident_on(&mut model, &ids, 1e-9).unwrap();
+        assert_eq!(merge.pairs.len(), 6);
+        assert!(model.patch("walls").unwrap().faces.is_empty());
     }
 
     #[test]

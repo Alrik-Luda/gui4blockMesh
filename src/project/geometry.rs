@@ -23,6 +23,16 @@ use text_src::{Message, ReportId, report};
 /// The surface file extensions a geometry entry can name and the viewport can read.
 pub const SURFACE_FILE_EXTENSIONS: [&str; 2] = ["stl", "obj"];
 
+/// The extensions of STEP files, which are converted when they are imported.
+pub const STEP_FILE_EXTENSIONS: [&str; 2] = ["step", "stp"];
+
+/// The extension of `path` in small letters, empty if it has none.
+pub fn extension_of(path: &Path) -> String {
+    path.extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
+
 /// How a surface file the user picked becomes a geometry entry of the case.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AddedSurface {
@@ -47,11 +57,7 @@ pub fn plan_added_surface(
     taken: &[String],
     metres_per_unit: f64,
 ) -> Result<AddedSurface, Message<ReportId>> {
-    let extension = picked
-        .extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-    if !SURFACE_FILE_EXTENSIONS.contains(&extension.as_str()) {
+    if !SURFACE_FILE_EXTENSIONS.contains(&extension_of(picked).as_str()) {
         return Err(
             Message::new(report::geometry::NOT_SURFACE_FILE).with("file", short_path(picked))
         );
@@ -77,7 +83,44 @@ pub fn plan_added_surface(
     } else {
         Some((picked.to_path_buf(), target))
     };
-    let stem: String = Path::new(&file_name)
+    let name = free_name(&file_name, taken);
+    Ok(AddedSurface {
+        entry: surface_file_entry(name, &file_name, metres_per_unit, metres_per_unit),
+        copy,
+    })
+}
+
+/// The entry `name` for the surface file `file_name`, whose numbers are in units of
+/// `metres_per_file_unit` metres, in a dictionary of `metres_per_unit`: `type triSurface;
+/// file "<name>";` and, if the units differ, `scale`, which blockMesh applies to the file
+/// before it scales everything as the dictionary says.
+pub fn surface_file_entry(
+    name: String,
+    file_name: &str,
+    metres_per_file_unit: f64,
+    metres_per_unit: f64,
+) -> GeometryEntry {
+    let mut entries = vec![("file".to_string(), format!("\"{file_name}\""))];
+    let scale = metres_per_file_unit / metres_per_unit;
+    if (scale - 1.0).abs() > 1e-9 {
+        // 0.001 / 0.0254 and the like end in rounding errors: twelve digits are enough.
+        let digits: f64 = format!("{scale:.11e}").parse().unwrap_or(scale);
+        entries.push(("scale".to_string(), digits.to_string()));
+    }
+    GeometryEntry {
+        name,
+        shape: GeometryShape::External {
+            type_name: "triSurface".to_string(),
+            entries,
+            sub_dicts: Vec::new(),
+            authored_scale: metres_per_unit,
+        },
+    }
+}
+
+/// A name for the geometry of `file_name`: its stem as one word, unlike every one in `taken`.
+pub fn free_name(file_name: &str, taken: &[String]) -> String {
+    let stem: String = Path::new(file_name)
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default()
@@ -95,22 +138,10 @@ pub fn plan_added_surface(
     } else {
         stem
     };
-    let name = std::iter::once(stem.clone())
+    std::iter::once(stem.clone())
         .chain((2..).map(|n| format!("{stem}_{n}")))
         .find(|candidate| !taken.contains(candidate))
-        .unwrap_or(stem);
-    Ok(AddedSurface {
-        entry: GeometryEntry {
-            name,
-            shape: GeometryShape::External {
-                type_name: "triSurface".to_string(),
-                entries: vec![("file".to_string(), format!("\"{file_name}\""))],
-                sub_dicts: Vec::new(),
-                authored_scale: metres_per_unit,
-            },
-        },
-        copy,
-    })
+        .unwrap_or(stem)
 }
 
 /// The file a surface was read from.
@@ -372,15 +403,7 @@ fn load_entry(
 /// The last two folders of a file's path, enough to tell `constant/geometry` from
 /// `constant/triSurface`.
 fn folder_text(file: &Path) -> String {
-    let folders: Vec<String> = file
-        .parent()
-        .into_iter()
-        .flat_map(Path::components)
-        .rev()
-        .take(2)
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .collect();
-    folders.into_iter().rev().collect::<Vec<_>>().join("/")
+    (file.parent()).map_or_else(String::new, |folder| super::last_parts(folder, 2))
 }
 
 #[cfg(test)]
@@ -627,7 +650,7 @@ mod tests {
             plan_added_surface(&case, &outside.join("notes.txt"), &[], 1.0)
                 .unwrap_err()
                 .to_string()
-                .contains("not an STL or OBJ")
+                .contains("not a STEP, STL or OBJ")
         );
     }
 }

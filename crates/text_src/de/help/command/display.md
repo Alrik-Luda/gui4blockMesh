@@ -43,7 +43,9 @@ tip: Die Zellunterteilungen auf den Blockflächen zeigen oder verbergen
 Zeigt oder verbirgt die Zellunterteilungen: auf jeder Blockfläche das Raster der Zellen, die
 blockMesh erzeugen wird, aus den [[help::glossary::CELL_COUNT|Zellanzahlen]] und der
 [[help::glossary::GRADING|Gradierung]] des Blocks. Die Punkte entlang jeder Kante werden so
-gesetzt, wie blockMesh sie setzt. Die Zellen im Inneren eines Blocks werden nicht gezeichnet.
+gesetzt, wie blockMesh sie setzt. Die Zellen im Inneren eines Blocks werden nicht gezeichnet,
+und auf einer Fläche mit mehr als einer Million Zellen nur jede zweite, dritte oder weitere
+Linie.
 
 ## colour_by_region
 tip: Die äußeren Flächen nach Region statt nach Patch färben, oder zurück

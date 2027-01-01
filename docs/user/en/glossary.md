@@ -1,6 +1,6 @@
 # Glossary
 
-_Generated for gui4blockMesh 0.4.0_
+_Generated for gui4blockMesh 0.4.1_
 
 <!-- Generated from the help texts by a test (src/user_docs.rs); do not edit by hand.
 Rewrite with `GUI4BLOCKMESH_UPDATE_DOCS=1 cargo test -p gui4blockmesh user_docs`. -->
@@ -15,6 +15,15 @@ _A point that relations never move; only you do_
 Relations move followers to keep themselves true, but never an anchored point. Points you type in or snap to something are anchored by themselves, so that a relation does not pull them away from where you put them; the Editing page of the [Preferences](reference.md#preferences-window) can turn that off.
 
 Unlike a [lock](#glossary-lock), an anchor does not stop your own edits.
+
+<a id="glossary-aspect_ratio"></a>
+## Aspect ratio
+
+_How much longer a cell is than it is thin_
+
+A cube has an aspect ratio of 1. Long, thin cells are fine where the flow runs along them, as in a boundary layer, but slow the solver down elsewhere. checkMesh fails a mesh with an aspect ratio over 1000. In a two-dimensional case only the two solved directions count.
+
+Change it with the [cell counts](#glossary-cell_count) and the [grading](#glossary-grading) of the block.
 
 <a id="glossary-block"></a>
 ## Block
@@ -166,6 +175,15 @@ Multi-region cases, such as a fluid and a solid that exchange heat, have one mes
 
 gui4blockMesh opens one blockMeshDict at a time. A [region](#glossary-cell_zone) in gui4blockMesh, the name given to blocks, is a cell zone inside one mesh.
 
+<a id="glossary-non_orthogonality"></a>
+## Non-orthogonality
+
+_The angle between a face and the line joining the centres of its two cells; best near 0°_
+
+Where two cells meet, the line between their centres should cross their common face at a right angle. The non-orthogonality is how far the line leans away from that. At 0° the solver's gradients across the face are at their most accurate; above 70° most cases need extra correctors or become unstable, and above 90° checkMesh fails the mesh.
+
+It comes from sheared blocks, from curved edges that bend one side of a block only, and from neighbours of very different shape. Move the corners so that the block's edges meet nearer to right angles.
+
 <a id="glossary-patch"></a>
 ## Patch
 
@@ -239,6 +257,15 @@ _The two ways a block writes its grading: one per direction, or one per edge_
 `simpleGrading` gives three gradings, one for each [direction](#glossary-block_direction), and every edge in that direction gets it. `edgeGrading` gives twelve, one per edge: first the four edges of the first direction (points 0–1, 3–2, 7–6, 4–5), then the second (0–3, 1–2, 5–6, 4–7), then the third (0–4, 1–5, 2–6, 3–7).
 
 A dictionary keeps the form it was read with. Once you change a block's grading, gui4blockMesh writes `simpleGrading` if the four edges of each direction agree, and `edgeGrading` if they don't.
+
+<a id="glossary-skewness"></a>
+## Skewness
+
+_How far the line joining two cells misses the centre of their face; best near 0_
+
+The solver takes the value on a face from the line between the centres of its two cells. The skewness is how far that line passes beside the centre of the face, measured against the size of the face there. checkMesh fails a mesh with a skewness over 4.
+
+It comes from cells whose sizes or directions change abruptly from one to the next, such as at a sharp bend with few cells.
 
 <a id="glossary-stack"></a>
 ## Stack

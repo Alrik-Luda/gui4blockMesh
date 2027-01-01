@@ -80,12 +80,6 @@ tip: Two directions of this block are linked and need the same grading
 As with cell counts, edges linked through the neighbouring blocks must be graded the same.
 Give both directions the same grading.
 
-## extrusion_changed
-tip: The extrusion changed since, so its depth can't be set any more
-
-The depth field only works right after [[help::command::create::EXTRUDE]]. Move the outer
-faces with the move tool instead.
-
 ## select_one_block
 tip: Edit block works on exactly one block
 

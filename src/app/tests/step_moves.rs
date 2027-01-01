@@ -3,7 +3,7 @@
 
 use super::step_tree::{
     active, app_with_tree, assert_steps_give_the_model, corners_of, draw_box, edge, exported,
-    extrude, reopened, says, type_coordinate, type_depth, vertex,
+    extrude, reopened, says, type_coordinate, vertex,
 };
 use super::*;
 use crate::app::step_moves::TypedChange;
@@ -12,6 +12,8 @@ use crate::app::transform::{Placement, SnapMark};
 use crate::editing::step_changes::{Change, MoveAlong, StepPivot, Transform};
 use crate::editing::steps::{Origin, StepAction, StepOutcome, StepValue};
 use crate::editing::{Axis, PointMap, TransformConstraint};
+use crate::input::shortcuts::InputAction;
+use crate::selection::ElementKind;
 use crate::ui::number_field::{FieldInput, FieldUnit, read};
 use mesh_model::VertexId;
 
@@ -23,7 +25,7 @@ pub(super) fn pick_block(app: &mut ViewportApp, index: usize) {
 
 /// The transform of step `index`.
 fn transform_of(app: &ViewportApp, index: usize) -> Transform {
-    match &app.history.steps().steps()[index].action {
+    match &app.history.edits.steps().steps()[index].action {
         StepAction::Transform(transform) => transform.as_ref().clone(),
         other => panic!("{other:?}"),
     }
@@ -31,30 +33,7 @@ fn transform_of(app: &ViewportApp, index: usize) -> Transform {
 
 /// Moves what is picked by `delta`, as a drag does.
 fn shift(app: &mut ViewportApp, delta: DVec3) {
-    app.move_selection_by(delta, Placement::Dragged, app.relation_policy());
-}
-
-/// Types `text` in field `index` of the dialog of `tool`, which shows the total.
-pub(super) fn type_in_tool(app: &mut ViewportApp, tool: MouseTool, index: usize, text: &str) {
-    app.mouse_tool = tool;
-    app.sync_tool_step();
-    let total = app.tool_total().unwrap();
-    let typed = match (&total.transform.change, total.index) {
-        (Change::Move { along, .. }, _) => {
-            let is_to_place = matches!(along[index], MoveAlong::To(_));
-            TypedChange::Distance(index, input(app, text, FieldUnit::Length), is_to_place)
-        }
-        (Change::Rotate { axis, .. }, Some(_)) if axis[index] == 1.0 => {
-            TypedChange::Angle(input(app, text, FieldUnit::Plain))
-        }
-        (Change::Rotate { .. }, _) => {
-            let value = input(app, text, FieldUnit::Plain);
-            let value = crate::app::step_moves::step_value(&value, 1.0);
-            TypedChange::Turn(total.axes.col(index), value)
-        }
-        (Change::Scale { .. }, _) => TypedChange::Factor(index, input(app, text, FieldUnit::Plain)),
-    };
-    app.take_typed_total(&total, typed);
+    app.move_selection_by(delta, Placement::Dragged);
 }
 
 fn input(app: &ViewportApp, text: &str, unit: FieldUnit) -> FieldInput {
@@ -62,7 +41,7 @@ fn input(app: &ViewportApp, text: &str, unit: FieldUnit) -> FieldInput {
 }
 
 fn n_steps(app: &ViewportApp) -> usize {
-    app.history.steps().steps().len()
+    app.history.edits.steps().steps().len()
 }
 
 #[test]
@@ -77,11 +56,15 @@ fn moving_four_times_is_one_step_until_something_is_built_on_it() {
     }
     assert_eq!(n_steps(&app), 11, "ten steps for the box, one move");
     assert_eq!(position_of(&app, b[0]), DVec3::X);
-    let title =
-        |app: &ViewportApp, i: usize| app.history.steps().steps()[i].action.title().resolve();
+    let title = |app: &ViewportApp, i: usize| {
+        app.history.edits.steps().steps()[i]
+            .action
+            .title()
+            .resolve()
+    };
     assert_eq!(title(&app, 10), "Move 1 block");
     assert_eq!(app.step_tree.open, Some(10), "its dialog is open");
-    assert_eq!(app.selection.explicit(ElementKind::Block).len(), 1);
+    assert_eq!(app.pick.selection.explicit(ElementKind::Block).len(), 1);
     assert_steps_give_the_model(&app);
 
     // Each of the four can still be undone.
@@ -104,7 +87,7 @@ fn moving_four_times_is_one_step_until_something_is_built_on_it() {
         "the block moves again after the extrusion"
     );
     assert_steps_give_the_model(&app);
-    let origins = app.history.steps().origins();
+    let origins = app.history.edits.steps().origins();
     let of = |i: usize| origins[i].iter().copied().collect::<Vec<_>>();
     assert_eq!(of(10), [Origin::Step(9)]);
     assert_eq!(
@@ -119,7 +102,7 @@ fn moving_four_times_is_one_step_until_something_is_built_on_it() {
     app.take_typed(10, Typed::Change(TypedChange::Distance(0, typed, false)));
     assert_eq!(position_of(&app, b[0]), DVec3::new(4.0, 1.0, 1.0));
     assert_eq!(position_of(&app, far), DVec3::splat(9.0));
-    let outer = app.history.steps().steps()[12].made.outer[0].clone();
+    let outer = app.history.edits.steps().steps()[12].made.outer[0].clone();
     assert!(outer.iter().all(|id| position_of(&app, *id).x >= 4.0));
     app.suppress_step(10, true);
     assert_eq!(position_of(&app, b[0]), DVec3::Z);
@@ -134,7 +117,7 @@ fn a_place_is_kept_and_a_variable_goes_into_the_dictionary() {
     let ids = draw_box(&mut app);
     app.select_explicitly(ElementKind::Point, &[vec![ids[1]]]);
     app.transform.dialog.goes_to_place[0] = true;
-    type_in_tool(&mut app, MouseTool::Move, 0, "L");
+    app.type_in_tool(MouseTool::Move, 0, "L");
     assert_eq!(n_steps(&app), 11);
     assert_eq!(position_of(&app, ids[1]), DVec3::X * 2.0);
     let model = &app.document().unwrap().model;
@@ -172,7 +155,7 @@ fn a_place_is_kept_and_a_variable_goes_into_the_dictionary() {
     app.apply_element_edit(length(StepValue::number(0.0)));
     assert!(app.notice_text().unwrap().contains("above 0"));
     app.apply_element_edit(length(StepValue::number(5.0)));
-    assert_eq!(app.history.steps().steps().len(), 12);
+    assert_eq!(app.history.edits.steps().steps().len(), 12);
 }
 
 #[test]
@@ -196,13 +179,16 @@ fn a_point_snapped_onto_another_stays_on_it() {
     assert_eq!(position_of(&app, point), DVec3::new(2.0, 3.0, 4.0));
     type_coordinate(&mut app, 0, 0, 2, "7");
     assert_eq!(position_of(&app, point), DVec3::new(2.0, 3.0, 7.0));
-    let origins = app.history.steps().origins();
+    let origins = app.history.edits.steps().origins();
     assert_eq!(origins[2].len(), 2, "it hangs on both points");
     assert_steps_give_the_model(&app);
     // Without that point it stays where it was last.
     app.suppress_step(0, true);
     assert_eq!(position_of(&app, point), DVec3::new(2.0, 3.0, 7.0));
-    assert_eq!(app.history.steps().steps()[2].outcome, StepOutcome::Active);
+    assert_eq!(
+        app.history.edits.steps().steps()[2].outcome,
+        StepOutcome::Active
+    );
     app.suppress_step(0, false);
     run_frames_from(&ctx, &mut app, 40, 2);
 }
@@ -214,15 +200,15 @@ fn turns_and_scales_add_up_about_the_middle_and_about_a_point() {
     draw_box(&mut app);
     let b = corners_of(&app, 9);
     pick_block(&mut app, 9);
-    type_in_tool(&mut app, MouseTool::Rotate, 2, "30");
-    type_in_tool(&mut app, MouseTool::Rotate, 2, "90");
+    app.type_in_tool(MouseTool::Rotate, 2, "30");
+    app.type_in_tool(MouseTool::Rotate, 2, "90");
     assert_eq!(n_steps(&app), 11, "the field holds the total");
     assert!(position_of(&app, b[0]).distance(DVec3::X) < 1e-12);
-    type_in_tool(&mut app, MouseTool::Rotate, 0, "10");
+    app.type_in_tool(MouseTool::Rotate, 0, "10");
     assert_eq!(n_steps(&app), 12, "about another axis it is a new step");
     tap_and_wait(&ctx, &mut app, 20, egui::Key::Z, egui::Modifiers::COMMAND);
-    type_in_tool(&mut app, MouseTool::Scale, 0, "2");
-    type_in_tool(&mut app, MouseTool::Scale, 0, "3");
+    app.type_in_tool(MouseTool::Scale, 0, "2");
+    app.type_in_tool(MouseTool::Scale, 0, "3");
     assert_eq!(n_steps(&app), 12);
     assert!(
         (position_of(&app, b[0]).x - 2.0).abs() < 1e-12,
@@ -231,10 +217,10 @@ fn turns_and_scales_add_up_about_the_middle_and_about_a_point() {
     assert_steps_give_the_model(&app);
 
     // About a corner: it is the corner that counts, not where it was.
-    let selection = app.selection.clone();
+    let selection = app.pick.selection.clone();
     let corner = position_of(&app, b[3]);
     app.transform.set_pivot(corner, &selection);
-    type_in_tool(&mut app, MouseTool::Rotate, 2, "90");
+    app.type_in_tool(MouseTool::Rotate, 2, "90");
     assert_eq!(transform_of(&app, 12).pivot, StepPivot::Point(b[3]));
     app.suppress_step(11, true);
     app.suppress_step(10, true);
@@ -256,7 +242,6 @@ fn turns_and_scales_add_up_about_the_middle_and_about_a_point() {
             angle: 15_f64.to_radians(),
         },
         Placement::Dragged,
-        app.relation_policy(),
     );
     let Change::Rotate { axis, angle } = transform_of(&app, 13).change else {
         panic!("a turn");
@@ -280,7 +265,7 @@ fn a_deletion_is_a_step_and_says_what_it_took_from_the_later_ones() {
     assert_eq!((n_blocks(&app), n_steps(&app)), (1, 12));
     assert!(app.notice_text().unwrap().contains("1 block"));
     assert_eq!(app.step_tree.open, None);
-    assert!(app.selection.is_empty());
+    assert!(app.pick.selection.is_empty());
     assert_steps_give_the_model(&app);
 
     // Deleted earlier than it is used: the later step says so, and comes back.
@@ -291,10 +276,10 @@ fn a_deletion_is_a_step_and_says_what_it_took_from_the_later_ones() {
     assert_eq!(active(&app).len(), 13);
     app.suppress_step(11, false);
     assert_eq!(active(&app).len(), 13, "the edge has lost its corner");
-    let StepOutcome::Missing(parts) = &app.history.steps().steps()[13].outcome else {
+    let StepOutcome::Missing(parts) = &app.history.edits.steps().steps()[13].outcome else {
         panic!("it needs the corner");
     };
-    assert_eq!(app.history.steps().removers(13, parts), [11]);
+    assert_eq!(app.history.edits.steps().removers(13, parts), [11]);
     run_frames_from(&ctx, &mut app, 30, 2);
     app.suppress_step(11, true);
     assert_eq!(active(&app).len(), 13);
@@ -308,11 +293,11 @@ fn moves_and_deletions_travel_with_the_file() {
     draw_box(&mut app);
     let b = corners_of(&app, 9);
     extrude(&mut app, &[b[4..].to_vec()]);
-    type_depth(&mut app, 10, "L");
+    app.type_depth(10, "L");
     pick_block(&mut app, 9);
-    type_in_tool(&mut app, MouseTool::Move, 0, "L * (1 + 1)");
-    app.selection.add(ElementKind::Point, &[b[0]]);
-    type_in_tool(&mut app, MouseTool::Rotate, 2, "n");
+    app.type_in_tool(MouseTool::Move, 0, "L * (1 + 1)");
+    app.pick.selection.add(ElementKind::Point, &[b[0]]);
+    app.type_in_tool(MouseTool::Rotate, 2, "n");
     let goal = vertex(&mut app, DVec3::splat(6.0));
     app.select_explicitly(ElementKind::Point, &[vec![b[6]]]);
     let map = PointMap::Translate(DVec3::Z * (6.0 - position_of(&app, b[6]).z));
@@ -324,11 +309,11 @@ fn moves_and_deletions_travel_with_the_file() {
     );
     let key = crate::selection::element_key(&[b[4], b[5]]);
     app.select_explicitly(ElementKind::Line, &[key]);
-    let selection = app.selection.clone();
+    let selection = app.pick.selection.clone();
     app.transform
         .set_pivot(DVec3::new(0.1, 0.2, 0.3), &selection);
-    type_in_tool(&mut app, MouseTool::Scale, 1, "1.25");
-    let upper = app.history.steps().steps()[10]
+    app.type_in_tool(MouseTool::Scale, 1, "1.25");
+    let upper = app.history.edits.steps().steps()[10]
         .made
         .blocks
         .keys()
@@ -360,8 +345,8 @@ fn moves_and_deletions_travel_with_the_file() {
         "written again, it is the same file"
     );
     assert_eq!(
-        back.history.steps().origins(),
-        app.history.steps().origins()
+        back.history.edits.steps().origins(),
+        app.history.edits.steps().origins()
     );
     assert_steps_give_the_model(&back);
     back.suppress_step(16, true);
@@ -384,10 +369,10 @@ fn a_click_on_a_step_takes_its_tool_up_again_and_dragging_goes_on_with_it() {
     draw_box(&mut app);
     let b = corners_of(&app, 9);
     pick_block(&mut app, 9);
-    let selection = app.selection.clone();
+    let selection = app.pick.selection.clone();
     app.transform.set_pivot(DVec3::splat(3.0), &selection);
-    type_in_tool(&mut app, MouseTool::Rotate, 2, "90");
-    app.selection.clear();
+    app.type_in_tool(MouseTool::Rotate, 2, "90");
+    app.pick.selection.clear();
     app.leave_transform_tools();
     run_frames_from(&ctx, &mut app, 10, 3);
     let click = |app: &mut ViewportApp, index: usize, frame: usize| {
@@ -397,20 +382,20 @@ fn a_click_on_a_step_takes_its_tool_up_again_and_dragging_goes_on_with_it() {
         run_frames_from(&ctx, app, frame + 4, 2);
     };
     click(&mut app, 10, 20);
-    assert_eq!(app.mouse_tool, MouseTool::Rotate);
-    assert_eq!(app.selection.explicit(ElementKind::Block).len(), 1);
+    assert_eq!(app.pick.mouse_tool, MouseTool::Rotate);
+    assert_eq!(app.pick.selection.explicit(ElementKind::Block).len(), 1);
     assert_eq!(app.resting_pivot(), Some(DVec3::splat(3.0)));
-    type_in_tool(&mut app, MouseTool::Rotate, 2, "0");
+    app.type_in_tool(MouseTool::Rotate, 2, "0");
     assert_eq!(n_steps(&app), 11, "it goes on with the step");
     assert!(position_of(&app, b[0]).length() < 1e-12);
     // Rotate about a fixed pivot, moved in the dialog.
-    type_in_tool(&mut app, MouseTool::Rotate, 2, "180");
+    app.type_in_tool(MouseTool::Rotate, 2, "180");
     let typed = input(&app, "1", FieldUnit::Length);
     app.take_typed(10, Typed::Change(TypedChange::Pivot(0, typed)));
     assert!(position_of(&app, b[0]).distance(DVec3::new(2.0, 6.0, 0.0)) < 1e-12);
     click(&mut app, 9, 40);
     assert_eq!(
-        app.mouse_tool,
+        app.pick.mouse_tool,
         MouseTool::Select,
         "Create block has no tool to go on with"
     );
@@ -424,7 +409,7 @@ fn a_dragged_move_ends_as_a_step() {
     let ids: Vec<VertexId> = draw_box(&mut app).to_vec();
     app.select_explicitly(ElementKind::Point, &[vec![ids[2]]]);
     app.handle_action(InputAction::ToggleMoveTool, &ctx);
-    assert_eq!(app.mouse_tool, MouseTool::Move);
+    assert_eq!(app.pick.mouse_tool, MouseTool::Move);
     app.handle_action(InputAction::FitAll, &ctx);
     run_frames_from(&ctx, &mut app, 10, 3);
     let start = free_spot(&app);
@@ -459,7 +444,7 @@ fn the_tools_dialog_shows_the_total_and_the_keyboard_goes_through_it() {
         frame += 5;
     };
     press(&mut app, egui::Key::M);
-    assert_eq!(app.mouse_tool, MouseTool::Move);
+    assert_eq!(app.pick.mouse_tool, MouseTool::Move);
     let write = |app: &mut ViewportApp, frame: usize, text: &str| {
         let all = egui::Modifiers::COMMAND;
         run_frame_held(&ctx, app, frame, vec![key_press(egui::Key::A, all)], all);
@@ -513,7 +498,7 @@ fn the_tools_dialog_shows_the_total_and_the_keyboard_goes_through_it() {
     app.handle_action(InputAction::LeaveTool, &ctx);
     app.handle_action(InputAction::LeaveTool, &ctx);
     assert_eq!(
-        (app.mouse_tool, app.step_tree.open),
+        (app.pick.mouse_tool, app.step_tree.open),
         (MouseTool::Select, None)
     );
 }
@@ -525,14 +510,14 @@ fn a_move_in_local_coordinates_keeps_its_axes_and_its_variable() {
     draw_box(&mut app);
     let b = corners_of(&app, 9);
     pick_block(&mut app, 9);
-    type_in_tool(&mut app, MouseTool::Rotate, 2, "90");
+    app.type_in_tool(MouseTool::Rotate, 2, "90");
     let key = crate::selection::element_key(&[b[1], b[2], b[5], b[6]]);
     app.select_explicitly(ElementKind::Face, &[key]);
-    app.mouse_tool = MouseTool::Move;
+    app.pick.mouse_tool = MouseTool::Move;
     app.toggle_local_frame();
     let before = position_of(&app, b[1]);
     for text in ["1", "L"] {
-        type_in_tool(&mut app, MouseTool::Move, 1, text);
+        app.type_in_tool(MouseTool::Move, 1, text);
     }
     assert_eq!(n_steps(&app), 12);
     let by = position_of(&app, b[1]) - before;

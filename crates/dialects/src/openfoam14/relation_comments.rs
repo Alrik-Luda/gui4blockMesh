@@ -44,8 +44,8 @@ use std::fmt::Write as _;
 use glam::DVec3;
 use mesh_model::relations::measure::fit_problem;
 use mesh_model::{
-    AreaLimits, Axis, BlockMeshModel, HEX_EDGE_CORNERS, LineId, LineShape, LockAxes, LockedElement,
-    Reference, RelatedElement, Relation, RelationKind, ValueUnit, VertexId,
+    AreaLimits, Axis, BlockMeshModel, LineId, LockAxes, LockedElement, Reference, RelatedElement,
+    Relation, RelationKind, ValueUnit, VertexId,
 };
 
 use super::format::{direction, exact, number, point};
@@ -70,37 +70,28 @@ const AXIS_WORD: &str = "axis";
 /// The word in a lock comment before the axes it does not turn about.
 const TURNS_WORD: &str = "turns";
 
-/// The lines that exist again when the written file is read back: curved lines (the
-/// `edges` list keeps them), the edges of written blocks and, when kept, the loose edges
-/// and the sides of loose faces.
+/// The lines that exist again when the written file is read back: the edges of written blocks
+/// and, when kept, the loose edges and the sides of loose faces.
 fn lines_read_back(
     model: &BlockMeshModel,
     plan: &ExportPlan,
     loose: Option<&LooseGeometry>,
 ) -> BTreeSet<LineId> {
     let pair = |a: VertexId, b: VertexId| (a.min(b), a.max(b));
-    let mut ends: BTreeSet<(VertexId, VertexId)> = BTreeSet::new();
-    for written in &plan.blocks {
-        if let Some(block) = model.block(written.id) {
-            ends.extend(
-                HEX_EDGE_CORNERS
-                    .iter()
-                    .map(|[i, j]| pair(block.vertices[*i], block.vertices[*j])),
-            );
-        }
+    let mut ends = plan.block_edges(model);
+    let faces = loose.into_iter().flat_map(|loose| &loose.faces);
+    for face in faces.filter_map(|id| model.face(*id)) {
+        let points = &face.vertices;
+        ends.extend((0..points.len()).map(|i| pair(points[i], points[(i + 1) % points.len()])));
     }
-    if let Some(loose) = loose {
-        ends.extend(loose.edges.iter().map(|(a, b)| pair(*a, *b)));
-        for face in &loose.faces {
-            ends.extend((0..face.len()).map(|i| pair(face[i], face[(i + 1) % face.len()])));
-        }
-    }
-    model
-        .iter_lines()
-        .filter(|(_, line)| {
-            !matches!(line.shape, LineShape::Straight) || ends.contains(&pair(line.start, line.end))
-        })
+    (model.iter_lines())
+        .filter(|(_, line)| ends.contains(&pair(line.start, line.end)))
         .map(|(id, _)| id)
+        .chain(
+            loose
+                .into_iter()
+                .flat_map(|loose| loose.edges.iter().copied()),
+        )
         .collect()
 }
 
@@ -124,107 +115,41 @@ pub(super) fn write(
     {
         return;
     }
-    let read_back = lines_read_back(model, plan, loose);
-    let edge_text = |id: &LineId| -> Option<String> {
-        let line = model.line(*id).filter(|_| read_back.contains(id))?;
-        Some(format!(
-            "({} {})",
-            plan.label(line.start),
-            plan.label(line.end)
-        ))
+    let writer = CommentWriter {
+        model,
+        plan,
+        loose,
+        read_back: lines_read_back(model, plan, loose),
     };
-    let mut lines = Vec::new();
-    for relation in &settings.relations {
-        let elements: Option<Vec<String>> = relation
-            .elements()
-            .iter()
-            .map(|element| match element {
-                RelatedElement::Point(p) => Some(plan.label(*p).to_string()),
-                RelatedElement::Edge(id) => edge_text(id),
-            })
-            .collect();
-        let Some(elements) = elements else {
-            continue;
-        };
-        let mut words = vec![relation.kind.word()];
-        if let Some(plane) = &relation.plane {
-            words.push(plane.clone());
-        }
-        if relation.kind.has_value() {
-            // In the dictionary's units (squared for an area), an angle in degrees.
-            let unit = relation.kind.value_unit();
-            let shown = unit.shown(relation.value, plan.factor);
-            words.push(match unit {
-                ValueUnit::Length => number(shown),
-                ValueUnit::Angle | ValueUnit::Area | ValueUnit::Ratio => exact(shown),
-            });
-        }
-        if let Some(expression) = &relation.expression
-            && relation.kind.has_value()
-        {
-            words.push(expression_word(expression));
-        }
-        if let Some(limits) = relation.limits.filter(|_| relation.kind.takes_faces()) {
-            words.push(limits_word(limits));
-        }
-        if relation.is_flipped {
-            words.push(FLIPPED_WORD.to_string());
-        }
-        words.extend(elements);
-        lines.push(format!(
-            "{LOOSE_GEOMETRY_MARKER} {RELATION_WORD} {}",
-            words.join(" ")
-        ));
-    }
-    for (element, axes) in &settings.locks {
-        let reference = match element {
-            LockedElement::Point(id) => Some(plan.label(*id).to_string()),
-            LockedElement::Edge(id) => edge_text(id),
-            LockedElement::Face(id) => model
-                .face(*id)
-                .filter(|face| {
-                    plan.count_blocks_using_loop(&face.vertices) > 0
-                        || loose.is_some_and(|l| l.faces.contains(&face.vertices))
-                })
-                .map(|face| format!("({})", plan.loop_labels(&face.vertices))),
-            LockedElement::Block(id) => plan
-                .blocks
-                .iter()
-                .find(|written| written.id == *id)
-                .and_then(|_| model.block(*id))
-                .map(|block| {
-                    let labels: Vec<&str> = block.vertices.iter().map(|v| plan.label(*v)).collect();
-                    format!("({})", labels.join(" "))
-                }),
-        };
-        let Some(reference) = reference else {
-            continue;
-        };
-        lines.push(format!(
-            "{LOOSE_GEOMETRY_MARKER} {LOCK_WORD} {} {reference} {}",
-            element_word(*element),
+    let mut lines: Vec<String> = (settings.relations.iter())
+        .filter_map(|relation| Some(format!("{RELATION_WORD} {}", writer.relation(relation)?)))
+        .collect();
+    // In the order of the points, not of the ids, which change when the file is read again.
+    let mut locks: Vec<_> = settings.locks.iter().collect();
+    locks.sort_by_cached_key(|(element, _)| place_of_lock(model, **element));
+    lines.extend(locks.into_iter().filter_map(|(element, axes)| {
+        let (word, reference) = (element_word(*element), writer.locked(*element)?);
+        Some(format!(
+            "{LOCK_WORD} {word} {reference} {}",
             axes_words(axes)
-        ));
-    }
+        ))
+    }));
     if !anchored.is_empty() {
-        lines.push(format!(
-            "{LOOSE_GEOMETRY_MARKER} {ANCHOR_WORD} {}",
-            anchored.join(" ")
-        ));
+        lines.push(format!("{ANCHOR_WORD} {}", anchored.join(" ")));
     }
-    for reference in &settings.references {
+    lines.extend(settings.references.iter().map(|reference| {
         let word = if reference.is_plane() {
             PLANE_WORD
         } else {
             AXIS_WORD
         };
-        lines.push(format!(
-            "{LOOSE_GEOMETRY_MARKER} {REFERENCE_WORD} {word} {} {} {}",
+        format!(
+            "{REFERENCE_WORD} {word} {} {} {}",
             reference.name,
             point(reference.origin(), plan.factor),
             direction(reference.direction())
-        ));
-    }
+        )
+    }));
     if lines.is_empty() {
         return;
     }
@@ -233,9 +158,90 @@ pub(super) fn write(
         "{LOOSE_GEOMETRY_MARKER}: relations, locks, anchors and reference geometry, kept for the GUI"
     );
     for line in lines {
-        let _ = writeln!(out, "{line}");
+        let _ = writeln!(out, "{LOOSE_GEOMETRY_MARKER} {line}");
     }
     out.push('\n');
+}
+
+/// Where a lock stands among the others: by its element's kind and points.
+fn place_of_lock(model: &BlockMeshModel, element: LockedElement) -> (usize, Vec<VertexId>) {
+    let (kind, points) = match element {
+        LockedElement::Point(id) => (0, Some(vec![id])),
+        LockedElement::Edge(id) => (1, model.line(id).map(|line| vec![line.start, line.end])),
+        LockedElement::Face(id) => (2, model.face(id).map(|face| face.vertices.clone())),
+        LockedElement::Block(id) => (3, model.block(id).map(|block| block.vertices.to_vec())),
+    };
+    let mut points = points.unwrap_or_default();
+    points.sort();
+    (kind, points)
+}
+
+/// Writes relations and locks by the points of the file.
+struct CommentWriter<'a> {
+    model: &'a BlockMeshModel,
+    plan: &'a ExportPlan,
+    loose: Option<&'a LooseGeometry>,
+    /// The lines that are there when the file is read again.
+    read_back: BTreeSet<LineId>,
+}
+
+impl CommentWriter<'_> {
+    /// An edge by its points; `None` if it is not read back.
+    fn edge(&self, id: LineId) -> Option<String> {
+        let line = (self.model.line(id)).filter(|_| self.read_back.contains(&id))?;
+        let [start, end] = [line.start, line.end].map(|v| self.plan.label(v));
+        Some(format!("({start} {end})"))
+    }
+
+    /// A relation: its kind, plane, value and settings, then its elements; `None` if one of
+    /// them is not written.
+    fn relation(&self, relation: &Relation) -> Option<String> {
+        let elements: Vec<String> = (relation.elements().iter())
+            .map(|element| match element {
+                RelatedElement::Point(p) => Some(self.plan.label(*p).to_string()),
+                RelatedElement::Edge(id) => self.edge(*id),
+            })
+            .collect::<Option<_>>()?;
+        let mut words = vec![relation.kind.word()];
+        words.extend(relation.plane.clone());
+        if relation.kind.has_value() {
+            // In the dictionary's units (squared for an area), an angle in degrees.
+            let unit = relation.kind.value_unit();
+            let shown = unit.shown(relation.value, self.plan.factor);
+            words.push(match unit {
+                ValueUnit::Length => number(shown),
+                ValueUnit::Angle | ValueUnit::Area | ValueUnit::Ratio => exact(shown),
+            });
+            words.extend(relation.expression.as_deref().map(expression_word));
+        }
+        if relation.kind.takes_faces() {
+            words.extend(relation.limits.map(limits_word));
+        }
+        if relation.is_flipped {
+            words.push(FLIPPED_WORD.to_string());
+        }
+        words.extend(elements);
+        Some(words.join(" "))
+    }
+
+    /// A locked element by its points; `None` if it is not written.
+    fn locked(&self, element: LockedElement) -> Option<String> {
+        match element {
+            LockedElement::Point(id) => Some(self.plan.label(id).to_string()),
+            LockedElement::Edge(id) => self.edge(id),
+            LockedElement::Face(id) => {
+                let points = &self.model.face(id)?.vertices;
+                let is_written = self.plan.count_blocks_using_loop(points) > 0
+                    || self.loose.is_some_and(|l| l.faces.contains(&id));
+                is_written.then(|| format!("({})", self.plan.loop_labels(points)))
+            }
+            LockedElement::Block(id) => {
+                let is_written = self.plan.blocks.iter().any(|written| written.id == id);
+                let block = self.model.block(id).filter(|_| is_written)?;
+                Some(format!("({})", self.plan.loop_labels(&block.vertices)))
+            }
+        }
+    }
 }
 
 /// The word of a locked element's kind.

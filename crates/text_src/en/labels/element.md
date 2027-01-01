@@ -64,3 +64,6 @@ Patches ({n})
 
 ## regions
 Regions ({n})
+
+## control_point
+Control point {n} of {edge}

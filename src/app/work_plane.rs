@@ -99,6 +99,7 @@ impl ViewportApp {
     pub(super) fn picked_reference_plane(&self) -> Option<String> {
         let document = self.document.as_ref()?;
         let planes: Vec<&String> = self
+            .pick
             .selection
             .references()
             .iter()
@@ -284,34 +285,36 @@ impl ViewportApp {
     /// or turned, and gives a pane whose plane is gone its default view back.
     pub(super) fn refresh_plane_views(&mut self) {
         for pane in [PaneId::Top, PaneId::Front, PaneId::Right] {
-            let Some(SideView::Plane { name, back, .. }) = self.panes.side_view_of(pane).cloned()
+            let Some(SideView::Plane { name, back, .. }) =
+                self.view.panes.side_view_of(pane).cloned()
             else {
                 continue;
             };
             let now = self
                 .plane_side_view(name.as_deref(), back)
                 .unwrap_or_else(|| SideView::Standard(pane.side_view().expect("a side pane")));
-            if self.panes.side_view_of(pane) != Some(&now) {
-                self.panes.set_side_view(pane, now);
+            if self.view.panes.side_view_of(pane) != Some(&now) {
+                self.view.panes.set_side_view(pane, now);
             }
         }
     }
 
     /// Makes side pane `pane` show `view` and fits the model in it.
     pub(super) fn show_side_view(&mut self, pane: PaneId, view: SideView) {
-        self.panes.set_side_view(pane, view);
-        let mut camera = *self.panes.camera(pane);
-        self.scene.fit_camera(&mut camera, self.panes.size(pane));
+        self.view.panes.set_side_view(pane, view);
+        let mut camera = *self.view.panes.camera(pane);
+        self.scene
+            .fit_camera(&mut camera, self.view.panes.size(pane));
         self.move_camera(pane, camera);
     }
 
     /// The menu of a side pane's label: the standard views, the work plane, the reference
     /// planes and the pane's default view; the choice is shown at once.
     pub(super) fn pane_view_menu(&mut self, ui: &mut egui::Ui, pane: PaneId) {
-        let Some(current) = self.panes.side_view_of(pane).cloned() else {
+        let Some(current) = self.view.panes.side_view_of(pane).cloned() else {
             return;
         };
-        let toward_eye = self.panes.camera(pane).compute_eye_direction();
+        let toward_eye = self.view.panes.camera(pane).compute_eye_direction();
         let mut chosen = None;
         ui.label(egui::RichText::new(text_src::label(labels::view::SHOW_IN_PANE)).weak());
         for view in StandardView::ALL {
@@ -370,7 +373,7 @@ impl ViewportApp {
         let [right, up, back] = plane.axes_facing(to.compute_eye_direction());
         to.set_view_axes(right, up, back);
         to.projection = crate::viewport::camera::Projection::Orthographic;
-        self.scene.fit_camera(&mut to, self.panes.size(pane));
+        self.scene.fit_camera(&mut to, self.view.panes.size(pane));
         self.move_camera(pane, to);
     }
 
@@ -378,23 +381,23 @@ impl ViewportApp {
     /// onto the picked reference plane (else the work plane), as one undo step; locking
     /// also keeps them on it (a reference plane only). The picks stay picked.
     pub(super) fn snap_to_plane(&mut self, lock: bool) {
-        let points = self.selection.points().clone();
+        let points = self.pick.selection.points().clone();
         let Some((origin, normal, name)) = self.snap_target_plane() else {
-            self.notices.post(
+            self.messages.notices.post(
                 Severity::Note,
                 Message::new(report::planes::PICK_POINTS_AND_PLANE),
             );
             return;
         };
         if points.is_empty() {
-            self.notices.post(
+            self.messages.notices.post(
                 Severity::Note,
                 Message::new(report::planes::PICK_POINTS_AND_PLANE),
             );
             return;
         }
         if lock && name.is_none() {
-            self.notices.post(
+            self.messages.notices.post(
                 Severity::Note,
                 Message::new(report::planes::LOCK_NEEDS_REFERENCE),
             );
@@ -408,7 +411,7 @@ impl ViewportApp {
             match commands_to_snap_to_plane(&document.model, &points, origin, normal, lock_to) {
                 Ok(done) => done,
                 Err(note) => {
-                    self.notices.post(Severity::Warning, note);
+                    self.messages.notices.post(Severity::Warning, note);
                     return;
                 }
             };
@@ -416,7 +419,7 @@ impl ViewportApp {
         let plane_name =
             name.unwrap_or_else(|| text_src::label(labels::planes::WORK_PLANE).to_string());
         if commands.is_empty() {
-            self.notices.post(
+            self.messages.notices.post(
                 Severity::Note,
                 Message::new(report::planes::ALREADY_ON).with("plane", &plane_name),
             );
@@ -428,10 +431,10 @@ impl ViewportApp {
             (status::step::SNAP_TO_PLANE, report::planes::SNAPPED)
         };
         let label = Message::new(step).with("plane", &plane_name);
-        let is_done = if self.has_step_tree && lock {
+        let is_done = if lock {
             let relation = Relation::on_plane(&plane_name, points.iter().copied().collect());
             self.take_relations(label, vec![relation])
-        } else if self.has_step_tree {
+        } else {
             let Some(picked) = self.picked_parts() else {
                 return;
             };
@@ -442,12 +445,9 @@ impl ViewportApp {
                 direction: normal,
             };
             self.take_adjustments(label, vec![Adjustment::Snap { picked, plane }])
-        } else {
-            let selection = self.selection.clone();
-            self.apply_edit_selecting(label, commands, selection)
         };
         if is_done {
-            self.notices.post(
+            self.messages.notices.post(
                 Severity::Note,
                 Message::new(done)
                     .with("plane", &plane_name)

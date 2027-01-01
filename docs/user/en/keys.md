@@ -1,6 +1,6 @@
 # Keys and menus
 
-_Generated for gui4blockMesh 0.4.0_
+_Generated for gui4blockMesh 0.4.1_
 
 <!-- Generated from the program by a test; do not edit by hand. Rewrite with
 `GUI4BLOCKMESH_UPDATE_DOCS=1 cargo test -p gui4blockmesh key_reference`. -->
@@ -14,6 +14,7 @@ Every command with its menu and its keys in the default gui4blockMesh keymap. Ed
 | New blockMeshDict… | `Ctrl+N` |
 | Open blockMeshDict… | `Ctrl+O` |
 | Open case folder… | `Ctrl+Shift+O` |
+| Import geometry… | – |
 | Export blockMeshDict… | `Ctrl+E` |
 | Close dictionary | `Ctrl+W` |
 | Quit | `Ctrl+Q` |
@@ -126,6 +127,7 @@ Every command with its menu and its keys in the default gui4blockMesh keymap. Ed
 | Reorder vertices | – |
 | Reorder vertices (advanced)… | – |
 | Delete | `Delete`, `Backspace` |
+| Mesh quality… | – |
 
 ## Tools
 

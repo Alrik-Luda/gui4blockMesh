@@ -10,6 +10,7 @@
 
 use crate::ui::help::HelpHover;
 use crate::ui::number_field::{FieldUnit, number_text_field};
+use crate::ui::widgets::remark;
 use glam::DVec3;
 use mesh_model::{LineShape, arc_geometry, points_along};
 
@@ -18,8 +19,8 @@ use super::patch_types::{
 };
 use super::tool_dialog::{field_text, parse_field};
 use crate::editing::edge_shapes::{
-    ShapeKind, across, arc_by_angle, arc_by_point, arc_point_for_radius, converted, flipped_arc,
-    interior_points, with_point_inserted, with_points,
+    Conversion, ShapeKind, across, arc_by_angle, arc_by_point, arc_point_for_radius, converted,
+    flipped_arc, interior_points, with_point_inserted, with_points,
 };
 use text_src::{Message, ReportId, help, labels, report, status};
 
@@ -208,10 +209,12 @@ impl ShapeFields {
                 place.start,
                 place.end,
                 &current,
-                wanted,
-                n,
                 place.side,
-                &first,
+                Conversion {
+                    kind: wanted,
+                    n_points: n,
+                    geometry: &first,
+                },
             );
             self.reload(place, &shape);
             self.kind = wanted;
@@ -227,150 +230,136 @@ impl ShapeFields {
         problem
     }
 
-    /// The arc's rows.
+    /// The arc's rows: how it is given, its point or its angle and axis, its radius.
     fn show_arc(
         &mut self,
         ui: &mut egui::Ui,
         place: &EdgePlace,
         unit: &str,
     ) -> Option<Message<ReportId>> {
-        let mut problem = None;
+        let mut problem = self.show_arc_form(ui, place);
+        match self.arc_form {
+            ArcForm::ThroughPoint => {
+                let label = text_src::label(labels::edit_edge::POINT_2);
+                vector_row(ui, label, &mut self.point, unit);
+            }
+            ArcForm::AngleAxis => self.show_angle_and_axis(ui),
+        }
+        problem = self.show_radius(ui, place, unit).or(problem);
+        let arc =
+            (self.value().ok()).and_then(|shape| arc_geometry(place.start, place.end, &shape));
+        let info = match arc {
+            Some(arc) => {
+                let angle = text_src::numbers::decimals(arc.angle_rad.to_degrees(), 2);
+                Message::new(status::window::edit_edge::ARC_TURNS)
+                    .with("angle", angle)
+                    .with("x", field_text(arc.centre.x / self.factor))
+                    .with("y", field_text(arc.centre.y / self.factor))
+                    .with("z", field_text(arc.centre.z / self.factor))
+            }
+            None => Message::new(status::window::edit_edge::ARC_UNBUILDABLE),
+        };
+        remark(ui, info.resolve());
+        problem
+    }
+
+    /// The switch between an arc by a point on it and one by its angle and axis. The arc is
+    /// turned into the other form; a problem if it cannot be.
+    fn show_arc_form(&mut self, ui: &mut egui::Ui, place: &EdgePlace) -> Option<Message<ReportId>> {
         let before = self.arc_form;
+        let mut wanted = before;
         ui.horizontal(|ui| {
             ui.label(text_src::label(labels::edit_edge::BY));
-            ui.radio_value(
-                &mut self.arc_form,
-                ArcForm::ThroughPoint,
-                text_src::label(labels::edit_edge::POINT_ON_IT),
-            );
-            ui.radio_value(
-                &mut self.arc_form,
-                ArcForm::AngleAxis,
-                text_src::label(labels::edit_edge::ANGLE_AND_AXIS),
-            );
+            for (form, name) in [
+                (ArcForm::ThroughPoint, labels::edit_edge::POINT_ON_IT),
+                (ArcForm::AngleAxis, labels::edit_edge::ANGLE_AND_AXIS),
+            ] {
+                ui.radio_value(&mut wanted, form, text_src::label(name));
+            }
         });
-        if self.arc_form != before {
-            let wanted = self.arc_form;
-            self.arc_form = before;
-            let converted = self.value().ok().and_then(|shape| match wanted {
-                ArcForm::AngleAxis => arc_by_angle(place.start, place.end, &shape),
-                ArcForm::ThroughPoint => arc_by_point(place.start, place.end, &shape),
-            });
-            match converted {
-                Some(shape) => self.reload(place, &shape),
-                None => {
-                    self.arc_form = wanted;
-                    problem = Some(Message::new(report::edges::ARC_NOT_CONVERTED));
+        if wanted == before {
+            return None;
+        }
+        let turned = self.value().ok().and_then(|shape| match wanted {
+            ArcForm::AngleAxis => arc_by_angle(place.start, place.end, &shape),
+            ArcForm::ThroughPoint => arc_by_point(place.start, place.end, &shape),
+        });
+        match turned {
+            Some(shape) => {
+                self.reload(place, &shape);
+                None
+            }
+            None => {
+                self.arc_form = wanted;
+                Some(Message::new(report::edges::ARC_NOT_CONVERTED))
+            }
+        }
+    }
+
+    fn show_angle_and_axis(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(text_src::label(labels::common::ANGLE));
+            number_text_field(ui, &mut self.angle, NUMBER_WIDTH, FieldUnit::Plain);
+            ui.label("°");
+        });
+        let label = text_src::label(labels::edit_edge::AXIS_2);
+        vector_row(ui, label, &mut self.axis, "");
+        ui.horizontal(|ui| {
+            remark(ui, text_src::label(labels::edit_edge::AXIS));
+            for (label, axis) in [("X", DVec3::X), ("Y", DVec3::Y), ("Z", DVec3::Z)] {
+                if ui.small_button(label).clicked() {
+                    self.axis = axis.to_array().map(field_text);
                 }
             }
-        }
-        match self.arc_form {
-            ArcForm::ThroughPoint => vector_row(
-                ui,
-                text_src::label(labels::edit_edge::POINT_2),
-                &mut self.point,
-                unit,
-            ),
-            ArcForm::AngleAxis => {
-                ui.horizontal(|ui| {
-                    ui.label(text_src::label(labels::common::ANGLE));
-                    number_text_field(ui, &mut self.angle, NUMBER_WIDTH, FieldUnit::Plain);
-                    ui.label("°");
-                });
-                vector_row(
-                    ui,
-                    text_src::label(labels::edit_edge::AXIS_2),
-                    &mut self.axis,
-                    "",
-                );
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(text_src::label(labels::edit_edge::AXIS))
-                            .small()
-                            .weak(),
-                    );
-                    for (label, axis) in [("X", DVec3::X), ("Y", DVec3::Y), ("Z", DVec3::Z)] {
-                        if ui.small_button(label).clicked() {
-                            self.axis = [axis.x, axis.y, axis.z].map(field_text);
-                        }
-                    }
-                });
-            }
-        }
-        let current = self.value().ok();
-        let geometry = current
-            .as_ref()
-            .and_then(|shape| arc_geometry(place.start, place.end, shape));
-        ui.horizontal(|ui| {
+        });
+    }
+
+    /// The radius, which is taken over with Set or Enter, and the button that flips the arc.
+    fn show_radius(
+        &mut self,
+        ui: &mut egui::Ui,
+        place: &EdgePlace,
+        unit: &str,
+    ) -> Option<Message<ReportId>> {
+        let row = ui.horizontal(|ui| {
             ui.label(text_src::label(labels::edit_edge::RADIUS));
             let field = number_text_field(ui, &mut self.radius, NUMBER_WIDTH, FieldUnit::Length);
             ui.label(unit);
             let is_entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (ui
-                .small_button(text_src::label(labels::common::SET))
-                .help(help::edge_shape::SET_RADIUS)
-                .clicked()
-                || is_entered)
-                && let Some(radius) = parse_field(&self.radius)
-            {
-                let (side, is_long) = match (&current, geometry) {
-                    (Some(shape), Some(arc)) => {
-                        let middle = arc.point_at(place.start, 0.5);
-                        let _ = shape;
-                        (
-                            across(
-                                place.start,
-                                place.end,
-                                middle - (place.start + place.end) / 2.0,
-                            ),
-                            arc.angle_rad > std::f64::consts::PI,
-                        )
-                    }
-                    _ => (place.side, false),
-                };
-                match arc_point_for_radius(
-                    place.start,
-                    place.end,
-                    radius * self.factor,
-                    side,
-                    is_long,
-                ) {
-                    Ok(point) => {
-                        let mut shape = LineShape::ArcThroughPoint(point);
-                        if self.arc_form == ArcForm::AngleAxis
-                            && let Some(by_angle) = arc_by_angle(place.start, place.end, &shape)
-                        {
-                            shape = by_angle;
-                        }
-                        self.reload(place, &shape);
-                    }
-                    Err(text) => problem = Some(text),
-                }
-            }
-            if ui
-                .small_button(text_src::label(labels::common::FLIP))
-                .help(help::edge_shape::FLIP_ARC)
-                .clicked()
-                && let Some(shape) = &current
-            {
-                let flipped = flipped_arc(place.start, place.end, shape);
-                self.reload(place, &flipped);
-            }
+            let set = ui.small_button(text_src::label(labels::common::SET));
+            let is_set = set.help(help::edge_shape::SET_RADIUS).clicked();
+            let flip = ui.small_button(text_src::label(labels::common::FLIP));
+            let is_flipped = flip.help(help::edge_shape::FLIP_ARC).clicked();
+            (is_set || is_entered, is_flipped)
         });
-        let info = match geometry {
-            Some(arc) => Message::new(status::window::edit_edge::ARC_TURNS)
-                .with(
-                    "angle",
-                    text_src::numbers::decimals(arc.angle_rad.to_degrees(), 2),
-                )
-                .with("x", field_text(arc.centre.x / self.factor))
-                .with("y", field_text(arc.centre.y / self.factor))
-                .with("z", field_text(arc.centre.z / self.factor))
-                .resolve(),
-            None => Message::new(status::window::edit_edge::ARC_UNBUILDABLE).resolve(),
-        };
-        ui.label(egui::RichText::new(info).small().weak());
-        problem
+        let (is_set, is_flipped) = row.inner;
+        if is_set && let Some(radius) = parse_field(&self.radius) {
+            return self.take_radius(place, radius * self.factor).err();
+        }
+        if is_flipped && let Ok(shape) = self.value() {
+            self.reload(place, &flipped_arc(place.start, place.end, &shape));
+        }
+        None
+    }
+
+    /// Gives the arc this radius, on the side it bulges to and as long a way round as it goes.
+    fn take_radius(&mut self, place: &EdgePlace, radius: f64) -> Result<(), Message<ReportId>> {
+        let (start, end) = (place.start, place.end);
+        let arc = (self.value().ok()).and_then(|shape| arc_geometry(start, end, &shape));
+        let (side, is_long) = arc.map_or((place.side, false), |arc| {
+            let bulge = arc.point_at(start, 0.5) - (start + end) / 2.0;
+            (
+                across(start, end, bulge),
+                arc.angle_rad > std::f64::consts::PI,
+            )
+        });
+        let point = arc_point_for_radius(start, end, radius, side, is_long)?;
+        let shape = LineShape::ArcThroughPoint(point);
+        let by_angle = (self.arc_form == ArcForm::AngleAxis)
+            .then(|| arc_by_angle(start, end, &shape))
+            .flatten();
+        self.reload(place, &by_angle.unwrap_or(shape));
+        Ok(())
     }
 
     /// The rows of the points of a spline, poly-line or B-spline.

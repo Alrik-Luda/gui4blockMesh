@@ -20,7 +20,7 @@ use crate::selection::ElementKind;
 impl ViewportApp {
     /// The index of the system's up axis (1 for Y, 2 for Z).
     fn up_axis_index(&self) -> usize {
-        let up = self.panes.main().up_axis.vector();
+        let up = self.view.panes.main().up_axis.vector();
         (0..3)
             .max_by(|a, b| up[*a].abs().total_cmp(&up[*b].abs()))
             .expect("three")
@@ -34,6 +34,7 @@ impl ViewportApp {
         let up = self.up_axis_index();
         let position = |id| model.vertex(id).map(|v| v.world_position);
         let picks = self
+            .pick
             .selection
             .in_pick_order(&[ElementKind::Face, ElementKind::Line]);
         let face = picks.iter().find(|(kind, _)| *kind == ElementKind::Face);
@@ -50,7 +51,7 @@ impl ViewportApp {
         let references = &model.settings().references;
         let picked = |want_plane: bool| {
             references.iter().find(|r| {
-                r.is_plane() == want_plane && self.selection.references().contains(&r.name)
+                r.is_plane() == want_plane && self.pick.selection.references().contains(&r.name)
             })
         };
         if let Some(plane) = picked(true) {
@@ -86,14 +87,12 @@ impl ViewportApp {
     /// face's centre, so the frame sits on the face.
     pub(super) fn toggle_local_frame(&mut self) {
         self.transform.is_local = !self.transform.is_local;
-        if self.has_step_tree {
-            // A step keeps the axes it was made with.
-            self.close_transform_step();
-        }
+        // A step keeps the axes it was made with.
+        self.close_transform_step();
         if self.transform.is_local
             && let Some((_, at)) = self.picks_local_frame()
         {
-            let selection = self.selection.clone();
+            let selection = self.pick.selection.clone();
             self.transform.set_pivot(at, &selection);
         }
     }

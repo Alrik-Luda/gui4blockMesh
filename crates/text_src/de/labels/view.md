@@ -61,3 +61,6 @@ In diesem Bereich zeigen
 
 ## default_view
 Standard ({view})
+
+## reading_geometry
+die Geometrie wird gelesen …

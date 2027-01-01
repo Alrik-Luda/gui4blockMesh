@@ -221,12 +221,7 @@ pub fn tessellate_onto(
         return Vec::new();
     };
     let at = |i: usize, j: usize| i + j * (n_u + 1);
-    let mut grid: Vec<DVec3> = Vec::with_capacity((n_u + 1) * (n_v + 1));
-    for j in 0..=n_v {
-        for i in 0..=n_u {
-            grid.push(patch.point(i as f64 / n_u as f64, j as f64 / n_v as f64));
-        }
-    }
+    let mut grid = patch.grid(n_u, n_v);
     if let Some(projected) = projection.and_then(|project| project(&grid, (n_u + 1, n_v + 1)))
         && projected.len() == grid.len()
     {

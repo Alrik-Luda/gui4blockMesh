@@ -40,3 +40,12 @@ Import
 
 ## show_dismissed
 Show dismissed ({n})
+
+## errors_shown
+Errors ({n})
+
+## warnings_shown
+Warnings ({n})
+
+## notes_shown
+Notes ({n})

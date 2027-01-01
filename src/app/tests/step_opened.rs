@@ -6,9 +6,10 @@ use super::*;
 use crate::app::step_rows::TreeRow;
 use crate::editing::step_opened::{OpenedKind, file_as_steps};
 use crate::editing::steps::{StepOutcome, StepTree};
+use crate::selection::ElementKind;
 
 /// The dictionaries among the fixtures.
-fn dictionaries() -> Vec<PathBuf> {
+pub(super) fn dictionaries() -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut folders = vec![PathBuf::from(FIXTURES)];
     while let Some(folder) = folders.pop() {
@@ -88,7 +89,7 @@ fn blocks(app: &ViewportApp) -> usize {
 
 /// The place of the first step of `kind`.
 fn first(app: &ViewportApp, kind: OpenedKind) -> usize {
-    (app.history.steps().steps().iter())
+    (app.history.edits.steps().steps().iter())
         .position(|step| step.opened_kind() == Some(kind))
         .unwrap()
 }
@@ -97,7 +98,7 @@ fn first(app: &ViewportApp, kind: OpenedKind) -> usize {
 fn single_elements_of_an_opened_file_are_switched_off_and_changed() {
     let ctx = egui::Context::default();
     let mut app = reopened(&ctx, "opened_two", TWO_BLOCKS);
-    let steps = app.history.steps();
+    let steps = app.history.edits.steps();
     let n = steps.steps().len();
     assert_eq!((steps.n_opened(), n), (20, 20), "12, 2, 1, 2 and 3");
     assert!(app.document().unwrap().model.settings().relations.len() == 2);
@@ -111,7 +112,7 @@ fn single_elements_of_an_opened_file_are_switched_off_and_changed() {
     let notice = app.notice_text().unwrap();
     assert!(notice.contains("step 0 of the opened file"), "{notice}");
     let shape = first(&app, OpenedKind::Shapes);
-    let steps = app.history.steps().steps();
+    let steps = app.history.edits.steps().steps();
     assert_eq!(steps[shape].outcome, StepOutcome::Active);
     let patch = first(&app, OpenedKind::Patches);
     assert!(matches!(steps[patch].outcome, StepOutcome::Missing(_)));
@@ -145,7 +146,7 @@ fn single_elements_of_an_opened_file_are_switched_off_and_changed() {
         &[back.scene.elements_of(ElementKind::Face)[0].clone()],
         crate::editing::patches::PatchTarget::Existing("outlet".to_string()),
     );
-    assert_eq!(back.history.steps().steps().len(), n + 1);
+    assert_eq!(back.history.edits.steps().steps().len(), n + 1);
     assert_eq!(back.step_title(n).split_whitespace().next(), Some("1"));
 }
 
@@ -183,7 +184,7 @@ fn the_rows_of_an_opened_file_are_folded_away_by_kind() {
     app.step_tree.laid_out = None;
     assert_eq!(rows(&mut app).len(), 9, "with its two blocks");
     run_frames_from(&ctx, &mut app, 10, 2);
-    app.is_step_list = true;
+    app.side_panel.is_step_list = true;
     run_frames_from(&ctx, &mut app, 14, 2);
     app.step_tree.toggled.insert(TreeRow::File);
     app.step_tree.laid_out = None;
@@ -238,7 +239,7 @@ fn measure_opening_a_large_file() {
         time("written without steps", &mut || {
             exported(&mut plain);
         });
-        let mut app = ViewportApp::default().with_step_tree();
+        let mut app = ViewportApp::default();
         time("opened", &mut || assert!(app.open_path(&path)));
         run_frames(&ctx, &mut app, 2);
         let block = first(&app, OpenedKind::Blocks);
@@ -246,11 +247,7 @@ fn measure_opening_a_large_file() {
         let new = super::step_tree::vertex(&mut app, DVec3::splat(-1.0));
         time("a move", &mut || {
             app.select_explicitly(ElementKind::Point, &[vec![new]]);
-            app.move_selection_by(
-                DVec3::X * 0.1,
-                crate::app::transform::Placement::Dragged,
-                app.relation_policy(),
-            );
+            app.move_selection_by(DVec3::X * 0.1, crate::app::transform::Placement::Dragged);
         });
         time("laid out", &mut || {
             app.step_tree.laid_out = None;

@@ -19,8 +19,9 @@ use text_src::{Message, ReportId, StatusId, labels, report, status};
 
 use super::blocks::block_changes;
 use super::edge_shapes::{
-    ShapeKind, command_to_set_shape, commands_to_copy_to_matching, commands_to_shape_edges,
-    converted, edge_shape, flipped_arc, interior_points, with_point_inserted, with_point_removed,
+    Conversion, ShapeKind, command_to_set_shape, commands_to_copy_to_matching,
+    commands_to_shape_edges, converted, edge_shape, flipped_arc, interior_points,
+    with_point_inserted, with_point_removed,
 };
 use super::edges::{blocks_on_edge, edge_changes};
 use super::element_info::commands_to_set_block_length;
@@ -32,9 +33,6 @@ use super::variables::{cell_links, command_to_link_cells};
 
 /// The interior points a new spline, poly-line or B-spline gets along the edge.
 pub const NEW_SPLINE_POINTS: usize = 3;
-
-/// The most cells a direction can have.
-const MAX_CELLS: f64 = 100_000.0;
 
 /// How far what lies beside an edge may be from where a turn takes it, as a share of its
 /// distance, to count as turned with the edge.
@@ -158,7 +156,9 @@ pub enum Adjustment {
 
 /// A count of cells out of `value`.
 pub fn cell_count(value: f64) -> u32 {
-    value.round().clamp(1.0, MAX_CELLS) as u32
+    value
+        .round()
+        .clamp(1.0, f64::from(mesh_model::MOST_CELLS_ALONG)) as u32
 }
 
 fn refused(id: ReportId) -> StepOutcome {
@@ -517,10 +517,12 @@ impl Adjustment {
                             start,
                             end,
                             current,
-                            *kind,
-                            NEW_SPLINE_POINTS,
                             side,
-                            geometry,
+                            Conversion {
+                                kind: *kind,
+                                n_points: NEW_SPLINE_POINTS,
+                                geometry,
+                            },
                         )
                     },
                     *side,

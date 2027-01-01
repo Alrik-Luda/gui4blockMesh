@@ -2,6 +2,8 @@
 //! and exporting.
 
 use super::*;
+use crate::input::shortcuts::InputAction;
+use crate::viewport::camera::Projection;
 
 #[test]
 fn opening_the_master_fixture_draws_and_fits_it() {
@@ -10,12 +12,12 @@ fn opening_the_master_fixture_draws_and_fits_it() {
     assert!(app.open_path(&Path::new(FIXTURES).join("master.blockMeshDict")));
     run_frames(&ctx, &mut app, 10);
     assert!(
-        !app.is_fit_pending,
+        !app.view.is_fit_pending,
         "the camera was fitted once the reports panel had opened"
     );
     assert!(app.notice_text().unwrap().starts_with("Opened"));
     assert!(
-        app.reports_panel.is_open,
+        app.messages.panel.is_open,
         "the master fixture has a warning"
     );
 }
@@ -30,21 +32,24 @@ fn clicking_a_report_highlights_its_element() {
     let with_subject = (0..app.reports().len())
         .find(|i| app.reports().get(*i).is_some_and(|r| r.subject.is_some()))
         .expect("the check reports the coincident points");
-    let target_before = app.panes.main().world_target;
+    let target_before = app.view.panes.main().world_target;
     app.focus_report(with_subject, false);
-    assert!(!app.highlight.is_empty());
+    assert!(!app.pick.highlight.is_empty());
     assert_eq!(
-        app.panes.main().world_target,
+        app.view.panes.main().world_target,
         target_before,
         "the camera glides there over the next frames"
     );
     run_frames(&ctx, &mut app, 10);
     assert_ne!(
-        app.panes.main().world_target,
+        app.view.panes.main().world_target,
         target_before,
         "the camera moved onto it"
     );
-    assert_eq!(*app.panes.main(), app.panes.end_camera(PaneId::Main));
+    assert_eq!(
+        *app.view.panes.main(),
+        app.view.panes.end_camera(PaneId::Main)
+    );
 }
 
 #[test]
@@ -52,19 +57,19 @@ fn both_dialogs_draw_and_close() {
     let ctx = egui::Context::default();
     let mut app = ViewportApp::default();
     app.handle_action(InputAction::ExportDictionary, &ctx);
-    assert!(app.export_preview.is_none(), "nothing to export yet");
+    assert!(app.export.preview.is_none(), "nothing to export yet");
     assert!(app.open_path(&Path::new(FIXTURES).join("variant_units.blockMeshDict")));
 
     app.handle_action(InputAction::OpenDictionary, &ctx);
     run_frames(&ctx, &mut app, 2);
-    assert!(app.file_dialog.is_some());
-    app.file_dialog = None;
+    assert!(app.files.dialog.is_some());
+    app.files.dialog = None;
 
     app.handle_action(InputAction::ExportDictionary, &ctx);
-    assert!(app.export_preview.is_some());
+    assert!(app.export.preview.is_some());
     run_frames(&ctx, &mut app, 2);
     assert!(
-        app.export_preview.is_some(),
+        app.export.preview.is_some(),
         "the dialog waits for a choice"
     );
 }
@@ -89,15 +94,19 @@ fn the_welcome_screen_shows_until_a_dictionary_opens_and_after_it_closes() {
     assert!(app.document().is_none());
 
     app.apply_welcome_choice(WelcomeChoice::OpenDictionary, &ctx);
-    assert!(app.file_dialog.is_some());
-    app.file_dialog = None;
+    assert!(app.files.dialog.is_some());
+    app.files.dialog = None;
 
     assert!(app.open_path(&dict));
     run_frames(&ctx, &mut app, 2);
     app.handle_action(InputAction::CloseDictionary, &ctx);
     assert!(app.document().is_none());
     assert!(app.reports().is_empty());
-    assert_eq!(app.session.recent().len(), 1, "it is listed as recent");
+    assert_eq!(
+        app.settings.session.recent().len(),
+        1,
+        "it is listed as recent"
+    );
     run_frames(&ctx, &mut app, 2);
 
     app.apply_welcome_choice(WelcomeChoice::OpenRecent(dict), &ctx);
@@ -112,18 +121,21 @@ fn a_dictionary_opens_in_the_view_it_was_left_in() {
     let mut app = ViewportApp::new(Some(StoreRoot::at(folder.join("store"))));
     assert!(app.open_path(&dict));
     run_frames(&ctx, &mut app, 4);
-    app.panes.main_mut().orbit(DVec2::new(250.0, 0.0), 0.005);
-    app.panes.main_mut().distance *= 3.0;
-    let left_in = *app.panes.main();
+    app.view
+        .panes
+        .main_mut()
+        .orbit(DVec2::new(250.0, 0.0), 0.005);
+    app.view.panes.main_mut().distance *= 3.0;
+    let left_in = *app.view.panes.main();
     app.close_document();
 
     let mut next_run = ViewportApp::new(Some(StoreRoot::at(folder.join("store"))));
     assert!(next_run.open_path(&dict));
     assert!(
-        !next_run.is_fit_pending,
+        !next_run.view.is_fit_pending,
         "the saved view is used, not a fit"
     );
-    let restored = *next_run.panes.main();
+    let restored = *next_run.view.panes.main();
     assert!(restored.world_target.distance(left_in.world_target) < 1e-12);
     assert!((restored.distance - left_in.distance).abs() < 1e-12);
     assert!(restored.orientation.abs_diff_eq(left_in.orientation, 1e-12));
@@ -136,7 +148,10 @@ fn a_dictionary_opens_in_the_view_it_was_left_in() {
     next_run.close_document();
     let mut after_edit = ViewportApp::new(Some(StoreRoot::at(folder.join("store"))));
     assert!(after_edit.open_path(&dict));
-    assert!(after_edit.is_fit_pending, "a changed file is fitted afresh");
+    assert!(
+        after_edit.view.is_fit_pending,
+        "a changed file is fitted afresh"
+    );
     assert!(
         after_edit
             .reports()
@@ -158,16 +173,19 @@ fn a_case_folder_opens_its_dictionary_or_asks_which_one() {
     place_dictionary(&folder, "system/blockMeshDict");
     app.open_case(&folder);
     assert!(app.document().is_some());
-    assert!(app.case_choice.is_none());
+    assert!(app.files.case_choice.is_none());
 
     place_dictionary(&folder, "system/rotor/blockMeshDict");
     app.open_case(&folder);
     assert_eq!(
-        app.case_choice.as_ref().map(|c| c.dictionaries.len()),
+        app.files.case_choice.as_ref().map(|c| c.dictionaries.len()),
         Some(2)
     );
     run_frames(&ctx, &mut app, 2);
-    assert!(app.case_choice.is_some(), "the chooser waits for a choice");
+    assert!(
+        app.files.case_choice.is_some(),
+        "the chooser waits for a choice"
+    );
 }
 
 #[test]
@@ -195,18 +213,18 @@ fn closing_while_a_side_view_is_shown_alone_saves_it_as_the_3d_view() {
     assert!(app.open_path(&dict));
     run_frames(&ctx, &mut app, 6);
     app.handle_action(InputAction::ToggleQuadView, &ctx);
-    app.panes.toggle_quad(Some(PaneId::Top));
-    let top = *app.panes.camera(PaneId::Top);
+    app.view.panes.toggle_quad(Some(PaneId::Top));
+    let top = *app.view.panes.camera(PaneId::Top);
     app.close_document();
 
     let mut next_run = ViewportApp::new(Some(StoreRoot::at(folder.join("store"))));
     assert!(next_run.open_path(&dict));
     assert_eq!(
-        next_run.panes.layout(),
+        next_run.view.panes.layout(),
         PaneLayout::Single(PaneId::Main),
         "always the 3D view"
     );
-    let main = next_run.panes.main();
+    let main = next_run.view.panes.main();
     assert!(main.orientation.abs_diff_eq(top.orientation, 1e-12));
     assert_eq!(
         main.projection,
@@ -225,7 +243,7 @@ fn an_export_keeps_loose_geometry_as_comments_that_come_back_on_opening() {
     let folder = scratch_folder("loose_export");
     let target = folder.join("blockMeshDict");
     app.begin_export(Some(target.clone()));
-    let preview = app.export_preview.clone().unwrap();
+    let preview = app.export.preview.clone().unwrap();
     assert_eq!((preview.n_loose_edges, preview.n_loose_faces), (0, 1));
     assert!(
         preview.keeps_loose_geometry,
@@ -233,19 +251,20 @@ fn an_export_keeps_loose_geometry_as_comments_that_come_back_on_opening() {
     );
     assert!(preview.text.contains("// gui4blockMesh loose-face ("));
 
-    app.keeps_loose_geometry = false;
+    app.export.keeps_loose_geometry = false;
     app.begin_export(Some(target.clone()));
     assert!(
-        !app.export_preview
+        !app.export
+            .preview
             .as_ref()
             .unwrap()
             .text
             .contains("loose-face")
     );
 
-    app.keeps_loose_geometry = true;
+    app.export.keeps_loose_geometry = true;
     app.begin_export(Some(target.clone()));
-    crate::project::write_export(app.export_preview.as_ref().unwrap()).unwrap();
+    crate::project::write_export(app.export.preview.as_ref().unwrap()).unwrap();
     assert!(app.open_path(&target));
     assert_eq!(app.scene.faces_with_role(&FaceRole::Loose).len(), 1);
     assert_eq!(app.document().unwrap().n_comments_dropped, 0);

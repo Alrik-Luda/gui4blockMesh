@@ -38,6 +38,24 @@ pub fn significant(value: f64, n: usize) -> String {
     decimals(value, (n - whole_digits).max(0) as usize)
 }
 
+/// `value` to `n` significant digits, with a power of ten where it is below a thousandth or a
+/// million and more: `compact(1.2345e-9, 3)` is `1.23e-9`, `compact(12.345, 3)` is `12.3`.
+pub fn compact(value: f64, n: usize) -> String {
+    if value == 0.0 || !value.is_finite() || (1e-3..1e6).contains(&value.abs()) {
+        return significant(value, n);
+    }
+    let text = format!("{value:.*e}", n.saturating_sub(1));
+    let Some((digits, power)) = text.split_once('e') else {
+        return text;
+    };
+    let digits = if digits.contains('.') {
+        digits.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        digits
+    };
+    format!("{digits}e{power}")
+}
+
 /// What a number field shows for `value`: [`FIELD_DECIMALS`] decimals at most.
 pub fn field_text(value: f64) -> String {
     decimals(value, FIELD_DECIMALS)
@@ -56,6 +74,21 @@ pub fn parse_field(text: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn very_small_and_very_large_numbers_get_a_power_of_ten() {
+        for (value, text) in [
+            (1.2345e-9, "1.23e-9"),
+            (-4.0e-7, "-4e-7"),
+            (12.345, "12.3"),
+            (0.0012, "0.0012"),
+            (2.5e7, "2.5e7"),
+            (0.0, "0"),
+        ] {
+            assert_eq!(compact(value, 3), text);
+        }
+        assert_eq!(compact(f64::INFINITY, 3), "inf");
+    }
 
     #[test]
     fn shown_numbers_drop_trailing_zeros_and_minus_zero() {

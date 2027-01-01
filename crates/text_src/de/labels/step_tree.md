@@ -57,7 +57,7 @@ Winkel
 Um
 
 ## pivot
-Drehpunkt
+Bezugspunkt
 
 ## middle
 Mitte der Auswahl
@@ -114,7 +114,7 @@ Patches
 Beziehungen und Sperren
 
 ## couples
-Nicht konforme Kopplungen
+Nicht-konforme Kopplungen
 
 ## n_off
 {n} nicht ausgeführt

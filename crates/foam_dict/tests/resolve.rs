@@ -433,3 +433,15 @@ fn a_unit_that_is_not_converted_is_reported() {
         r.diagnostics
     );
 }
+
+#[test]
+fn variables_that_double_each_other_do_not_fill_the_memory() {
+    let mut text = String::from("a0 (1 2); s0 \"ab\";\n");
+    for i in 0..60 {
+        let next = i + 1;
+        text += &format!("a{next} ($a{i} $a{i}); s{next} \"$s{i}$s{i}\";\n");
+    }
+    let resolved = resolve_text(&text);
+    let is_told = |d: &&foam_dict::Diagnostic| d.kind == DiagnosticKind::TooMuchPutIn;
+    assert_eq!(resolved.diagnostics.iter().filter(is_told).count(), 1);
+}

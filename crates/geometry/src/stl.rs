@@ -141,7 +141,8 @@ fn read_ascii(bytes: &[u8]) -> Result<SurfaceFile, SurfaceFileError> {
         };
         if keyword.eq_ignore_ascii_case("vertex") {
             let mut coordinate = || match tokens.next() {
-                Some(token) => parse_coordinate(token, line_number),
+                // OpenFOAM keeps the numbers of an ascii file in single precision too.
+                Some(token) => parse_coordinate(token, line_number).map(|c| f64::from(c as f32)),
                 None => Err(malformed(
                     line_number,
                     Message::new(report::geometry::STL_VERTEX_COORDINATES),

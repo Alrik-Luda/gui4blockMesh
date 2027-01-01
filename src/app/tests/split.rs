@@ -1,15 +1,18 @@
 //! Split for interfaces.
 
 use super::*;
+use crate::input::shortcuts::InputAction;
+use crate::selection::ElementKind;
 
 #[test]
 fn split_is_off_while_coincident_points_merge() {
     let ctx = egui::Context::default();
     let mut app = app_with_open_fixture(&ctx);
-    app.session
+    app.settings
+        .session
         .update_settings(|s| s.editing.merges_coincident_points = true);
     app.handle_action(InputAction::SplitPlane, &ctx);
-    assert!(app.split_window.is_none());
+    assert!(app.windows.split.is_none());
     assert!(
         app.notice_text()
             .unwrap()
@@ -24,11 +27,11 @@ fn a_split_through_the_block_makes_a_patch_pair_in_one_undo_step() {
     let ctx = egui::Context::default();
     let mut app = app_with_open_fixture(&ctx);
     app.handle_action(InputAction::SplitPlane, &ctx);
-    let window = app.split_window.as_mut().expect("open");
+    let window = app.windows.split.as_mut().expect("open");
     window.point = DVec3::new(0.004, 0.005, 0.005);
     run_frames_from(&ctx, &mut app, 10, 2);
     app.apply_split_window();
-    assert!(app.split_window.is_none());
+    assert!(app.windows.split.is_none());
     let model = &app.document().unwrap().model;
     assert_eq!(model.iter_blocks().count(), 2);
     assert_eq!(
@@ -51,16 +54,16 @@ fn a_tilted_plane_is_refused_and_shows_the_block() {
     let ctx = egui::Context::default();
     let mut app = app_with_open_fixture(&ctx);
     app.handle_action(InputAction::SplitPlane, &ctx);
-    let window = app.split_window.as_mut().expect("open");
+    let window = app.windows.split.as_mut().expect("open");
     window.point = DVec3::splat(0.005);
     window.direction =
         super::super::replicate_window::DirectionChoice::Typed(DVec3::new(1.0, 1.0, 0.0));
     run_frames_from(&ctx, &mut app, 10, 2);
     app.apply_split_window();
-    assert!(app.split_window.is_some(), "stays open");
+    assert!(app.windows.split.is_some(), "stays open");
     assert_eq!(n_blocks(&app), 1);
     assert_eq!(
-        app.selection.explicit(ElementKind::Block).len(),
+        app.pick.selection.explicit(ElementKind::Block).len(),
         1,
         "the refused block is selected"
     );
@@ -72,7 +75,7 @@ fn a_split_can_make_a_coupled_pair_that_the_patch_editor_recouples_as_walls() {
     let ctx = egui::Context::default();
     let mut app = app_with_open_fixture(&ctx);
     app.handle_action(InputAction::SplitPlane, &ctx);
-    let window = app.split_window.as_mut().expect("open");
+    let window = app.windows.split.as_mut().expect("open");
     window.point = DVec3::new(0.004, 0.005, 0.005);
     window.pair = crate::editing::patches::PairKind::Cyclic;
     run_frames_from(&ctx, &mut app, 10, 2);
@@ -144,7 +147,7 @@ fn work_out_fills_in_the_transform_of_a_split_pair() {
     let ctx = egui::Context::default();
     let mut app = app_with_open_fixture(&ctx);
     app.handle_action(InputAction::SplitPlane, &ctx);
-    app.split_window.as_mut().unwrap().point = DVec3::new(0.004, 0.005, 0.005);
+    app.windows.split.as_mut().unwrap().point = DVec3::new(0.004, 0.005, 0.005);
     run_frames_from(&ctx, &mut app, 10, 2);
     app.apply_split_window();
     run_frames_from(&ctx, &mut app, 12, 1);
@@ -181,7 +184,7 @@ fn the_couples_window_adds_edits_and_removes_couples_one_undo_step_each() {
     let ctx = egui::Context::default();
     let mut app = app_with_open_fixture(&ctx);
     app.handle_action(InputAction::SplitPlane, &ctx);
-    let window = app.split_window.as_mut().expect("open");
+    let window = app.windows.split.as_mut().expect("open");
     window.point = DVec3::new(0.004, 0.005, 0.005);
     window.pair = crate::editing::patches::PairKind::NonConformal;
     run_frames_from(&ctx, &mut app, 10, 2);
@@ -207,14 +210,14 @@ fn the_couples_window_adds_edits_and_removes_couples_one_undo_step_each() {
 
     app.handle_action(InputAction::EditNonConformalCouples, &ctx);
     run_frames_from(&ctx, &mut app, 12, 2);
-    let window = app.couples_window.as_mut().expect("the window opens");
+    let window = app.windows.couples.as_mut().expect("the window opens");
     assert_eq!(window.editing, Some(0), "on the first couple");
     window.fields.name = "slide".to_string();
     app.apply_couples_window();
     assert_eq!(couples(&app)[0].name, "slide");
     assert_eq!(couples(&app)[0].transform, CoupleTransform::Automatic);
 
-    let window = app.couples_window.as_mut().unwrap();
+    let window = app.windows.couples.as_mut().unwrap();
     *window = super::super::couples_window::CouplesWindow {
         editing: None,
         fields: super::super::couples_window::CoupleFields {
@@ -228,7 +231,7 @@ fn the_couples_window_adds_edits_and_removes_couples_one_undo_step_each() {
     assert_eq!(couples(&app).len(), 1, "a name used twice is refused");
     assert!(app.notice_text().unwrap().contains("exists already"));
 
-    app.couples_window.as_mut().unwrap().fields.name = "back".to_string();
+    app.windows.couples.as_mut().unwrap().fields.name = "back".to_string();
     app.work_out_couple_transform();
     app.apply_couples_window();
     let now = couples(&app);

@@ -343,9 +343,9 @@ impl ViewportApp {
             });
         if can_break {
             let text = self.refused_text(&label, true, reason);
-            self.notices.post(Severity::Warning, text);
+            self.messages.notices.post(Severity::Warning, text);
         } else {
-            self.notices.post(severity, reason);
+            self.messages.notices.post(severity, reason);
         }
     }
 

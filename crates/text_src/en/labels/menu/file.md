@@ -11,6 +11,9 @@ Close dictionary
 ## export
 Export blockMeshDict…
 
+## import_geometry
+Import geometry…
+
 ## open_case
 Open case folder…
 

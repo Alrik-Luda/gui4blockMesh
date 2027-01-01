@@ -52,3 +52,6 @@ Auf
 
 ## from_to
 von {start} bis {end}
+
+## edge
+Kante

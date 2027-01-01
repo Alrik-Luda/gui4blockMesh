@@ -2,7 +2,7 @@
 //! tool, names that change, what follows what, and the file.
 
 use super::step_builds::assert_travels;
-use super::step_moves::{pick_block, type_in_tool};
+use super::step_moves::pick_block;
 use super::step_tree::{
     active, app_with_tree, assert_steps_give_the_model, corners_of, draw_box, exported, extrude,
     reopened, says, type_coordinate,
@@ -14,11 +14,13 @@ use crate::editing::references::{AxisMethod, PlaneMethod};
 use crate::editing::step_builds::Build;
 use crate::editing::step_marks::{Mark, ReferenceWay};
 use crate::editing::steps::{Origin, StepAction, StepOutcome, StepValue};
+use crate::input::shortcuts::InputAction;
+use crate::selection::ElementKind;
 use crate::selection::element_key;
 use mesh_model::{PatchType, VertexId};
 
 fn mark(app: &ViewportApp, index: usize) -> Mark {
-    match &app.history.steps().steps()[index].action {
+    match &app.history.edits.steps().steps()[index].action {
         StepAction::Mark(mark) => mark.as_ref().clone(),
         other => panic!("{other:?}"),
     }
@@ -32,7 +34,7 @@ fn change(app: &mut ViewportApp, index: usize, change: impl FnOnce(&mut Mark)) {
 }
 
 fn n_steps(app: &ViewportApp) -> usize {
-    app.history.steps().steps().len()
+    app.history.edits.steps().steps().len()
 }
 
 fn new_patch(name: &str) -> PatchTarget {
@@ -92,7 +94,7 @@ fn faces_go_into_patches_and_a_new_name_goes_on_through_the_steps() {
         PatchTarget::Existing("walls".to_string()),
     );
     assert_eq!(n_steps(&app), 13, "another patch was in between");
-    let origins = app.history.steps().origins();
+    let origins = app.history.edits.steps().origins();
     assert_eq!(origins[12], [Origin::Step(10)].into());
     assert_steps_give_the_model(&app);
 
@@ -109,7 +111,7 @@ fn faces_go_into_patches_and_a_new_name_goes_on_through_the_steps() {
 
     // Without the step that makes it, faces cannot go into it.
     app.suppress_step(10, true);
-    let StepOutcome::Refused(reason) = &app.history.steps().steps()[12].outcome else {
+    let StepOutcome::Refused(reason) = &app.history.edits.steps().steps()[12].outcome else {
         panic!("refused");
     };
     assert!(reason.resolve().contains("no patch named sides"));
@@ -239,12 +241,12 @@ fn a_reference_follows_what_it_was_made_from_and_what_uses_it_follows_it() {
     let top = element_key(&[b[4], b[5], b[6], b[7]]);
     app.select_explicitly(ElementKind::Face, &[top]);
     app.open_reference_window();
-    let window = app.reference_window.as_mut().unwrap();
+    let window = app.windows.reference.as_mut().unwrap();
     window.plane_method = Some(PlaneMethod::Offset(0.0));
     window.offset = 0.5;
     app.take_reference_window();
     assert_eq!(n_steps(&app), 11, "{:?}", app.notice_text());
-    assert!(app.selection.references().contains("Plane1"));
+    assert!(app.pick.selection.references().contains("Plane1"));
     assert_eq!(reference(&app, "Plane1").origin().z, 1.5);
     change(&mut app, 10, |own| match own {
         Mark::Reference(reference) => {
@@ -258,7 +260,7 @@ fn a_reference_follows_what_it_was_made_from_and_what_uses_it_follows_it() {
     assert_eq!(reference(&app, "Plane1").origin().z, 3.0);
     // Points onto the plane; the box is made higher, and all goes along.
     app.select_explicitly(ElementKind::Point, &[vec![b[0]], vec![b[1]]]);
-    app.selection.toggle_reference("Plane1");
+    app.pick.selection.toggle_reference("Plane1");
     app.snap_to_plane(false);
     assert_eq!(n_steps(&app), 12, "{:?}", app.notice_text());
     let z = |app: &ViewportApp, id: VertexId| {
@@ -266,21 +268,17 @@ fn a_reference_follows_what_it_was_made_from_and_what_uses_it_follows_it() {
         model.vertex(id).unwrap().world_position.z
     };
     assert_eq!(z(&app, b[0]), 3.0);
-    assert!(app.history.steps().origins()[11].contains(&Origin::Step(10)));
+    assert!(app.history.edits.steps().origins()[11].contains(&Origin::Step(10)));
     for corner in 4..8 {
         type_coordinate(&mut app, 9, corner, 2, "4");
     }
     assert_eq!((z(&app, b[0]), z(&app, b[1])), (6.0, 6.0));
 
     // The plane itself is moved, twice, and goes on from where the step made it.
-    app.selection.replace_reference("Plane1");
-    app.move_selection_by(
-        DVec3::Z,
-        crate::app::transform::Placement::Dragged,
-        crate::editing::relations::ConflictPolicy::Refuse,
-    );
-    type_in_tool(&mut app, MouseTool::Move, 2, "2.5");
-    app.mouse_tool = MouseTool::Select;
+    app.pick.selection.replace_reference("Plane1");
+    app.move_selection_by(DVec3::Z, crate::app::transform::Placement::Dragged);
+    app.type_in_tool(MouseTool::Move, 2, "2.5");
+    app.pick.mouse_tool = MouseTool::Select;
     assert_eq!(n_steps(&app), 13, "{:?}", app.notice_text());
     assert_eq!(reference(&app, "Plane1").origin().z, 8.5);
 
@@ -295,9 +293,9 @@ fn a_reference_follows_what_it_was_made_from_and_what_uses_it_follows_it() {
     let mut back = assert_travels(&ctx, &mut app, "reference_back");
     draw_dialogs(&ctx, &mut back, 10..13);
     back.click_step(12);
-    assert!(back.selection.references().contains("roof"));
+    assert!(back.pick.selection.references().contains("roof"));
 
-    app.selection.replace_reference("roof");
+    app.pick.selection.replace_reference("roof");
     app.handle_action(InputAction::DeleteSelection, &ctx);
     assert_eq!(n_steps(&app), 14, "{:?}", app.notice_text());
     assert!(
@@ -321,7 +319,7 @@ fn a_ring_about_a_reference_axis_follows_the_axis() {
     let axis_at = super::step_tree::vertex(&mut app, DVec3::new(3.0, 0.0, 0.0));
     app.select_explicitly(ElementKind::Point, &[vec![axis_at]]);
     app.open_reference_window();
-    let window = app.reference_window.as_mut().unwrap();
+    let window = app.windows.reference.as_mut().unwrap();
     window.is_plane = false;
     window.name = "Axis1".to_string();
     window.axis_method = Some(AxisMethod::World(2));
@@ -331,10 +329,10 @@ fn a_ring_about_a_reference_axis_follows_the_axis() {
     };
     assert_eq!(step.way, ReferenceWay::Axis(AxisMethod::World(2)));
     pick_block(&mut app, 9);
-    app.open_replicate_window(crate::app::replicate_window::ReplicateMode::Polar);
-    app.hovered_reference = Some("Axis1".to_string());
+    app.open_replicate_window(crate::input::shortcuts::ReplicateKind::Polar);
+    app.pick.hovered_reference = Some("Axis1".to_string());
     app.pick_pattern_axis(None);
-    app.replicate_window.as_mut().unwrap().copies = 1;
+    app.windows.replicate.as_mut().unwrap().copies = 1;
     app.apply_replicate_window();
     assert_eq!(n_steps(&app), 13, "{:?}", app.notice_text());
     let furthest = |app: &ViewportApp| {
@@ -353,7 +351,7 @@ fn a_template_gets_other_sizes_and_what_stands_on_it_stays() {
     let ctx = egui::Context::default();
     let mut app = app_with_tree(&ctx, "template_steps");
     app.open_template_window();
-    let window = app.template_window.as_mut().unwrap();
+    let window = app.windows.template.as_mut().unwrap();
     window.kind = crate::editing::templates::TemplateKind::Channel;
     window.at = DVec3::new(1.0, 0.0, 0.0);
     app.insert_template();
@@ -371,7 +369,7 @@ fn a_template_gets_other_sizes_and_what_stands_on_it_stays() {
         .to_vec();
     extrude(&mut app, &[outer]);
     assert_eq!((n_steps(&app), n_blocks(&app)), (2, 4));
-    let mut build = match &app.history.steps().steps()[0].action {
+    let mut build = match &app.history.edits.steps().steps()[0].action {
         StepAction::Build(build) => build.as_ref().clone(),
         other => panic!("{other:?}"),
     };
@@ -402,7 +400,7 @@ fn corners_are_ordered_again_where_the_block_is_by_then() {
     draw_box(&mut app);
     pick_block(&mut app, 9);
     app.open_reorder_window();
-    let window = app.reorder_window.as_mut().unwrap();
+    let window = app.windows.reorder.as_mut().unwrap();
     (window.x1, window.x2) = (4, 0);
     app.apply_reorder(false);
     assert_eq!(n_steps(&app), 11, "{:?}", app.notice_text());
@@ -494,7 +492,7 @@ fn geometry_is_added_projected_onto_and_kept_in_the_file() {
     app.handle_action(InputAction::SetEdgeShape(project), &ctx);
     app.apply_project_window();
     assert_eq!(n_steps(&app), 12, "{:?}", app.notice_text());
-    assert!(app.history.steps().origins()[11].contains(&Origin::Step(10)));
+    assert!(app.history.edits.steps().origins()[11].contains(&Origin::Step(10)));
     assert_steps_give_the_model(&app);
     let mut back = assert_travels(&ctx, &mut app, "geometry_back");
     draw_dialogs(&ctx, &mut back, 10..12);
@@ -515,7 +513,7 @@ fn edit_face_sets_patch_and_cells_and_a_plane_alone_has_no_size() {
     let top = element_key(&[b[4], b[5], b[6], b[7]]);
     app.select_explicitly(ElementKind::Face, std::slice::from_ref(&top));
     app.open_face_window();
-    let window = app.face_window.as_mut().unwrap();
+    let window = app.windows.face.as_mut().unwrap();
     window.patch = Some("walls".to_string());
     window.counts[0] = 17;
     app.apply_face_window();
@@ -536,7 +534,6 @@ fn edit_face_sets_patch_and_cells_and_a_plane_alone_has_no_size() {
             factors: DVec3::splat(2.0),
         },
         crate::app::transform::Placement::Dragged,
-        crate::editing::relations::ConflictPolicy::Refuse,
     );
     assert_eq!(n_steps(&app), 12);
     assert!(app.notice_text().unwrap().contains("no size"));

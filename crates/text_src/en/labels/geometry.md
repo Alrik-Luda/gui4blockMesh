@@ -9,7 +9,7 @@ This dictionary has no geometry.
 Reading the geometry…
 
 ## add_surface_file
-Add a surface file…
+Import a file…
 
 ## show_surfaces
 Show the surfaces
@@ -35,3 +35,21 @@ ASCII STL
 
 ## binary_stl
 binary STL
+
+## import_geometry
+Import geometry
+
+## import
+Import
+
+## format
+Format
+
+## file_unit
+Unit of the file
+
+## size
+Size
+
+## deviation
+Largest deviation

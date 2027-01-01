@@ -48,9 +48,6 @@ tip: Ein Punkt, den Sie eingeben oder fangen, wird verankert: Beziehungen bewege
 ## check_while_dragging
 tip: Aus: Die Prüfung läuft, wenn das Ziehen endet (schneller bei großen Modellen)
 
-## typed_tool_values
-tip: An: Ein im Dialog Verschieben, Drehen oder Skalieren eingegebener Wert gilt, wenn Sie sein Feld verlassen. Aus: Eingegebene Werte warten bis Anwenden, der nächsten Station für Tab nach dem letzten Feld
-
 ## cells_of_new_block
 tip: Je Richtung, wo kein Nachbarblock entscheidet
 

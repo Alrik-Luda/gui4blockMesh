@@ -58,9 +58,6 @@ Rahmenauswahl
 ## transform_move
 Das Verschiebewerkzeug
 
-## transform_move_apply
-Mit ausgeschalteter Einstellung Eingegebene Werkzeugwerte: sofort anwenden warten eingegebene Werte in ihren Feldern auf Anwenden
-
 ## transform_pivot
 Transformationsmodus Bezugspunkt: Der Verschiebedialog setzt den Bezugspunkt, mit In den Ursprung verschieben
 
@@ -193,6 +190,9 @@ Ein Quader aus den Vorlagen
 ## tools_reorder
 Punkte neu ordnen
 
+## geometry_import
+Eine STEP-Datei vor dem Import, ihre Kanten in der Ansicht
+
 ## geometry_window
 Das Geometriefenster
 
@@ -222,3 +222,6 @@ Die Erklärung einer Meldung
 
 ## variables
 Der Dialog Variablen mit zwei Zahlen und einem Ausdruck, und einer gewählten Ecke des Auslasses: ihr x durch die Variable L gegeben
+
+## mesh_quality
+Der Dialog Netzqualität an einem Kanal, dessen Oberseite seitlich verzogen ist, und die schlechtesten Zellen umrandet

@@ -24,6 +24,7 @@
 
 pub mod blocks;
 pub mod create;
+mod curve_cuts;
 pub mod delete;
 pub mod edge_shapes;
 pub mod edges;

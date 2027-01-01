@@ -58,11 +58,6 @@ impl Axis {
             Axis::Z => 2,
         }
     }
-
-    /// The axis at position `index` (0, 1, 2) of a vector; `None` beyond.
-    pub fn from_index(index: usize) -> Option<Axis> {
-        Axis::ALL.get(index).copied()
-    }
 }
 
 /// The unit normal of the loop through `positions` (Newell's method, which works for any
@@ -102,10 +97,8 @@ mod tests {
     fn axes_know_their_place_and_their_vector() {
         for (index, axis) in Axis::ALL.into_iter().enumerate() {
             assert_eq!(axis.index(), index);
-            assert_eq!(Axis::from_index(index), Some(axis));
             assert_eq!(axis.vector()[index], 1.0);
         }
-        assert_eq!(Axis::from_index(3), None);
         assert_eq!(Axis::Z.plane_label(), "XY plane");
     }
 

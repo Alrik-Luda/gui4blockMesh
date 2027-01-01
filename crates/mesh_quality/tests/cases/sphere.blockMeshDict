@@ -1,0 +1,15 @@
+// A ball in a box: a cell block around a sphere whose points, edges and one face are projected.
+FoamFile { format ascii; class dictionary; object blockMeshDict; }
+scale 0.01;
+geometry { ball { type sphere; centre (0 0 0); radius 1; } }
+vertices
+(
+    project (-0.55 -0.55 -0.6) (ball) project (0.55 -0.55 -0.6) (ball)
+    project (0.55 0.5 -0.6) (ball) project (-0.55 0.5 -0.6) (ball)
+    (-2 -2 -2) (2 -2 -2) (2 2.2 -2) (-2 2.2 -2)
+);
+blocks ( hex (4 5 6 7 0 1 2 3) (8 9 7) simpleGrading (1 2 ((1 1 0.5) (2 3 0.2))) );
+edges ( project 0 1 (ball) project 2 1 (ball) project 2 3 (ball) project 0 3 (ball) arc 4 5 (0 -2.3 -2.1) );
+faces ( project (0 1 2 3) ball );
+defaultPatch { name walls; type wall; }
+boundary ();

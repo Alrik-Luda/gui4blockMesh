@@ -25,6 +25,11 @@ pub fn write_crash_report(folder: &Path, text: &str) -> std::io::Result<PathBuf>
 pub fn install_crash_report_hook(folder: PathBuf) {
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        if std::thread::current().name() == Some(step::WORKER_NAME) {
+            // Caught there: the program goes on, and the import says what is missing.
+            previous_hook(info);
+            return;
+        }
         let payload = info.payload();
         let message = payload
             .downcast_ref::<&str>()

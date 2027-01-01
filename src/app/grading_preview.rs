@@ -17,18 +17,18 @@ impl ViewportApp {
     /// The commands the open block or face editor would apply, if the preview is
     /// on and they change something.
     fn wanted_grading_preview(&self) -> Option<Vec<ModelCommand>> {
-        if !self.shows_grading_preview {
+        if !self.preview.is_wanted {
             return None;
         }
         let model = &self.document.as_ref()?.model;
-        let commands: Vec<ModelCommand> = if let Some(window) = &self.block_window {
+        let commands: Vec<ModelCommand> = if let Some(window) = &self.windows.block {
             window_changes(model, window)
                 .ok()?
                 .into_iter()
                 .filter(|(id, block)| model.block(*id) != Some(block))
                 .map(|(id, block)| ModelCommand::set_block(id, block))
                 .collect()
-        } else if let Some(window) = &self.face_window {
+        } else if let Some(window) = &self.windows.face {
             self.face_window_commands(window).ok()?
         } else {
             return None;
@@ -40,11 +40,11 @@ impl ViewportApp {
     /// to show; once a frame, after the windows.
     pub(super) fn sync_grading_preview(&mut self, ctx: &egui::Context) {
         let wanted = self.wanted_grading_preview();
-        if wanted == self.grading_preview {
+        if wanted == self.preview.commands {
             return;
         }
         let Some(document) = &self.document else {
-            self.grading_preview = None;
+            self.preview.commands = None;
             return;
         };
         let scene = match &wanted {
@@ -61,7 +61,7 @@ impl ViewportApp {
             None => self.scene_of(&document.model),
         };
         self.scene = scene;
-        self.grading_preview = wanted;
+        self.preview.commands = wanted;
         // The view was drawn before the windows this frame: draw it again with the preview.
         ctx.request_repaint();
     }

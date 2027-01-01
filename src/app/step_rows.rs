@@ -112,8 +112,8 @@ impl LaidOut {
             let mut found = Vec::with_capacity(n_opened);
             let (mut in_group, mut row) = (None, 0);
             for (index, step) in tree.steps()[..n_opened].iter().enumerate() {
-                let is_in_view =
-                    is_file_open && toggled.contains(&TreeRow::Kind(step.opened_kind().unwrap()));
+                let kind = step.opened_kind().map(TreeRow::Kind);
+                let is_in_view = is_file_open && kind.is_some_and(|kind| toggled.contains(&kind));
                 if in_group != step.opened_kind() || is_in_view {
                     in_group = step.opened_kind();
                     row = laid_out.row_of(index).unwrap_or(0);
@@ -170,7 +170,7 @@ fn indent_of(tree: &StepTree, row: TreeRow) -> f32 {
 impl ViewportApp {
     /// Works the rows out again if the steps changed since the last time.
     pub(super) fn lay_out_steps(&mut self) {
-        let tree = self.history.steps();
+        let tree = self.history.edits.steps();
         let is_laid_out =
             (self.step_tree.laid_out.as_ref()).is_some_and(|known| known.tree.is_same(tree));
         if !is_laid_out {
@@ -196,6 +196,8 @@ impl ViewportApp {
         let n_rows = laid_out.rows.len();
         let mut choice = None;
         egui::ScrollArea::both()
+            // New steps come at the end: stay with them, unless one scrolled up.
+            .stick_to_bottom(true)
             .auto_shrink([false, false])
             .show_viewport(ui, |ui, shown| {
                 let width = (text_x + MIN_TEXT_WIDTH).max(shown.width());
@@ -323,6 +325,56 @@ impl ViewportApp {
         is_clicked.then_some(Choice::Toggle(group))
     }
 
+    /// The text of the row of step `index`: its name (struck out if it is not carried out),
+    /// notes on how it stands and, in the list, what it does.
+    fn row_layout(
+        &self,
+        ui: &egui::Ui,
+        tree: &StepTree,
+        index: usize,
+        is_list: bool,
+    ) -> egui::text::LayoutJob {
+        let step = &tree.steps()[index];
+        let is_active = step.outcome == StepOutcome::Active;
+        let (strong, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
+        let mut text = egui::text::LayoutJob::default();
+        let name = egui::TextFormat {
+            font_id: egui::TextStyle::Body.resolve(ui.style()),
+            color: if is_active { strong } else { weak },
+            strikethrough: if is_active {
+                egui::Stroke::NONE
+            } else {
+                egui::Stroke::new(1.0, weak)
+            },
+            ..Default::default()
+        };
+        text.append(&row_text(tree, index), 0.0, name);
+        let small = egui::TextFormat {
+            font_id: egui::TextStyle::Small.resolve(ui.style()),
+            color: weak,
+            valign: egui::Align::Center,
+            ..Default::default()
+        };
+        let n_all = step.action.targets().len();
+        let partly = Message::new(labels::step_tree::PARTLY)
+            .with("n", n_all - step.n_left_out.min(n_all))
+            .with("n_all", n_all);
+        let automatic = Message::new(labels::step_tree::AUTOMATIC);
+        let hidden = Message::new(labels::step_tree::HIDDEN);
+        let notes = [
+            (step.is_automatic, automatic),
+            (is_active && step.n_left_out > 0, partly),
+            (self.step_tree.hidden.contains(&index), hidden),
+        ];
+        for (_, note) in notes.into_iter().filter(|(applies, _)| *applies) {
+            text.append(&note.resolve(), 10.0, small.clone());
+        }
+        if is_list && let Some(document) = &self.document {
+            text.append(&self.short_deed(tree, index, &document.model), 10.0, small);
+        }
+        text
+    }
+
     /// The row of step `index`, without its lane; what was chosen on it.
     fn show_step_row(
         &self,
@@ -358,60 +410,9 @@ impl ViewportApp {
             ui.painter()
                 .rect_filled(mark, 4.0, visuals.widgets.hovered.weak_bg_fill);
         }
-        let is_active = step.outcome == StepOutcome::Active;
-        let mut text = egui::text::LayoutJob::default();
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let (strong, weak) = (visuals.text_color(), visuals.weak_text_color());
-        text.append(
-            &row_text(tree, index),
-            0.0,
-            egui::TextFormat {
-                font_id: font.clone(),
-                color: if is_active { strong } else { weak },
-                strikethrough: if is_active {
-                    egui::Stroke::NONE
-                } else {
-                    egui::Stroke::new(1.0, weak)
-                },
-                ..Default::default()
-            },
-        );
-        let n_all = step.action.targets().len();
-        let partly = Message::new(labels::step_tree::PARTLY)
-            .with("n", n_all - step.n_left_out.min(n_all))
-            .with("n_all", n_all);
-        let notes = [
-            (
-                step.is_automatic,
-                Message::new(labels::step_tree::AUTOMATIC),
-            ),
-            (is_active && step.n_left_out > 0, partly),
-            (is_hidden, Message::new(labels::step_tree::HIDDEN)),
-        ];
-        for (_, note) in notes.into_iter().filter(|(applies, _)| *applies) {
-            text.append(
-                &note.resolve(),
-                10.0,
-                egui::TextFormat {
-                    font_id: egui::TextStyle::Small.resolve(ui.style()),
-                    color: weak,
-                    valign: egui::Align::Center,
-                    ..Default::default()
-                },
-            );
-        }
-        if is_list && let Some(document) = &self.document {
-            let deed = self.short_deed(tree, index, &document.model);
-            text.append(
-                &deed,
-                10.0,
-                egui::TextFormat {
-                    font_id: egui::TextStyle::Small.resolve(ui.style()),
-                    color: weak,
-                    valign: egui::Align::Center,
-                    ..Default::default()
-                },
-            );
+        let strong = visuals.text_color();
+        let mut text = self.row_layout(ui, tree, index, is_list);
+        if is_list {
             text.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - text_x);
         }
         let galley = ui.fonts_mut(|fonts| fonts.layout_job(text));

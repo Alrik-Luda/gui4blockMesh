@@ -8,10 +8,12 @@
 //! drawn; its faces show the counts and the grading in every direction.
 
 use std::collections::HashSet;
+use std::sync::{Arc, OnceLock};
 
 use glam::DVec3;
 use mesh_model::{
-    Block, BlockMeshModel, GradingEntry, HEX_EDGE_CORNERS, HEX_FACE_CORNERS, VertexId,
+    Block, BlockMeshModel, GradingEntry, HEX_EDGE_CORNERS, HEX_FACE_CORNERS, MOST_CELLS_ALONG,
+    VertexId,
 };
 
 use super::surface::{blocks_by_face, face_key};
@@ -21,6 +23,9 @@ use mesh_model::{CoonsPatch, Polyline};
 const MAX_STEPS_PER_CELL: usize = 8;
 /// Points along a whole grid line at least, when the face has a curved side.
 const MIN_STEPS_ON_CURVED_FACE: usize = 16;
+/// Most mesh points on the block faces the grids are drawn through: with more, faces with
+/// very many cells get only every second, third or further line, as far as needed.
+const MOST_POINTS: usize = 5_000_000;
 /// Fixed-point steps that find where two grid lines of a face cross.
 const CROSSING_ITERATIONS: usize = 4;
 
@@ -40,9 +45,10 @@ pub struct DivisionLine {
 /// Where blockMesh puts the `n_cells + 1` points along an edge, as shares of its length from
 /// its start, following `lineDivide` in OpenFOAM 14: each section gets its share of the cells
 /// (rounded, the largest section taking the remainder) and spaces them geometrically so the
-/// last cell is `expansion` times the first.
+/// last cell is `expansion` times the first. More than [`MOST_CELLS_ALONG`] are taken for that
+/// many.
 pub fn edge_fractions(n_cells: u32, entry: &GradingEntry) -> Vec<f64> {
-    let n = n_cells.max(1) as usize;
+    let n = n_cells.clamp(1, MOST_CELLS_ALONG) as usize;
     let sections = entry.normalised_segments();
     let mut fractions = vec![0.0; n + 1];
     fractions[n] = 1.0;
@@ -94,6 +100,16 @@ pub fn edge_fractions(n_cells: u32, entry: &GradingEntry) -> Vec<f64> {
     fractions
 }
 
+/// Every `step`th of `fractions`, and the last.
+fn every(fractions: &[f64], step: usize) -> Vec<f64> {
+    let last = fractions.len() - 1;
+    (0..last)
+        .step_by(step)
+        .chain([last])
+        .map(|i| fractions[i])
+        .collect()
+}
+
 /// The share of a side's length at grid position `index` (which may be fractional), from the
 /// side's point shares.
 fn fraction_at(fractions: &[f64], index: f64) -> f64 {
@@ -123,6 +139,7 @@ impl FaceSide {
 
 /// A block face with the point shares of its four sides: `u` runs from corner 0 to corner 1
 /// (bottom and top), `v` from corner 0 to corner 3 (left and right).
+#[derive(Clone, Debug)]
 struct FaceGrid {
     surface: CoonsPatch,
     bottom: Vec<f64>,
@@ -154,42 +171,107 @@ impl FaceGrid {
 }
 
 /// Puts the mesh points of a block face onto the geometry the face is projected onto. It is
-/// given the face (its sorted distinct corners) and its grid of points (`n.0` by `n.1`,
+/// given the face (its sorted distinct corners) and what works out its grid of points (`n.0` by `n.1`,
 /// point `(i, j)` at `i + j * n.0`) and returns the projected points, or `None` for a face
 /// that is not projected or has no surface to project onto.
 pub type FaceProjection<'a> =
-    dyn Fn(&[VertexId], &[DVec3], (usize, usize)) -> Option<std::sync::Arc<Vec<DVec3>>> + 'a;
+    dyn Fn(&[VertexId], &dyn Fn() -> Vec<DVec3>, (usize, usize)) -> Option<Arc<Vec<DVec3>>> + 'a;
 
-/// The grid lines across every block face of `model`, each face once. `side_between` gives
-/// the sampled line between two points, from the first to the second; `projection` puts the
-/// mesh points of projected faces onto their geometry.
-pub fn division_lines(
-    model: &BlockMeshModel,
-    side_between: impl Fn(VertexId, VertexId) -> Vec<DVec3>,
-    projection: &FaceProjection,
-) -> Vec<DivisionLine> {
-    let users = blocks_by_face(model);
-    let mut drawn: HashSet<Vec<VertexId>> = HashSet::new();
-    let mut lines = Vec::new();
-    for (_, block) in model.iter_blocks() {
-        for corners in HEX_FACE_CORNERS {
-            let key = face_key(corners.iter().map(|c| block.vertices[*c]));
-            if key.len() < 3 || !drawn.insert(key.clone()) {
-                continue;
-            }
-            let is_internal = users.get(&key).is_some_and(|blocks| blocks.len() >= 2);
-            let project =
-                |points: &[DVec3], n: (usize, usize)| projection(key.as_slice(), points, n);
-            for points in face_grid(block, corners, &side_between, &project) {
-                lines.push(DivisionLine {
-                    points,
-                    is_internal,
-                    face: key.clone(),
-                });
+/// A [`FaceProjection`] of one face.
+type PointProjection<'a> =
+    dyn Fn(&dyn Fn() -> Vec<DVec3>, (usize, usize)) -> Option<Arc<Vec<DVec3>>> + 'a;
+
+/// The grid of a block face and what its lines need to know of it.
+#[derive(Clone, Debug)]
+struct GridOnFace {
+    grid: FaceGrid,
+    /// The mesh points of a projected face on its geometry, point `(i, j)` at
+    /// `i + j * (n_u + 1)`.
+    projected: Option<Arc<Vec<DVec3>>>,
+    is_internal: bool,
+    face: Vec<VertexId>,
+}
+
+/// The grids across every block face of a model, each face once. The lines are worked out
+/// when they are first asked for: most of the time nobody looks at them.
+#[derive(Clone, Debug, Default)]
+pub struct Divisions {
+    grids: Vec<GridOnFace>,
+    lines: OnceLock<Vec<DivisionLine>>,
+}
+
+impl Divisions {
+    /// Those of `model`. `side_between` gives the sampled line between two points, from the
+    /// first to the second; `projection` puts the mesh points of projected faces onto their
+    /// geometry.
+    pub fn of(
+        model: &BlockMeshModel,
+        side_between: impl Fn(VertexId, VertexId) -> Vec<DVec3>,
+        projection: &FaceProjection,
+    ) -> Self {
+        let users = blocks_by_face(model);
+        let mut seen: HashSet<Vec<VertexId>> = HashSet::new();
+        let mut grids = Vec::new();
+        for (_, block) in model.iter_blocks() {
+            for corners in HEX_FACE_CORNERS {
+                let key = face_key(corners.iter().map(|c| block.vertices[*c]));
+                if key.len() < 3 || !seen.insert(key.clone()) {
+                    continue;
+                }
+                if let Some(grid) = FaceGrid::of(block, corners, &side_between) {
+                    grids.push(GridOnFace {
+                        grid,
+                        projected: None,
+                        is_internal: users.get(&key).is_some_and(|blocks| blocks.len() >= 2),
+                        face: key,
+                    });
+                }
             }
         }
+        let sizes: Vec<usize> = grids
+            .iter()
+            .map(|on_face| on_face.grid.n_points())
+            .collect();
+        let most = most_on_a_face(&sizes, MOST_POINTS);
+        for on_face in &mut grids {
+            on_face.grid.thin_to(most);
+            on_face.projected = on_face
+                .grid
+                .projected(&|points, n| projection(&on_face.face, points, n));
+        }
+        Self {
+            grids,
+            lines: OnceLock::new(),
+        }
     }
-    lines
+
+    /// Their lines.
+    pub fn lines(&self) -> &[DivisionLine] {
+        self.lines.get_or_init(|| {
+            (self.grids.iter())
+                .flat_map(|on_face| {
+                    let lines = on_face
+                        .grid
+                        .lines(on_face.projected.as_ref().map(|p| &p[..]));
+                    lines.into_iter().map(|points| DivisionLine {
+                        points,
+                        is_internal: on_face.is_internal,
+                        face: on_face.face.clone(),
+                    })
+                })
+                .collect()
+        })
+    }
+}
+
+/// The most points a face may have, halved until faces of `sizes` points have at most `most`
+/// together: small faces keep theirs as long as large ones have more.
+fn most_on_a_face(sizes: &[usize], most: usize) -> usize {
+    let mut on_a_face = most;
+    while on_a_face > 4 && (sizes.iter()).map(|n| (*n).min(on_a_face)).sum::<usize>() > most {
+        on_a_face /= 2;
+    }
+    on_a_face
 }
 
 /// The side of `block` from corner `from` to corner `to` (block corner numbers, 0 to 7).
@@ -229,78 +311,112 @@ fn block_side(
     })
 }
 
-/// The grid lines inside one block face (its outline is drawn as the block's lines). If
-/// `project` puts the face's mesh points onto geometry, the lines run through those points,
-/// straight from one to the next as the mesh's own edges will.
-fn face_grid(
-    block: &Block,
-    corners: [usize; 4],
-    side_between: &impl Fn(VertexId, VertexId) -> Vec<DVec3>,
-    project: &super::faces::GridProjection,
-) -> Vec<Vec<DVec3>> {
-    let [c0, c1, c2, c3] = corners;
-    let (Some(bottom), Some(right), Some(top_backwards), Some(left_backwards)) = (
-        block_side(block, c0, c1, side_between),
-        block_side(block, c1, c2, side_between),
-        block_side(block, c2, c3, side_between),
-        block_side(block, c3, c0, side_between),
-    ) else {
-        return Vec::new();
-    };
-    let (top, left) = (top_backwards.reversed(), left_backwards.reversed());
-    let Some(surface) = CoonsPatch::new(bottom.shape, right.shape, top.shape, left.shape) else {
-        return Vec::new();
-    };
-    let grid = FaceGrid {
-        surface,
-        bottom: bottom.fractions,
-        right: right.fractions,
-        top: top.fractions,
-        left: left.fractions,
-    };
-    let n_u = grid.bottom.len() - 1;
-    let n_v = grid.left.len() - 1;
-    let at = |i: usize, j: usize| i + j * (n_u + 1);
-    let mut mesh_points = Vec::with_capacity((n_u + 1) * (n_v + 1));
-    for j in 0..=n_v {
-        for i in 0..=n_u {
-            mesh_points.push(grid.point(i as f64, j as f64));
+impl FaceGrid {
+    /// The grid of the face `corners` (block corner numbers) of `block`, with every line.
+    fn of(
+        block: &Block,
+        corners: [usize; 4],
+        side_between: &impl Fn(VertexId, VertexId) -> Vec<DVec3>,
+    ) -> Option<Self> {
+        let [c0, c1, c2, c3] = corners;
+        let bottom = block_side(block, c0, c1, side_between)?;
+        let right = block_side(block, c1, c2, side_between)?;
+        let top = block_side(block, c2, c3, side_between)?.reversed();
+        let left = block_side(block, c3, c0, side_between)?.reversed();
+        Some(Self {
+            surface: CoonsPatch::new(bottom.shape, right.shape, top.shape, left.shape)?,
+            bottom: bottom.fractions,
+            right: right.fractions,
+            top: top.fractions,
+            left: left.fractions,
+        })
+    }
+
+    /// How many cells the grid has across `u` and across `v`.
+    fn n_cells(&self) -> (usize, usize) {
+        (self.bottom.len() - 1, self.left.len() - 1)
+    }
+
+    /// How many mesh points the face has.
+    fn n_points(&self) -> usize {
+        self.bottom.len() * self.left.len()
+    }
+
+    /// Leaves out as many lines, evenly, as it takes for `most` points or fewer.
+    fn thin_to(&mut self, most: usize) {
+        let (n_u, n_v) = (self.bottom.len(), self.left.len());
+        let is_enough = |step: &usize| n_u.div_ceil(*step) * n_v.div_ceil(*step) <= most;
+        let step = (1..n_u.max(n_v)).find(is_enough).unwrap_or(1);
+        if step > 1 {
+            for side in [
+                &mut self.bottom,
+                &mut self.right,
+                &mut self.top,
+                &mut self.left,
+            ] {
+                *side = every(side, step);
+            }
         }
     }
-    if let Some(projected) = project(&mesh_points, (n_u + 1, n_v + 1))
-        && projected.len() == mesh_points.len()
-    {
-        let across_u = (1..n_u).map(|i| (0..=n_v).map(|j| projected[at(i, j)]).collect());
-        let across_v = (1..n_v).map(|j| (0..=n_u).map(|i| projected[at(i, j)]).collect());
-        return across_u.chain(across_v).collect();
+
+    /// The mesh points where `project` puts them, if it does.
+    fn projected(&self, project: &PointProjection) -> Option<Arc<Vec<DVec3>>> {
+        let (n_u, n_v) = self.n_cells();
+        let points = || {
+            (0..=n_v)
+                .flat_map(|j| (0..=n_u).map(move |i| (i, j)))
+                .map(|(i, j)| self.point(i as f64, j as f64))
+                .collect::<Vec<_>>()
+        };
+        let projected = project(&points, (n_u + 1, n_v + 1))?;
+        (projected.len() == self.n_points()).then_some(projected)
     }
-    let is_curved = grid.surface.is_curved();
-    let steps_per_cell = |n_cells: usize| {
-        if is_curved {
-            MIN_STEPS_ON_CURVED_FACE
-                .div_ceil(n_cells.max(1))
-                .clamp(1, MAX_STEPS_PER_CELL)
-        } else {
-            1
+
+    /// The grid lines inside the face (its outline is drawn as the block's lines). With its
+    /// mesh points `projected` onto geometry the lines run through those points, straight
+    /// from one to the next as the mesh's own edges will.
+    fn lines(&self, projected: Option<&[DVec3]>) -> Vec<Vec<DVec3>> {
+        let (n_u, n_v) = self.n_cells();
+        if let Some(projected) = projected {
+            let at = |i: usize, j: usize| projected[i + j * (n_u + 1)];
+            let across_u = (1..n_u).map(|i| (0..=n_v).map(|j| at(i, j)).collect());
+            let across_v = (1..n_v).map(|j| (0..=n_u).map(|i| at(i, j)).collect());
+            return across_u.chain(across_v).collect();
         }
-    };
-    let (steps_u, steps_v) = (steps_per_cell(n_u), steps_per_cell(n_v));
-    let mut lines = Vec::new();
-    for i in 1..n_u {
-        lines.push(
-            (0..=n_v * steps_v)
-                .map(|k| grid.point(i as f64, k as f64 / steps_v as f64))
-                .collect(),
-        );
+        let is_curved = self.surface.is_curved();
+        let steps_per_cell = |n_cells: usize| {
+            if is_curved {
+                MIN_STEPS_ON_CURVED_FACE
+                    .div_ceil(n_cells.max(1))
+                    .clamp(1, MAX_STEPS_PER_CELL)
+            } else {
+                1
+            }
+        };
+        // Where the points divide opposite sides alike, a face with straight sides has
+        // straight lines: their ends are enough.
+        let is_straight = !is_curved
+            && is_same_division(&self.bottom, &self.top)
+            && is_same_division(&self.left, &self.right);
+        let places = |n_cells: usize| -> Vec<f64> {
+            if is_straight {
+                return vec![0.0, n_cells as f64];
+            }
+            let steps = steps_per_cell(n_cells);
+            (0..=n_cells * steps)
+                .map(|k| k as f64 / steps as f64)
+                .collect()
+        };
+        let (along_u, along_v) = (places(n_u), places(n_v));
+        let across_u = (1..n_u).map(|i| along_v.iter().map(|j| self.point(i as f64, *j)).collect());
+        let across_v = (1..n_v).map(|j| along_u.iter().map(|i| self.point(*i, j as f64)).collect());
+        across_u.chain(across_v).collect()
     }
-    for j in 1..n_v {
-        lines.push(
-            (0..=n_u * steps_u)
-                .map(|k| grid.point(k as f64 / steps_u as f64, j as f64))
-                .collect(),
-        );
-    }
-    lines
+}
+
+/// True if two sides have their points at the same shares of their length.
+fn is_same_division(a: &[f64], b: &[f64]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9)
 }
 
 #[cfg(test)]
@@ -368,16 +484,21 @@ mod tests {
             name: None,
         };
         let side = |a: VertexId, b: VertexId| vec![corners[a.0 as usize], corners[b.0 as usize]];
-        let z_minus = face_grid(&block, HEX_FACE_CORNERS[4], &side, &|_, _| None);
+        let z_minus = FaceGrid::of(&block, HEX_FACE_CORNERS[4], &side).unwrap();
+        let n = z_minus.n_cells();
+        let grid = z_minus.clone();
+        let z_minus = z_minus.lines(None);
         assert_eq!(z_minus.len(), 2 + 1, "2 lines across x1, 1 across x2");
         // Projected, the same lines run through the mesh points where the projection put
         // them: here each lifted by its distance from the face's first corner.
-        let lift = |points: &[DVec3], n: (usize, usize)| {
-            assert_eq!(points.len(), n.0 * n.1);
+        let lift = |points: &dyn Fn() -> Vec<DVec3>, n_points: (usize, usize)| {
+            let points = points();
+            assert_eq!((n.0 + 1, n.1 + 1), n_points);
+            assert_eq!(points.len(), n_points.0 * n_points.1);
             let lifted: Vec<DVec3> = points.iter().map(|p| *p + DVec3::Z * p.length()).collect();
-            Some(std::sync::Arc::new(lifted))
+            Some(Arc::new(lifted))
         };
-        let lifted = face_grid(&block, HEX_FACE_CORNERS[4], &side, &lift);
+        let lifted = grid.lines(grid.projected(&lift).as_ref().map(|p| &p[..]));
         assert_eq!(lifted.len(), z_minus.len());
         assert!(
             lifted
@@ -404,7 +525,19 @@ mod tests {
                 "{x} is one of {fractions:?}"
             );
         }
-        let x_minus = face_grid(&block, HEX_FACE_CORNERS[0], &side, &|_, _| None);
+        let x_minus = FaceGrid::of(&block, HEX_FACE_CORNERS[0], &side)
+            .unwrap()
+            .lines(None);
         assert_eq!(x_minus.len(), 1, "2 cells along x2 and 1 along x3");
+    }
+
+    #[test]
+    fn only_faces_with_very_many_cells_get_fewer_lines() {
+        assert_eq!(most_on_a_face(&[100, 100], 1000), 1000);
+        let on_a_face = most_on_a_face(&[100, 5000, 100], 1000);
+        assert!((100..=800).contains(&on_a_face), "{on_a_face}");
+        let shares = every(&edge_fractions(10, &GradingEntry::Single(1.0)), 4);
+        assert_eq!(shares.len(), 4, "the first, two between and the last");
+        assert!(close(shares[1], 0.4) && close(shares[3], 1.0));
     }
 }

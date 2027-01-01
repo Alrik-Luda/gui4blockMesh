@@ -5,9 +5,6 @@ Die Namen der Rückgängig-Schritte, wie das Menü Bearbeiten, das Verlaufsfenst
 ## selection
 Auswahl
 
-## extrude_depth
-Extrusionstiefe
-
 ## edit_block
 Block bearbeiten
 
@@ -103,9 +100,6 @@ Punkte neu ordnen
 
 ## move_points
 Punkte verschieben
-
-## delete
-Löschen
 
 ## edit_couple
 Kopplung {name} bearbeiten

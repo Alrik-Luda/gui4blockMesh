@@ -24,7 +24,9 @@ narrower.
 The Element section shows the one picked element (point, edge, face or block). Its
 measures take typed values at once, each one undo step: a point's position; a block's
 region, the position of its point 0 and its lengths along x1, x2 and x3 (a typed length
-moves the far corners along the block's edges); tabbing into a field selects its value.
+moves the far corners along the block's edges); tabbing into a field selects its value. A
+control point of a curved edge picked on its own shows its position too, here and in the
+options of the Move tool.
 An edge's ends, midpoint and length and a
 face's centre are shown. Below them sits the element's editor: the
 [[help::edit_block::WINDOW|block editor]], [[help::edit_face::WINDOW|face editor]] or
@@ -39,7 +41,8 @@ elements. With several elements picked the section asks you to pick one. When a 
 opens, the panel scrolls it into view.
 
 One dialog shows at a time: opening another closes the one that was there, dropping its
-edits as Cancel would. Every dialog has the same frame: its title with a × to close it,
+edits as Cancel would. Only the Variables dialog stays beside the others until it is closed.
+Every dialog has the same frame: its title with a × to close it,
 over a line. The × of a tool's options (Move, Rotate, Scale, Subdivide, Assign) leaves the
 tool, as clicking its lit button does; the × of the other dialogs closes them as Cancel
 would. Dialogs sit above the Element section.

@@ -1,6 +1,6 @@
 # Tasten und Menüs
 
-_Erzeugt für gui4blockMesh 0.4.0_
+_Erzeugt für gui4blockMesh 0.4.1_
 
 <!-- Generated from the program by a test; do not edit by hand. Rewrite with
 `GUI4BLOCKMESH_UPDATE_DOCS=1 cargo test -p gui4blockmesh key_reference`. -->
@@ -14,6 +14,7 @@ Jeder Befehl mit seinem Menü und seinen Tasten in der Standard-Tastenbelegung v
 | Neues blockMeshDict… | `Ctrl+N` |
 | blockMeshDict öffnen… | `Ctrl+O` |
 | Case-Ordner öffnen… | `Ctrl+Shift+O` |
+| Geometrie importieren… | – |
 | blockMeshDict exportieren… | `Ctrl+E` |
 | Dictionary schließen | `Ctrl+W` |
 | Beenden | `Ctrl+Q` |
@@ -126,6 +127,7 @@ Jeder Befehl mit seinem Menü und seinen Tasten in der Standard-Tastenbelegung v
 | Punkte neu ordnen | – |
 | Punkte neu ordnen (erweitert)… | – |
 | Löschen | `Delete`, `Backspace` |
+| Netzqualität… | – |
 
 ## Werkzeuge
 

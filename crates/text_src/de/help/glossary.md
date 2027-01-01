@@ -338,3 +338,40 @@ tip: Ein fertiges Netz wie ein Kanal oder ein O-Grid, mit Ihren Maßen gefüllt
 Eine Vorlage baut aus ein paar eingegebenen Maßen einen vollständigen Satz von Blöcken mit
 Patches: einen Quader, einen Kanal, O-Grids oder einen achsensymmetrischen Keil.
 Das Ergebnis ist ein gewöhnliches Netz, das Sie dann wie jedes andere bearbeiten können.
+
+## non_orthogonality
+title: Nicht-Orthogonalität
+tip: Der Winkel zwischen einer Fläche und der Linie zwischen den Mitten ihrer zwei Zellen; am besten nahe 0°
+
+Wo sich zwei Zellen treffen, sollte die Linie zwischen ihren Mitten die gemeinsame Fläche im
+rechten Winkel kreuzen. Die Nicht-Orthogonalität sagt, wie weit die Linie davon abweicht. Bei
+0° sind die Gradienten des Solvers über die Fläche am genauesten; über 70° brauchen die meisten
+Fälle zusätzliche Korrektoren oder werden instabil, und über 90° besteht das Netz checkMesh
+nicht.
+
+Sie kommt von gescherten Blöcken, von gekrümmten Kanten, die nur eine Seite eines Blocks
+biegen, und von Nachbarn sehr verschiedener Form. Verschieben Sie die Ecken so, dass sich die
+Kanten des Blocks eher im rechten Winkel treffen.
+
+## skewness
+title: Schiefe
+tip: Wie weit die Linie zwischen zwei Zellen die Mitte ihrer Fläche verfehlt; am besten nahe 0
+
+Der Solver nimmt den Wert auf einer Fläche von der Linie zwischen den Mitten ihrer zwei Zellen.
+Die Schiefe sagt, wie weit diese Linie an der Mitte der Fläche vorbeigeht, gemessen an der
+Größe der Fläche dort. Ein Netz mit einer Schiefe über 4 besteht checkMesh nicht.
+
+Sie kommt von Zellen, deren Größe oder Richtung sich von einer zur nächsten sprunghaft ändert,
+etwa an einem scharfen Knick mit wenigen Zellen.
+
+## aspect_ratio
+title: Seitenverhältnis
+tip: Wie viel länger eine Zelle ist, als sie dünn ist
+
+Ein Würfel hat das Seitenverhältnis 1. Lange, dünne Zellen sind in Ordnung, wo die Strömung an
+ihnen entlangläuft, etwa in einer Grenzschicht, bremsen den Solver aber anderswo. Ein Netz mit
+einem Seitenverhältnis über 1000 besteht checkMesh nicht. In einem zweidimensionalen Fall zählen
+nur die zwei gelösten Richtungen.
+
+Es ändert sich mit den [[help::glossary::CELL_COUNT|Zellanzahlen]] und der
+[[help::glossary::GRADING|Gradierung]] des Blocks.

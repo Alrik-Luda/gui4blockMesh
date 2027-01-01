@@ -280,9 +280,61 @@ impl Transform {
                     .with_text("points", points),
             ));
         };
-        let settings = run.model.settings();
         let is_onto_point = self.points_moved_onto().next().is_some();
-        let (map, to) = match &mut self.change {
+        let (map, to) = self.change.map_from(from, run.model, unit)?;
+        let moved_references = command_to_transform_references(run.model, &references, &map);
+        let mut commands = match map {
+            PointMap::Translate(delta) if is_onto_point => {
+                let tolerance = same_position_tolerance(run.model);
+                commands_to_move_onto_points(run.model, &free, delta, tolerance)
+            }
+            map => commands_to_transform(run.model, &free, &map),
+        };
+        // The point that goes to a place is there exactly, not off by rounding.
+        let single = (points.len() == 1 && references.is_empty())
+            .then(|| points.first().copied())
+            .flatten();
+        let carried = match self.pivot {
+            StepPivot::Point(id) => Some(id),
+            _ => single,
+        };
+        if let Change::Move { along: axes, .. } = &self.change {
+            for command in &mut commands {
+                if let ModelCommand::SetVertex { id, vertex, .. } = command
+                    && Some(*id) == carried
+                {
+                    for i in (0..3).filter(|i| axes[*i].needs_pivot()) {
+                        vertex.world_position[i] = to[i];
+                    }
+                }
+            }
+        }
+        if self.is_anchored {
+            mark_anchored(&mut commands, &free);
+        }
+        commands.extend(moved_references);
+        run.settle(commands)?;
+        if let (Some(point), Change::Move { along: axes, .. }) = (single, &self.change) {
+            bind_coordinates(run, point, axes, unit)?;
+        }
+        Ok((from, to))
+    }
+}
+
+impl Change {
+    /// How it moves points when its pivot is at `from`, and where the pivot goes. Its values
+    /// follow their expressions.
+    ///
+    /// # Errors
+    /// An expression without a value, or a factor that would flatten the points.
+    fn map_from(
+        &mut self,
+        from: DVec3,
+        model: &BlockMeshModel,
+        unit: f64,
+    ) -> Result<(PointMap, DVec3), StepOutcome> {
+        let settings = model.settings();
+        Ok(match self {
             Change::Move { frame, along: axes } if *frame != DMat3::IDENTITY => {
                 let mut by = DVec3::ZERO;
                 for (i, axis) in axes.iter_mut().enumerate() {
@@ -300,8 +352,8 @@ impl Transform {
                         MoveAlong::By(by) => to[i] += by.follow(settings, unit)?,
                         MoveAlong::To(at) => to[i] = at.follow(settings, unit)?,
                         MoveAlong::Onto(point, last) => {
-                            if let Some(at) = position(*point) {
-                                *last = at[i];
+                            if let Some(vertex) = model.vertex(*point) {
+                                *last = vertex.world_position[i];
                             }
                             to[i] = *last;
                         }
@@ -340,43 +392,7 @@ impl Transform {
                 };
                 (map, from)
             }
-        };
-        let moved_references = command_to_transform_references(run.model, &references, &map);
-        let mut commands = match map {
-            PointMap::Translate(delta) if is_onto_point => {
-                let tolerance = same_position_tolerance(run.model);
-                commands_to_move_onto_points(run.model, &free, delta, tolerance)
-            }
-            map => commands_to_transform(run.model, &free, &map),
-        };
-        // The point that goes to a place is there exactly, not off by rounding.
-        let single = (points.len() == 1 && references.is_empty())
-            .then(|| points.first().copied())
-            .flatten();
-        let carried = match self.pivot {
-            StepPivot::Point(id) => Some(id),
-            _ => single,
-        };
-        if let Change::Move { along: axes, .. } = &self.change {
-            for command in &mut commands {
-                if let ModelCommand::SetVertex { id, vertex, .. } = command
-                    && Some(*id) == carried
-                {
-                    for i in (0..3).filter(|i| axes[*i].needs_pivot()) {
-                        vertex.world_position[i] = to[i];
-                    }
-                }
-            }
-        }
-        if self.is_anchored {
-            mark_anchored(&mut commands, &free);
-        }
-        commands.extend(moved_references);
-        run.settle(commands)?;
-        if let (Some(point), Change::Move { along: axes, .. }) = (single, &self.change) {
-            bind_coordinates(run, point, axes, unit)?;
-        }
-        Ok((from, to))
+        })
     }
 }
 

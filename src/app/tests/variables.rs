@@ -3,7 +3,9 @@
 use super::*;
 use crate::app::element_section::Edit;
 use crate::app::variables_window::VariableEdit;
+use crate::input::shortcuts::InputAction;
 use crate::input::shortcuts::ReplicateKind;
+use crate::selection::ElementKind;
 use mesh_model::{Axis, RelationKind};
 
 /// The corners of the fixture's block (a 10 mm cube in a dictionary in mm).
@@ -52,7 +54,7 @@ pub(super) fn set_variables(app: &mut ViewportApp, rows: &[(&str, &str)]) {
 }
 
 /// Every text drawn in a frame, with where it is.
-fn drawn_texts(ctx: &egui::Context, app: &mut ViewportApp) -> Vec<(String, egui::Rect)> {
+pub(super) fn drawn_texts(ctx: &egui::Context, app: &mut ViewportApp) -> Vec<(String, egui::Rect)> {
     fn collect(shape: &egui::Shape, found: &mut Vec<(String, egui::Rect)>) {
         match shape {
             egui::Shape::Text(text) => {
@@ -146,7 +148,7 @@ fn type_into(
 
 /// The notice shown, if it is an error.
 fn error_shown(app: &ViewportApp) -> Option<String> {
-    app.notices.current_error()
+    app.messages.notices.current_error()
 }
 
 /// The expression that gives the x of a point.
@@ -179,7 +181,7 @@ fn what_is_no_number_variable_or_expression_is_refused_and_the_value_stays() {
     app.select_explicitly(ElementKind::Point, &[vec![c[1]]]);
     let before = position(&app, c[1]);
     for wrong in ["L", "2*", "10 mm"] {
-        app.notices.clear();
+        app.messages.notices.clear();
         type_into(&ctx, &mut app, ("Position", 2), wrong, Leave::Enter);
         assert_eq!(position(&app, c[1]), before, "{wrong}");
         assert!(
@@ -188,7 +190,7 @@ fn what_is_no_number_variable_or_expression_is_refused_and_the_value_stays() {
         );
     }
     // Esc drops the text without a word.
-    app.notices.clear();
+    app.messages.notices.clear();
     type_into(&ctx, &mut app, ("Position", 2), "15", Leave::Escape);
     assert_eq!(position(&app, c[1]), before);
     assert_eq!(error_shown(&app), None);
@@ -232,7 +234,7 @@ fn the_cells_field_takes_a_variable_and_follows_it() {
     };
     let before = cells(&app);
     type_into(&ctx, &mut app, ("x2", 1), "n*4", Leave::Enter);
-    assert!(app.is_editor_pending, "Apply and Cancel are offered");
+    assert!(app.section.is_pending, "Apply and Cancel are offered");
     app.apply_block_window();
     assert_eq!(cells(&app), [before[0], 12, before[2]]);
     set_variables(&mut app, &[("n", "5")]);
@@ -245,7 +247,7 @@ fn the_cells_field_takes_a_variable_and_follows_it() {
     // Refused: the count and its expression stay.
     type_into(&ctx, &mut app, ("x2", 1), "n*m", Leave::Enter);
     assert!(error_shown(&app).is_some());
-    assert!(!app.is_editor_pending);
+    assert!(!app.section.is_pending);
     // A number ends the link.
     type_into(&ctx, &mut app, ("x2", 1), "8", Leave::Tab);
     app.apply_block_window();
@@ -265,11 +267,13 @@ fn the_move_dialog_takes_variables_and_links_a_single_point_in_absolute_mode() {
     app.commit_dialog_value(0, "L/2");
     assert!((position(&app, c[1]).x - 12e-3).abs() < 1e-12, "moved by 2");
     assert_eq!(x_link(&app, c[1]), None, "a move is calculated once");
-    app.transform.dialog.is_absolute = true;
+    app.transform.dialog.goes_to_place[0] = true;
+    app.select_explicitly(ElementKind::Point, &[vec![c[4]]]);
+    let c = [c[0], c[4], c[2], c[3]];
     app.commit_dialog_value(0, "L*5");
     assert!((position(&app, c[1]).x - 20e-3).abs() < 1e-12);
     assert_eq!(x_link(&app, c[1]).as_deref(), Some("L*5"));
-    app.notices.clear();
+    app.messages.notices.clear();
     app.commit_dialog_value(0, "Q");
     assert!(error_shown(&app).is_some());
     assert!((position(&app, c[1]).x - 20e-3).abs() < 1e-12);
@@ -290,10 +294,10 @@ fn a_dialogs_field_calculates_a_variable_and_refuses_the_rest() {
     app.select_explicitly(ElementKind::Block, &[crate::selection::element_key(&c)]);
     app.handle_action(InputAction::Replicate(ReplicateKind::Linear), &ctx);
     type_into(&ctx, &mut app, ("Copies", 1), "2*n+1", Leave::Enter);
-    assert_eq!(app.replicate_window.as_ref().unwrap().copies, 7);
+    assert_eq!(app.windows.replicate.as_ref().unwrap().copies, 7);
     // While typing, 2*n can be read, but what is left cannot: back to 7.
     type_into(&ctx, &mut app, ("Copies", 1), "2*nn", Leave::Click);
-    assert_eq!(app.replicate_window.as_ref().unwrap().copies, 7);
+    assert_eq!(app.windows.replicate.as_ref().unwrap().copies, 7);
     assert!(error_shown(&app).is_some_and(|e| e.contains("nn")));
 }
 
@@ -308,7 +312,7 @@ fn the_dialog_applies_a_variable_when_its_field_is_left() {
     app.apply_element_edit(Edit::BindCoordinate(c[1], 0, "L".into()));
     type_into(&ctx, &mut app, ("L", 1), "25", Leave::Click);
     assert!((position(&app, c[1]).x - 25e-3).abs() < 1e-12);
-    assert!(app.is_variables_window_open, "the dialog stays open");
+    assert!(app.variables.is_window_open, "the dialog stays open");
     // A new name is carried into what uses it.
     type_into(&ctx, &mut app, ("L", 0), "width", Leave::Enter);
     assert_eq!(x_link(&app, c[1]).as_deref(), Some("width"));
@@ -389,9 +393,16 @@ fn the_move_dialogs_field_applies_when_left_but_not_with_esc() {
     let (mut app, c) = cube(&ctx);
     app.select_explicitly(ElementKind::Point, &[vec![c[1]]]);
     app.handle_action(InputAction::ToggleMoveTool, &ctx);
-    app.transform.dialog.is_absolute = true;
+    app.transform.dialog.goes_to_place[0] = true;
     run_frames_from(&ctx, &mut app, 10, 3);
     let title = app.transform_title();
+    eprintln!(
+        "TEXTS {:?}",
+        drawn_texts(&ctx, &mut app)
+            .iter()
+            .map(|t| t.0.clone())
+            .collect::<Vec<_>>()
+    );
     // The title, then the x and its field.
     let texts = drawn_texts(&ctx, &mut app);
     let row = texts.iter().rposition(|(t, _)| *t == title).unwrap();
@@ -437,7 +448,7 @@ fn an_edit_waiting_for_apply_follows_the_variables() {
     set_variables(&mut app, &[("var1", "12")]);
     app.select_explicitly(ElementKind::Block, &[crate::selection::element_key(&c)]);
     type_into(&ctx, &mut app, ("x1", 1), "var1", Leave::Enter);
-    assert!(app.is_editor_pending, "not applied");
+    assert!(app.section.is_pending, "not applied");
     set_variables(&mut app, &[("var1", "55")]);
     type_into(&ctx, &mut app, ("x2", 1), "var1", Leave::Enter);
     let texts = drawn_texts(&ctx, &mut app);
@@ -469,4 +480,48 @@ fn an_edit_waiting_for_apply_keeps_the_number_of_a_variable_that_is_removed() {
     let model = &app.document().unwrap().model;
     assert_eq!(model.iter_blocks().next().unwrap().1.cells[0], 12);
     assert!(model.settings().cell_expressions.is_empty());
+}
+
+#[test]
+fn enter_on_the_place_a_point_has_anchors_it() {
+    let ctx = egui::Context::default();
+    let (mut app, c) = cube(&ctx);
+    let is_anchored = |app: &ViewportApp| {
+        let model = &app.document().unwrap().model;
+        model.vertex(c[1]).unwrap().is_anchored
+    };
+    app.select_explicitly(ElementKind::Point, &[vec![c[1]]]);
+    type_into(&ctx, &mut app, ("Position", 2), "10", Leave::Tab);
+    assert!(!is_anchored(&app), "only looked at");
+    type_into(&ctx, &mut app, ("Position", 2), "10", Leave::Enter);
+    assert!(is_anchored(&app));
+}
+
+#[test]
+fn a_control_point_picked_on_its_own_goes_where_it_is_typed() {
+    let ctx = egui::Context::default();
+    let (mut app, c) = cube(&ctx);
+    let edge = crate::selection::element_key(&[c[0], c[1]]);
+    app.select_explicitly(ElementKind::Line, std::slice::from_ref(&edge));
+    let spline = crate::input::shortcuts::EdgeShapeChoice::Spline;
+    app.handle_action(InputAction::SetEdgeShape(spline), &ctx);
+    let point = crate::selection::ControlPoint::new(edge[0], edge[1], 1);
+    app.pick.selection.replace_control_points(&[point]);
+    // In the Element section, then in the options of the Move tool above it.
+    for (y, with_tool) in [(4.0, false), (-3.0, true)] {
+        if with_tool {
+            app.handle_action(InputAction::ToggleMoveTool, &ctx);
+        }
+        let at = app.single_control_point().expect("still picked").1;
+        type_into(
+            &ctx,
+            &mut app,
+            ("Position", 4),
+            &y.to_string(),
+            Leave::Enter,
+        );
+        let now = app.single_control_point().expect("still picked").1;
+        assert!((now.y - y * 1e-3).abs() < 1e-12, "{now}");
+        assert!((now.x - at.x).abs() < 1e-12 && (now.z - at.z).abs() < 1e-12);
+    }
 }

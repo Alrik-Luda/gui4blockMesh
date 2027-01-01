@@ -69,10 +69,17 @@ pub enum OpenedKind {
 }
 
 impl FromFile {
-    /// The edges with the ids `lines` gives them.
-    pub(super) fn with_lines_renamed(&mut self, lines: &BTreeMap<LineId, LineId>) {
+    /// Gives the edges and faces the ids `lines` and `faces` have for them.
+    pub(super) fn rename_sides(
+        &mut self,
+        lines: &BTreeMap<LineId, LineId>,
+        faces: &BTreeMap<FaceId, FaceId>,
+    ) {
         for (id, _) in &mut self.lines {
             *id = lines.get(id).copied().unwrap_or(*id);
+        }
+        for (id, _) in &mut self.faces {
+            *id = faces.get(id).copied().unwrap_or(*id);
         }
     }
 
@@ -138,11 +145,12 @@ impl Step {
         })
     }
 
-    /// The point `id` at `placed`, as the file has it.
+    /// The point at `placed`, otherwise as the file has it.
     pub(super) fn vertex_of_file(&self, placed: &Placed) -> Vertex {
         let own = (self.from_file.as_ref()).and_then(|from_file| from_file.vertex.clone());
         Vertex {
             world_position: placed.position,
+            is_anchored: placed.is_anchored,
             ..own.unwrap_or_else(|| Vertex::at(placed.position))
         }
     }
@@ -216,8 +224,22 @@ fn without_elements(file: &BlockMeshModel) -> Option<BlockMeshModel> {
     let mut base = BlockMeshModel::new();
     base.reserve_ids_of(file);
     ModelCommand::set_settings(settings).apply(&mut base).ok()?;
-    base.mark_exported();
     Some(base)
+}
+
+/// The point `id` of the file where the file has it.
+fn corner_of_file(settings: &Settings, id: VertexId, vertex: &Vertex) -> StepCorner {
+    let bounds = settings.point_expressions.get(&id);
+    StepCorner {
+        point: id,
+        placed: Some(Placed {
+            position: vertex.world_position,
+            expressions: std::array::from_fn(|axis| {
+                Some(bounds?[axis].as_ref()?.expression.clone())
+            }),
+            is_anchored: vertex.is_anchored,
+        }),
+    }
 }
 
 /// The steps that make the elements of `file`, not carried out.
@@ -225,16 +247,7 @@ fn steps_of(file: &BlockMeshModel) -> Option<Vec<Step>> {
     let settings = file.settings();
     let mut steps = Vec::new();
     for (id, vertex) in file.iter_vertices() {
-        let bounds = settings.point_expressions.get(&id);
-        let corner = StepCorner {
-            point: id,
-            placed: Some(Placed {
-                position: vertex.world_position,
-                expressions: std::array::from_fn(|axis| {
-                    Some(bounds?[axis].as_ref()?.expression.clone())
-                }),
-            }),
-        };
+        let corner = corner_of_file(settings, id, vertex);
         let from_file = FromFile {
             vertex: Some(vertex.clone()),
             ..FromFile::default()

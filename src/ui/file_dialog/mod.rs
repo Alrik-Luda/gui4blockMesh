@@ -2,6 +2,7 @@
 //! field, the folder's contents and a file-name field.
 
 use crate::ui::help::HelpHover;
+use crate::ui::widgets::button_if;
 use std::path::{Path, PathBuf};
 
 use foam_io::BLOCK_MESH_DICT_NAME;
@@ -10,7 +11,7 @@ use project_storage::user_home_folder;
 use crate::compatibility::translation::drive_roots;
 use crate::project::resolved_path;
 use crate::reports::severity_colour;
-use text_src::{Message, help, labels, status};
+use text_src::{LabelId, Message, help, labels, status};
 
 /// Height of the folder listing, in points.
 const LISTING_HEIGHT: f32 = 320.0;
@@ -187,11 +188,13 @@ impl FileDialog {
     /// geometry, else blockMesh dictionaries.
     fn is_highlighted(&self, name: &str) -> bool {
         if self.purpose == FileDialogPurpose::AddGeometry {
-            let extension = Path::new(name)
-                .extension()
-                .map(|e| e.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
-            crate::project::geometry::SURFACE_FILE_EXTENSIONS.contains(&extension.as_str())
+            use crate::project::geometry::{
+                STEP_FILE_EXTENSIONS, SURFACE_FILE_EXTENSIONS, extension_of,
+            };
+            let extension = extension_of(Path::new(name));
+            (SURFACE_FILE_EXTENSIONS.iter())
+                .chain(&STEP_FILE_EXTENSIONS)
+                .any(|known| *known == extension)
         } else {
             name.contains(BLOCK_MESH_DICT_NAME)
         }
@@ -209,145 +212,46 @@ impl FileDialog {
         let response = egui::Modal::new(egui::Id::new("file_dialog")).show(ctx, |ui| {
             crate::ui::help::window_area(ui, text_src::help::file_dialog::WINDOW);
             ui.set_width(DIALOG_WIDTH);
-            ui.heading(match self.purpose {
-                FileDialogPurpose::Open => text_src::label(labels::file_dialog::OPEN_BLOCKMESHDICT),
-                FileDialogPurpose::Export => {
-                    text_src::label(labels::file_dialog::EXPORT_BLOCKMESHDICT_TO)
-                }
-                FileDialogPurpose::OpenCase => {
-                    text_src::label(labels::file_dialog::OPEN_CASE_FOLDER)
-                }
-                FileDialogPurpose::NewFromTemplate | FileDialogPurpose::NewEmpty => {
-                    text_src::label(labels::file_dialog::WRITE_NEW_BLOCKMESHDICT_TO)
-                }
-                FileDialogPurpose::AddGeometry => {
-                    text_src::label(labels::file_dialog::ADD_SURFACE_FILE_STL_OR)
-                }
-            });
-            if self.purpose == FileDialogPurpose::OpenCase {
+            let (title, confirm) = self.purpose.texts();
+            ui.heading(text_src::label(title));
+            let is_case = self.purpose == FileDialogPurpose::OpenCase;
+            if is_case {
                 ui.weak(text_src::label(
                     labels::file_dialog::GO_INTO_CASE_FOLDER_ONE,
                 ));
             }
             ui.add_space(4.0);
-            let mut next_folder: Option<PathBuf> = None;
-            ui.horizontal(|ui| {
-                if ui
-                    .button(text_src::label(labels::file_dialog::UP))
-                    .help(help::file_dialog::PARENT_FOLDER)
-                    .clicked()
-                {
-                    if let Some(parent) = self.folder.parent() {
-                        next_folder = Some(parent.to_path_buf());
-                    }
-                }
-                if let Some(home) = user_home_folder() {
-                    if ui
-                        .button(text_src::label(labels::file_dialog::HOME))
-                        .clicked()
-                    {
-                        next_folder = Some(home);
-                    }
-                }
-                let field = ui.add(
-                    egui::TextEdit::singleline(&mut self.folder_text)
-                        .desired_width(f32::INFINITY)
-                        .hint_text(text_src::label(labels::file_dialog::FOLDER)),
-                );
-                if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    next_folder = Some(PathBuf::from(self.folder_text.trim()));
-                }
-            });
-            if !self.drives.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(text_src::label(labels::file_dialog::DRIVES));
-                    for drive in &self.drives {
-                        if ui.button(drive.display().to_string()).clicked() {
-                            next_folder = Some(drive.clone());
-                        }
-                    }
-                });
-            }
+            let mut next_folder = self.show_places(ui);
             if let Some(error) = &self.listing_error {
-                ui.colored_label(
-                    severity_colour(ui.visuals(), diagnostics::Severity::Error),
-                    error,
-                );
+                let colour = severity_colour(ui.visuals(), diagnostics::Severity::Error);
+                ui.colored_label(colour, error);
             }
-            let row_height = ui.spacing().interact_size.y;
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .max_height(LISTING_HEIGHT)
-                    .min_scrolled_height(LISTING_HEIGHT)
-                    .auto_shrink([false, false])
-                    .show_rows(ui, row_height, self.entries.len(), |ui, rows| {
-                        for entry in &self.entries[rows] {
-                            let text = if entry.is_folder {
-                                egui::RichText::new(format!("{}/", entry.name))
-                            } else if self.is_highlighted(&entry.name) {
-                                egui::RichText::new(&entry.name).strong()
-                            } else {
-                                egui::RichText::new(&entry.name).weak()
-                            };
-                            let is_selected = !entry.is_folder && entry.name == self.file_name;
-                            let row = ui.selectable_label(is_selected, text);
-                            if entry.is_folder {
-                                if row.clicked() {
-                                    next_folder = Some(self.folder.join(&entry.name));
-                                }
-                            } else if self.purpose == FileDialogPurpose::OpenCase {
-                                // Files are shown for orientation only.
-                            } else if row.double_clicked() {
-                                self.file_name = entry.name.clone();
-                                outcome = FileDialogOutcome::Chosen(self.folder.join(&entry.name));
-                            } else if row.clicked() {
-                                self.file_name = entry.name.clone();
-                            }
-                        }
-                        if self.entries.is_empty() && self.listing_error.is_none() {
-                            ui.weak(text_src::label(labels::file_dialog::THIS_FOLDER_IS_EMPTY));
-                        }
-                    });
+            egui::Frame::group(ui.style()).show(ui, |ui| match self.show_listing(ui) {
+                Some(Picked::Folder(name)) => next_folder = Some(self.folder.join(name)),
+                Some(Picked::File(name)) => {
+                    outcome = FileDialogOutcome::Chosen(self.folder.join(name));
+                }
+                None => {}
             });
-            if self.purpose != FileDialogPurpose::OpenCase {
+            let mut is_confirmed = false;
+            if !is_case {
                 ui.horizontal(|ui| {
                     ui.label(text_src::label(labels::file_dialog::FILE_NAME));
-                    let field = ui.add(
-                        egui::TextEdit::singleline(&mut self.file_name)
-                            .desired_width(f32::INFINITY),
-                    );
-                    if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        if let Some(path) = self.chosen_path() {
-                            outcome = FileDialogOutcome::Chosen(path);
-                        }
-                    }
+                    let field = egui::TextEdit::singleline(&mut self.file_name)
+                        .desired_width(f32::INFINITY);
+                    is_confirmed = is_entered(ui, field);
                 });
             }
             ui.add_space(6.0);
+            let chosen = if is_case {
+                Some(self.folder.clone())
+            } else {
+                self.chosen_path()
+            };
             ui.horizontal(|ui| {
-                let label = match self.purpose {
-                    FileDialogPurpose::Open => text_src::label(labels::file_dialog::OPEN),
-                    FileDialogPurpose::Export => text_src::label(labels::file_dialog::CHOOSE),
-                    FileDialogPurpose::OpenCase => {
-                        text_src::label(labels::file_dialog::OPEN_THIS_FOLDER)
-                    }
-                    FileDialogPurpose::NewFromTemplate | FileDialogPurpose::NewEmpty => {
-                        text_src::label(labels::file_dialog::CREATE)
-                    }
-                    FileDialogPurpose::AddGeometry => text_src::label(labels::file_dialog::ADD),
-                };
-                let chosen = if self.purpose == FileDialogPurpose::OpenCase {
-                    Some(self.folder.clone())
-                } else {
-                    self.chosen_path()
-                };
-                if ui
-                    .add_enabled(chosen.is_some(), egui::Button::new(label))
-                    .clicked()
-                {
-                    if let Some(path) = chosen {
-                        outcome = FileDialogOutcome::Chosen(path);
-                    }
+                is_confirmed |= button_if(ui, chosen.is_some(), confirm).clicked();
+                if let Some(path) = chosen.filter(|_| is_confirmed) {
+                    outcome = FileDialogOutcome::Chosen(path);
                 }
                 if ui.button(text_src::label(labels::common::CANCEL)).clicked() {
                     outcome = FileDialogOutcome::Cancelled;
@@ -361,6 +265,126 @@ impl FileDialog {
             outcome = FileDialogOutcome::Cancelled;
         }
         outcome
+    }
+
+    /// The row of the folder (up, home, its path to type) and the drives of the computer. The
+    /// folder to go to, if one was chosen.
+    fn show_places(&mut self, ui: &mut egui::Ui) -> Option<PathBuf> {
+        let mut next_folder = None;
+        ui.horizontal(|ui| {
+            let up = ui.button(text_src::label(labels::file_dialog::UP));
+            if up.help(help::file_dialog::PARENT_FOLDER).clicked() {
+                next_folder = self.folder.parent().map(Path::to_path_buf);
+            }
+            if let Some(home) = user_home_folder()
+                && (ui.button(text_src::label(labels::file_dialog::HOME))).clicked()
+            {
+                next_folder = Some(home);
+            }
+            let field = egui::TextEdit::singleline(&mut self.folder_text)
+                .desired_width(f32::INFINITY)
+                .hint_text(text_src::label(labels::file_dialog::FOLDER));
+            if is_entered(ui, field) {
+                next_folder = Some(PathBuf::from(self.folder_text.trim()));
+            }
+        });
+        if !self.drives.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(text_src::label(labels::file_dialog::DRIVES));
+                for drive in &self.drives {
+                    if ui.button(drive.display().to_string()).clicked() {
+                        next_folder = Some(drive.clone());
+                    }
+                }
+            });
+        }
+        next_folder
+    }
+
+    /// The list of the folder. A click on a file puts its name in the field; the entry that
+    /// was picked, if one was. Files are for orientation only when a case is opened.
+    fn show_listing(&mut self, ui: &mut egui::Ui) -> Option<Picked> {
+        let mut picked = None;
+        let mut named = None;
+        let row_height = ui.spacing().interact_size.y;
+        egui::ScrollArea::vertical()
+            .max_height(LISTING_HEIGHT)
+            .min_scrolled_height(LISTING_HEIGHT)
+            .auto_shrink([false, false])
+            .show_rows(ui, row_height, self.entries.len(), |ui, rows| {
+                for entry in &self.entries[rows] {
+                    let name = &entry.name;
+                    if entry.is_folder {
+                        if ui.selectable_label(false, format!("{name}/")).clicked() {
+                            picked = Some(Picked::Folder(name.clone()));
+                        }
+                        continue;
+                    }
+                    let text = egui::RichText::new(name);
+                    let text = if self.is_highlighted(name) {
+                        text.strong()
+                    } else {
+                        text.weak()
+                    };
+                    let row = ui.selectable_label(*name == self.file_name, text);
+                    if self.purpose == FileDialogPurpose::OpenCase {
+                        continue;
+                    }
+                    if row.double_clicked() {
+                        picked = Some(Picked::File(name.clone()));
+                    }
+                    if row.clicked() {
+                        named = Some(name.clone());
+                    }
+                }
+                if self.entries.is_empty() && self.listing_error.is_none() {
+                    ui.weak(text_src::label(labels::file_dialog::THIS_FOLDER_IS_EMPTY));
+                }
+            });
+        if let Some(name) = named {
+            self.file_name = name;
+        }
+        picked
+    }
+}
+
+/// An entry of the listing that was picked: a folder to go into, or a file to take.
+enum Picked {
+    Folder(String),
+    File(String),
+}
+
+/// Shows a text field; true if Enter was pressed in it.
+fn is_entered(ui: &mut egui::Ui, field: egui::TextEdit) -> bool {
+    ui.add(field).lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+}
+
+impl FileDialogPurpose {
+    /// The dialog's title and the text of the button that takes the file.
+    fn texts(self) -> (LabelId, LabelId) {
+        use FileDialogPurpose as Purpose;
+        match self {
+            Purpose::Open => (
+                labels::file_dialog::OPEN_BLOCKMESHDICT,
+                labels::file_dialog::OPEN,
+            ),
+            Purpose::Export => (
+                labels::file_dialog::EXPORT_BLOCKMESHDICT_TO,
+                labels::file_dialog::CHOOSE,
+            ),
+            Purpose::OpenCase => (
+                labels::file_dialog::OPEN_CASE_FOLDER,
+                labels::file_dialog::OPEN_THIS_FOLDER,
+            ),
+            Purpose::NewFromTemplate | Purpose::NewEmpty => (
+                labels::file_dialog::WRITE_NEW_BLOCKMESHDICT_TO,
+                labels::file_dialog::CREATE,
+            ),
+            Purpose::AddGeometry => (
+                labels::file_dialog::ADD_SURFACE_FILE_STL_OR,
+                labels::file_dialog::ADD,
+            ),
+        }
     }
 }
 

@@ -6,14 +6,19 @@
 //! ([`StepTree::step_to_extend`]). A value typed with a variable keeps it; a point that was
 //! snapped onto another one stays on it.
 
+mod rows;
+
+use crate::editing::relations::commands_to_set_anchored;
+use crate::editing::steps::points_of_part;
 use std::collections::{BTreeMap, BTreeSet};
 
 use diagnostics::Severity;
 use glam::{DMat3, DVec3};
-use mesh_model::{BlockMeshModel, VertexId, same_position_tolerance};
+use mesh_model::{BlockMeshModel, ModelCommand, VertexId, same_position_tolerance};
 use text_src::numbers::field_text;
-use text_src::{Message, ReportId, help, labels, report};
+use text_src::{Message, ReportId, report};
 
+pub(super) use self::rows::{ShownTransform, TotalFields, transform_rows};
 use super::ViewportApp;
 use super::element_section::Edit;
 use super::transform::{Placement, SnapMark};
@@ -26,17 +31,13 @@ use crate::editing::steps::{
 };
 use crate::editing::{Axis, PointMap, TransformConstraint};
 use crate::selection::{ElementKind, element_key};
-use crate::ui::help::HelpHover;
-use crate::ui::number_field::{FieldInput, FieldUnit, typed_number};
-use crate::viewport::gizmos::axes::axis_colour;
+use crate::ui::number_field::FieldInput;
 use crate::viewport::scene::point_label;
 
 /// The names of the axes.
 const AXIS_NAMES: [&str; 3] = ["x", "y", "z"];
 /// The width of a value's field, in points.
 const FIELD_WIDTH: f32 = 72.0;
-/// The width of a coordinate of the pivot, so that three fit beside each other.
-const PIVOT_WIDTH: f32 = 48.0;
 /// The share of a move that is no more than rounding.
 const ROUNDING: f64 = 1e-12;
 /// The digits an angle that was dragged keeps after the point, in degrees: a turn snapped to
@@ -140,7 +141,7 @@ pub(super) fn transform_text(transform: &Transform, factor: f64, unit: &str) -> 
 impl ViewportApp {
     /// The picked reference planes and axes.
     pub(super) fn picked_references(&self) -> Vec<String> {
-        self.selection.references().iter().cloned().collect()
+        self.pick.selection.references().iter().cloned().collect()
     }
 
     /// What is picked, as a step keeps it, without the references; `None`, with a notice,
@@ -148,7 +149,8 @@ impl ViewportApp {
     pub(super) fn picked_parts(&mut self) -> Option<Vec<Part>> {
         let parts = self.parts_of_selection();
         if parts.is_none() && self.document.is_some() {
-            self.notices
+            self.messages
+                .notices
                 .post(Severity::Note, Message::new(report::steps::NOT_MIXED));
         }
         parts
@@ -156,11 +158,11 @@ impl ViewportApp {
 
     /// [`Self::picked_parts`] without the notice.
     pub(super) fn parts_of_selection(&self) -> Option<Vec<Part>> {
-        if !self.selection.control_points().is_empty() {
+        if !self.pick.selection.control_points().is_empty() {
             return None;
         }
         let model = &self.document.as_ref()?.model;
-        let picks = |kind| self.selection.explicit(kind);
+        let picks = |kind| self.pick.selection.explicit(kind);
         let mut parts: BTreeSet<Part> = BTreeSet::new();
         // An element without one of its own in the model stands for its points.
         let mut add = |part: Option<Part>, key: &[VertexId]| match part {
@@ -204,14 +206,18 @@ impl ViewportApp {
         let model = &self.document.as_ref()?.model;
         let pivot = self.resting_pivot()?;
         let tolerance = same_position_tolerance(model);
-        let middle = middle_of(model, self.selection.points(), &self.picked_references())?;
+        let middle = middle_of(
+            model,
+            self.pick.selection.points(),
+            &self.picked_references(),
+        )?;
         if middle.distance(pivot) <= tolerance {
             return Some(StepPivot::Middle);
         }
         let on_pivot = |id: &VertexId| {
             (model.vertex(*id)).is_some_and(|v| v.world_position.distance(pivot) <= tolerance)
         };
-        let picked = self.selection.points().iter().copied().find(on_pivot);
+        let picked = self.pick.selection.points().iter().copied().find(on_pivot);
         let point = picked.or_else(|| model.iter_vertices().map(|(id, _)| id).find(on_pivot));
         Some(point.map_or(StepPivot::At(pivot), StepPivot::Point))
     }
@@ -220,9 +226,23 @@ impl ViewportApp {
     pub(super) fn moving_pivot(&self) -> Option<StepPivot> {
         self.step_pivot().filter(|pivot| match pivot {
             StepPivot::Middle => true,
-            StepPivot::Point(id) => self.selection.contains(*id),
+            StepPivot::Point(id) => self.pick.selection.contains(*id),
             StepPivot::At(_) => false,
         })
+    }
+
+    /// Anchors the points of `part`, as typing their place does, if they are not yet.
+    fn anchor_where_they_are(&mut self, part: Part) {
+        let Some(document) = &self.document else {
+            return;
+        };
+        let model = &document.model;
+        let points: BTreeSet<VertexId> = points_of_part(model, part).into_iter().collect();
+        if self.anchors_placed_points()
+            && !commands_to_set_anchored(model, &points, true).is_empty()
+        {
+            self.take_anchors(points, true);
+        }
     }
 
     /// Takes `transform` as a step: into the last one it goes on with, or as a new one. The
@@ -238,7 +258,7 @@ impl ViewportApp {
         let model = &document.model;
         let action = StepAction::Transform(Box::new(transform.clone()));
         let label = action.title();
-        let steps = self.history.steps();
+        let steps = self.history.edits.steps();
         let gone_on = (steps.step_to_extend(model, &transform, unit)).and_then(|(index, both)| {
             let both = StepAction::Transform(Box::new(both));
             Some((
@@ -272,13 +292,17 @@ impl ViewportApp {
                     }
                 };
                 let told = new.told.clone();
+                if changes_nothing(model, &new.commands) {
+                    // Locks held everything: what was told says so, and there is no step.
+                    return self.post_told(&told);
+                }
                 let moved = new.steps[new.main].made.pivot.map(|(from, to)| to - from);
                 let index = steps.steps().len() + new.main;
                 let is_done = if self.merges_coincident_points() {
                     let redone = steps.with_new(model, new.steps).redone(model);
                     self.take_moved_steps(label, redone, index)
                 } else {
-                    let selection = self.selection.clone();
+                    let selection = self.pick.selection.clone();
                     self.apply_steps(label, new, selection)
                 };
                 if !is_done {
@@ -310,8 +334,16 @@ impl ViewportApp {
             _ => BTreeSet::new(),
         };
         let tolerance = same_position_tolerance(model);
-        let landed = commands_to_merge_coincident(model, &moved, tolerance);
-        let pairs = landed.map(|merge| merge.pairs).unwrap_or_default();
+        let pairs = match commands_to_merge_coincident(model, &moved, tolerance) {
+            Ok(merge) => merge.pairs,
+            Err(problem) => {
+                let is_done = self.take_redone_steps(label, redone);
+                let refused = Message::new(report::transform::POINTS_NOT_MERGED);
+                (self.messages.notices)
+                    .post(Severity::Warning, refused.with_text("problem", problem));
+                return is_done;
+            }
+        };
         if pairs.is_empty() {
             return self.take_redone_steps(label, redone);
         }
@@ -327,7 +359,7 @@ impl ViewportApp {
         let Some(done) = redone.0.steps().last().cloned() else {
             return false;
         };
-        let mut selection = self.selection.clone();
+        let mut selection = self.pick.selection.clone();
         selection.map_points(|id| {
             match done.made.pieces.get(&Part::Point(id)).map(Vec::as_slice) {
                 Some([Part::Point(by)]) => *by,
@@ -338,7 +370,7 @@ impl ViewportApp {
             self.with_selection_after(selection, |app| app.take_redone_steps(label, redone));
         if is_done && done.outcome == StepOutcome::Active {
             let points = Message::new(report::count::POINTS).with("n", pairs.len());
-            self.notices.post(
+            self.messages.notices.post(
                 Severity::Note,
                 Message::new(report::transform::POINTS_MERGED_ON_LANDING)
                     .with_text("points", points),
@@ -377,7 +409,7 @@ impl ViewportApp {
             return;
         }
         let (_, n_held) = self.transformable_points();
-        let is_all_held = references.is_empty() && n_held == self.selection.points().len();
+        let is_all_held = references.is_empty() && n_held == self.pick.selection.points().len();
         self.take_transform(Transform {
             picked,
             references,
@@ -524,14 +556,16 @@ impl ViewportApp {
                 self.take_adjustments(step.title(), vec![step]);
                 return;
             }
-            // Refused where all edits pass.
             Edit::Region(block, name) => {
                 self.set_region_of(&[block], name.as_deref());
                 return;
             }
         };
         let change = Change::move_along(axes);
-        if !change.is_nothing() {
+        if change.is_nothing() {
+            // Typed where it is already: it is meant to be there all the same.
+            self.anchor_where_they_are(picked);
+        } else {
             self.take_transform(Transform {
                 picked: vec![picked],
                 references: Vec::new(),
@@ -541,6 +575,17 @@ impl ViewportApp {
             });
         }
     }
+}
+
+/// True if `model` is the same after `commands`, but for the flags of what they touch.
+fn changes_nothing(model: &BlockMeshModel, commands: &[ModelCommand]) -> bool {
+    let mut after = model.clone();
+    if crate::editing::apply_to_scratch(&mut after, commands).is_err() {
+        return false;
+    }
+    after.iter_vertices().eq(model.iter_vertices())
+        && after.iter_lines().eq(model.iter_lines())
+        && after.settings() == model.settings()
 }
 
 /// A turn about `axis`, one along a coordinate axis always the positive way.
@@ -601,235 +646,4 @@ pub(super) fn change_transform(
         (TypedChange::Anchored(is_anchored), _) => transform.is_anchored = *is_anchored,
         _ => {}
     }
-}
-
-/// A transform as a dialog shows it.
-pub(super) struct ShownTransform<'a> {
-    /// Tells its fields from those of other dialogs.
-    pub(super) key: &'a str,
-    pub(super) transform: &'a Transform,
-    /// Where its pivot was and is; `None` if it was not carried out.
-    pub(super) pivot: Option<(DVec3, DVec3)>,
-    /// The axes of the tool in whose dialog it is shown; `None` in the step's own.
-    pub(super) tool_axes: Option<DMat3>,
-    /// False if there is no step yet, only the tool.
-    pub(super) has_step: bool,
-}
-
-/// The value fields of a transform, for the keyboard.
-#[derive(Default)]
-pub(super) struct TotalFields {
-    /// The field to give the keyboard to.
-    pub(super) focus: Option<usize>,
-    /// The fields that were drawn.
-    pub(super) ids: Vec<egui::Id>,
-}
-
-impl TotalFields {
-    /// A [`typed_number`] field that takes part in the keyboard's way through the dialog.
-    fn number(
-        &mut self,
-        ui: &mut egui::Ui,
-        key: &str,
-        value: f64,
-        expression: Option<&str>,
-        unit: FieldUnit,
-    ) -> Option<FieldInput> {
-        let id = crate::ui::number_field::typed_text_id(ui, key);
-        if self.focus == Some(self.ids.len()) {
-            ui.memory_mut(|memory| memory.request_focus(id));
-        }
-        self.ids.push(id);
-        typed_number(ui, key, value, expression, FIELD_WIDTH, unit)
-    }
-}
-
-/// The rows of `shown`, in a grid of two columns; what was typed. Lengths are in units of
-/// `factor` metres called `unit`.
-pub(super) fn transform_rows(
-    ui: &mut egui::Ui,
-    shown: &ShownTransform,
-    factor: f64,
-    unit: &str,
-    fields: &mut TotalFields,
-) -> Option<TypedChange> {
-    let mut typed = None;
-    let (key, transform) = (shown.key, shown.transform);
-    let axis_name = |ui: &mut egui::Ui, axis: usize| {
-        let colour = axis_colour(mesh_model::Axis::ALL[axis]);
-        ui.label(egui::RichText::new(AXIS_NAMES[axis]).color(colour));
-    };
-    match &transform.change {
-        Change::Move { frame, along } => {
-            for (i, along) in along.iter().enumerate() {
-                axis_name(ui, i);
-                ui.horizontal(|ui| {
-                    if *frame == DMat3::IDENTITY {
-                        let choice = by_or_to(ui, (key, i), along, shown.pivot.is_some());
-                        typed = choice
-                            .map(|to| TypedChange::IsToPlace(i, to))
-                            .or(typed.take());
-                    }
-                    let is_to_place = matches!(along, MoveAlong::To(_));
-                    if let MoveAlong::By(value) | MoveAlong::To(value) = along {
-                        let input = fields.number(
-                            ui,
-                            &format!("{key}.move.{i}"),
-                            value.value / factor,
-                            value.expression.as_deref(),
-                            FieldUnit::Length,
-                        );
-                        if let Some(input) = input {
-                            typed = Some(TypedChange::Distance(i, input, is_to_place));
-                        }
-                        ui.weak(unit);
-                    }
-                });
-                ui.end_row();
-            }
-        }
-        Change::Rotate { axis, angle } => {
-            let axes = shown.tool_axes.unwrap_or(DMat3::ZERO);
-            let own = (0..3).find(|i| axes.col(*i).abs_diff_eq(*axis, 1e-9));
-            if own.is_none() {
-                if shown.tool_axes.is_some() {
-                    ui.label(axis_text(*axis));
-                } else {
-                    ui.label(text_src::label(labels::step_tree::ANGLE));
-                }
-                ui.horizontal(|ui| {
-                    let (key, expression) = (format!("{key}.angle"), angle.expression.as_deref());
-                    let input = fields.number(ui, &key, angle.value, expression, FieldUnit::Plain);
-                    typed = input.map(TypedChange::Angle).or(typed.take());
-                    ui.weak("°");
-                });
-                ui.end_row();
-            }
-            // In the tool the other axes stand ready for a turn about them.
-            for i in (0..3).filter(|_| shown.tool_axes.is_some()) {
-                axis_name(ui, i);
-                ui.horizontal(|ui| {
-                    let zero = StepValue::number(0.0);
-                    let is_own = own == Some(i);
-                    let value = if is_own { angle } else { &zero };
-                    let input = fields.number(
-                        ui,
-                        &format!("{key}.turn.{i}"),
-                        value.value,
-                        value.expression.as_deref(),
-                        FieldUnit::Plain,
-                    );
-                    if let Some(input) = input {
-                        typed = Some(if is_own && shown.has_step {
-                            TypedChange::Angle(input)
-                        } else {
-                            TypedChange::Turn(axes.col(i), step_value(&input, 1.0))
-                        });
-                    }
-                    ui.weak("°");
-                });
-                ui.end_row();
-            }
-            if shown.tool_axes.is_none() {
-                ui.label(text_src::label(labels::step_tree::ABOUT));
-                ui.label(axis_text(*axis));
-                ui.end_row();
-            }
-        }
-        Change::Scale { factors, .. } => {
-            for (i, value) in factors.iter().enumerate() {
-                axis_name(ui, i);
-                ui.horizontal(|ui| {
-                    let input = fields.number(
-                        ui,
-                        &format!("{key}.factor.{i}"),
-                        value.value,
-                        value.expression.as_deref(),
-                        FieldUnit::Plain,
-                    );
-                    if let Some(input) = input {
-                        typed = Some(TypedChange::Factor(i, input));
-                    }
-                    ui.weak("×");
-                });
-                ui.end_row();
-            }
-        }
-    }
-    if !matches!(&transform.change, Change::Move { .. }) {
-        ui.label(text_src::label(labels::step_tree::PIVOT));
-        ui.horizontal(|ui| match &transform.pivot {
-            StepPivot::Middle => {
-                ui.label(text_src::label(labels::step_tree::MIDDLE));
-            }
-            StepPivot::Point(id) => {
-                ui.label(point_label(*id, None));
-            }
-            StepPivot::At(at) => {
-                for i in 0..3 {
-                    axis_name(ui, i);
-                    let key = format!("{key}.pivot.{i}");
-                    let (value, kind) = (at[i] / factor, FieldUnit::Length);
-                    if let Some(input) = typed_number(ui, &key, value, None, PIVOT_WIDTH, kind) {
-                        typed = Some(TypedChange::Pivot(i, input));
-                    }
-                }
-                ui.weak(unit);
-            }
-        });
-        ui.end_row();
-    }
-    if shown.has_step {
-        ui.label("");
-        let mut is_anchored = transform.is_anchored;
-        let text = text_src::label(labels::step_tree::ANCHORED);
-        let anchored = ui
-            .checkbox(&mut is_anchored, text)
-            .help(help::step_tree::ANCHORED);
-        if anchored.changed() {
-            typed = Some(TypedChange::Anchored(is_anchored));
-        }
-        ui.end_row();
-    }
-    typed
-}
-
-/// The choice whether a move goes by a distance or to a place `along` an axis; true once "to"
-/// is chosen, false once "by" is.
-fn by_or_to(
-    ui: &mut egui::Ui,
-    salt: (&str, usize),
-    along: &MoveAlong,
-    is_enabled: bool,
-) -> Option<bool> {
-    let by = text_src::label(labels::step_tree::BY);
-    let to = text_src::label(labels::step_tree::TO);
-    let (is_by, is_to) = (
-        matches!(along, MoveAlong::By(_)),
-        matches!(along, MoveAlong::To(_)),
-    );
-    let shown = match along {
-        MoveAlong::By(_) => by.to_string(),
-        MoveAlong::To(_) => to.to_string(),
-        MoveAlong::Onto(point, _) => Message::new(labels::step_tree::ONTO)
-            .with("point", point_label(*point, None))
-            .resolve(),
-    };
-    let mut chosen = None;
-    ui.add_enabled_ui(is_enabled, |ui| {
-        egui::ComboBox::from_id_salt(("by_or_to", salt))
-            .selected_text(shown)
-            .width(64.0)
-            .show_ui(ui, |ui| {
-                if ui.selectable_label(is_by, by).clicked() && !is_by {
-                    chosen = Some(false);
-                }
-                if ui.selectable_label(is_to, to).clicked() && !is_to {
-                    chosen = Some(true);
-                }
-            })
-            .response
-            .help(help::step_tree::BY_OR_TO);
-    });
-    chosen
 }

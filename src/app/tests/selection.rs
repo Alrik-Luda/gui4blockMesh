@@ -1,6 +1,10 @@
 //! Clicks, boxes, filters, the implied selection and selecting from reports and the legend.
 
 use super::*;
+use crate::input::shortcuts::InputAction;
+use crate::selection::ElementKind;
+use crate::selection::SelectionFilter;
+use crate::viewport::scene::DisplayMode;
 
 #[test]
 fn a_click_selects_shift_click_toggles_and_a_click_on_empty_space_clears() {
@@ -13,13 +17,18 @@ fn a_click_selects_shift_click_toggles_and_a_click_on_empty_space_clears() {
     let [(first, at_first), (second, at_second)] = two_points(&ctx, &app);
     click_held(&ctx, &mut app, 20, at_first, egui::Modifiers::NONE);
     assert_eq!(
-        app.selection.points().iter().copied().collect::<Vec<_>>(),
+        app.pick
+            .selection
+            .points()
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
         [first]
     );
     click_held(&ctx, &mut app, 30, at_second, egui::Modifiers::SHIFT);
-    assert!(app.selection.contains(first) && app.selection.contains(second));
+    assert!(app.pick.selection.contains(first) && app.pick.selection.contains(second));
     click_held(&ctx, &mut app, 40, at_first, egui::Modifiers::SHIFT);
-    assert!(!app.selection.contains(first) && app.selection.contains(second));
+    assert!(!app.pick.selection.contains(first) && app.pick.selection.contains(second));
     assert_eq!(
         app.selection_status_text(false),
         "Tool: Select: Click: Points; selected 1 point"
@@ -28,14 +37,9 @@ fn a_click_selects_shift_click_toggles_and_a_click_on_empty_space_clears() {
         app.selection_status_text(true),
         "Tool: Select: Click (toggle): Points; selected 1 point"
     );
-    click_held(
-        &ctx,
-        &mut app,
-        50,
-        egui::pos2(5.0, 400.0),
-        egui::Modifiers::NONE,
-    );
-    assert!(app.selection.is_empty(), "empty space clears");
+    let empty = app.view.rect.min + egui::vec2(5.0, 400.0);
+    click_held(&ctx, &mut app, 50, empty, egui::Modifiers::NONE);
+    assert!(app.pick.selection.is_empty(), "empty space clears");
 }
 
 #[test]
@@ -49,26 +53,29 @@ fn the_block_filter_picks_whole_blocks_and_the_face_filter_ignores_points() {
     );
     click_held(&ctx, &mut app, 20, at_point, egui::Modifiers::NONE);
     assert!(
-        app.selection.is_empty() || app.selection.points().len() >= 3,
+        app.pick.selection.is_empty() || app.pick.selection.points().len() >= 3,
         "a click on a point finds only the face around it, if any"
     );
     app.handle_action(
         InputAction::SetSelectionFilter(SelectionFilter::Only(ElementKind::Block)),
         &ctx,
     );
-    let middle = app.viewport_rect.center();
+    let middle = app.view.rect.center();
     click_held(&ctx, &mut app, 30, middle, egui::Modifiers::NONE);
-    assert_eq!(app.selection.points().len(), 8, "one hexahedral block");
+    assert_eq!(app.pick.selection.points().len(), 8, "one hexahedral block");
     assert_eq!(
-        app.scene.count_selected(ElementKind::Block, &app.selection),
+        app.scene
+            .count_selected(ElementKind::Block, &app.pick.selection),
         (1, 0)
     );
     assert_eq!(
-        app.scene.count_selected(ElementKind::Face, &app.selection),
+        app.scene
+            .count_selected(ElementKind::Face, &app.pick.selection),
         (6, 0)
     );
     assert_eq!(
-        app.scene.count_selected(ElementKind::Line, &app.selection),
+        app.scene
+            .count_selected(ElementKind::Line, &app.pick.selection),
         (12, 0)
     );
 }
@@ -79,19 +86,26 @@ fn in_auto_mode_a_click_switches_the_kind_and_shift_click_never_does() {
     let mut app = app_with_open_fixture(&ctx);
     let [(point, at_point), _] = two_points(&ctx, &app);
     click_held(&ctx, &mut app, 20, at_point, egui::Modifiers::NONE);
-    assert_eq!(app.active_kind, ElementKind::Point);
-    let middle = app.viewport_rect.center();
+    assert_eq!(app.pick.active_kind, ElementKind::Point);
+    let middle = app.view.rect.center();
     click_held(&ctx, &mut app, 30, middle, egui::Modifiers::SHIFT);
-    assert_eq!(app.active_kind, ElementKind::Point, "Shift keeps the kind");
-    assert!(app.selection.contains(point), "and a miss changes nothing");
-    assert_eq!(app.selection.points().len(), 1);
+    assert_eq!(
+        app.pick.active_kind,
+        ElementKind::Point,
+        "Shift keeps the kind"
+    );
+    assert!(
+        app.pick.selection.contains(point),
+        "and a miss changes nothing"
+    );
+    assert_eq!(app.pick.selection.points().len(), 1);
     click_held(&ctx, &mut app, 40, middle, egui::Modifiers::NONE);
     assert_eq!(
-        app.active_kind,
+        app.pick.active_kind,
         ElementKind::Face,
         "a plain click follows the face"
     );
-    assert!(!app.selection.contains(point) || app.selection.points().len() > 1);
+    assert!(!app.pick.selection.contains(point) || app.pick.selection.points().len() > 1);
 }
 
 #[test]
@@ -109,8 +123,8 @@ fn the_box_tool_selects_what_it_encloses_of_the_current_kind() {
         10,
         vec![key_press(egui::Key::B, egui::Modifiers::NONE)],
     );
-    assert_eq!(app.mouse_tool, MouseTool::Box(BoxMode::Replace));
-    let rect = app.viewport_rect;
+    assert_eq!(app.pick.mouse_tool, MouseTool::Box(BoxMode::Replace));
+    let rect = app.view.rect;
     let (from, to) = (
         rect.min + egui::vec2(2.0, 2.0),
         rect.max - egui::vec2(2.0, 2.0),
@@ -123,7 +137,7 @@ fn the_box_tool_selects_what_it_encloses_of_the_current_kind() {
         to,
         |_| {},
     );
-    let n_seen = app.selection.points().len();
+    let n_seen = app.pick.selection.points().len();
     assert!(
         n_seen > 0 && n_seen < n_points,
         "only the visible points: {n_seen}"
@@ -140,13 +154,13 @@ fn the_box_tool_selects_what_it_encloses_of_the_current_kind() {
         |_| {},
     );
     assert_eq!(
-        app.selection.points().len(),
+        app.pick.selection.points().len(),
         n_points,
         "X-ray takes them all"
     );
 
     app.handle_action(InputAction::ToggleBoxTool(BoxMode::Toggle), &ctx);
-    assert_eq!(app.mouse_tool, MouseTool::Box(BoxMode::Toggle));
+    assert_eq!(app.pick.mouse_tool, MouseTool::Box(BoxMode::Toggle));
     drag(
         &ctx,
         &mut app,
@@ -155,14 +169,14 @@ fn the_box_tool_selects_what_it_encloses_of_the_current_kind() {
         to,
         |_| {},
     );
-    assert!(app.selection.is_empty(), "every point flipped");
+    assert!(app.pick.selection.is_empty(), "every point flipped");
     run_frame_with(
         &ctx,
         &mut app,
         400,
         vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)],
     );
-    assert_eq!(app.mouse_tool, MouseTool::Select);
+    assert_eq!(app.pick.mouse_tool, MouseTool::Select);
 }
 
 #[test]
@@ -176,29 +190,29 @@ fn a_selects_all_shift_a_none_and_i_inverts_and_f_fits_the_selection() {
         10,
         vec![key_press(egui::Key::A, egui::Modifiers::NONE)],
     );
-    assert_eq!(app.selection.points().len(), n_points);
+    assert_eq!(app.pick.selection.points().len(), n_points);
     run_frame_with(
         &ctx,
         &mut app,
         11,
         vec![key_press(egui::Key::A, egui::Modifiers::SHIFT)],
     );
-    assert!(app.selection.is_empty());
+    assert!(app.pick.selection.is_empty());
     let [(point, _), _] = two_points(&ctx, &app);
-    app.selection.replace(ElementKind::Point, &[point]);
+    app.pick.selection.replace(ElementKind::Point, &[point]);
     run_frame_with(
         &ctx,
         &mut app,
         12,
         vec![key_press(egui::Key::I, egui::Modifiers::NONE)],
     );
-    assert_eq!(app.selection.points().len(), n_points - 1);
-    assert!(!app.selection.contains(point));
+    assert_eq!(app.pick.selection.points().len(), n_points - 1);
+    assert!(!app.pick.selection.contains(point));
 
-    app.selection.replace(ElementKind::Point, &[point]);
-    let whole = app.panes.end_camera(PaneId::Main);
+    app.pick.selection.replace(ElementKind::Point, &[point]);
+    let whole = app.view.panes.end_camera(PaneId::Main);
     app.handle_action(InputAction::FitView, &ctx);
-    let fitted = app.panes.end_camera(PaneId::Main);
+    let fitted = app.view.panes.end_camera(PaneId::Main);
     assert!(fitted.distance < whole.distance, "F fits the selection");
 }
 
@@ -214,7 +228,7 @@ fn a_report_click_selects_its_element_and_a_legend_click_the_faces_of_a_patch() 
         .unwrap();
     app.focus_report(with_subject, false);
     assert!(
-        !app.selection.is_empty(),
+        !app.pick.selection.is_empty(),
         "the reported element is selected"
     );
     let picked: usize = [
@@ -224,11 +238,11 @@ fn a_report_click_selects_its_element_and_a_legend_click_the_faces_of_a_patch() 
         ElementKind::Block,
     ]
     .iter()
-    .map(|k| app.selection.explicit(*k).len())
+    .map(|k| app.pick.selection.explicit(*k).len())
     .sum();
     assert!(picked > 0, "and picked, not implied");
 
-    let rows = app.scene.legend_rows(&app.view_options);
+    let rows = app.scene.legend_rows(&app.view.options);
     let row = rows.iter().find(|r| r.is_patch).expect("a patch row");
     app.select_explicitly(ElementKind::Face, &app.scene.faces_with_role(&row.role));
     let n_faces = row
@@ -240,7 +254,11 @@ fn a_report_click_selects_its_element_and_a_legend_click_the_faces_of_a_patch() 
         .next()
         .unwrap();
     assert_eq!(
-        app.selection.explicit(ElementKind::Face).len().to_string(),
+        app.pick
+            .selection
+            .explicit(ElementKind::Face)
+            .len()
+            .to_string(),
         n_faces,
         "{}",
         row.detail
@@ -264,7 +282,8 @@ fn opposite_faces_imply_the_rest_and_shift_i_picks_it() {
         &ctx,
     );
     assert_eq!(
-        app.scene.count_selected(ElementKind::Face, &app.selection),
+        app.scene
+            .count_selected(ElementKind::Face, &app.pick.selection),
         (2, 4)
     );
     assert_eq!(
@@ -279,10 +298,11 @@ fn opposite_faces_imply_the_rest_and_shift_i_picks_it() {
         vec![key_press(egui::Key::I, egui::Modifiers::SHIFT)],
     );
     assert_eq!(
-        app.scene.count_selected(ElementKind::Face, &app.selection),
+        app.scene
+            .count_selected(ElementKind::Face, &app.pick.selection),
         (6, 0)
     );
-    assert_eq!(app.selection.explicit(ElementKind::Face).len(), 6);
+    assert_eq!(app.pick.selection.explicit(ElementKind::Face).len(), 6);
 }
 
 #[test]
@@ -291,11 +311,12 @@ fn shift_on_a_legend_row_or_report_adds_its_faces_or_takes_them_out() {
     let mut app = ViewportApp::default();
     // The legend over the view, where the check below looks for it.
     let _ = app
+        .settings
         .session
         .update_viewport_preferences(|p| p.shows_side_panel = false);
     let path = Path::new(FIXTURES).join("master.blockMeshDict");
     assert!(app.open_path(&path));
-    app.reports_panel.is_open = false;
+    app.messages.panel.is_open = false;
     // Without regions, so the legend starts with the patches.
     let no_regions: Vec<mesh_model::ModelCommand> = app
         .document()
@@ -308,11 +329,11 @@ fn shift_on_a_legend_row_or_report_adds_its_faces_or_takes_them_out() {
             mesh_model::ModelCommand::set_block(id, block)
         })
         .collect();
-    assert!(app.apply_edit(crate::editing::test_step("No regions"), no_regions));
+    change_file(&mut app, no_regions);
     run_frames(&ctx, &mut app, 6);
-    let regions = app.scene.region_rows(&app.view_options);
+    let regions = app.scene.region_rows(&app.view.options);
     assert_eq!(regions.len(), 1, "only the default region");
-    let rows = app.scene.legend_rows(&app.view_options);
+    let rows = app.scene.legend_rows(&app.view.options);
     let patches: Vec<&crate::viewport::scene::legend::LegendRow> =
         rows.iter().filter(|r| r.is_patch).collect();
     let first = app.scene.faces_with_role(&patches[0].role);
@@ -329,13 +350,13 @@ fn shift_on_a_legend_row_or_report_adds_its_faces_or_takes_them_out() {
         || crate::viewport::scene::legend::LegendEvent::Select(patches[1].role.clone());
     app.handle_legend_event(second_row(), true);
     assert_eq!(
-        app.selection.explicit(ElementKind::Face).len(),
+        app.pick.selection.explicit(ElementKind::Face).len(),
         first.len() + second.len(),
         "Shift + click adds the second patch's faces"
     );
     app.handle_legend_event(second_row(), true);
     assert_eq!(
-        app.selection.explicit(ElementKind::Face).len(),
+        app.pick.selection.explicit(ElementKind::Face).len(),
         first.len(),
         "again takes them out"
     );
@@ -347,24 +368,24 @@ fn shift_on_a_legend_row_or_report_adds_its_faces_or_takes_them_out() {
         .unwrap();
     let faces = app.scene.elements_of(ElementKind::Face);
     app.select_explicitly(ElementKind::Face, &faces[..1]);
-    let before = app.selection.clone();
+    let before = app.pick.selection.clone();
     app.focus_report(with_subject, true);
     assert!(
-        app.selection.points().is_superset(before.points()),
+        app.pick.selection.points().is_superset(before.points()),
         "a report adds"
     );
     app.focus_report(with_subject, true);
-    assert_eq!(app.selection, before, "and takes out again");
+    assert_eq!(app.pick.selection, before, "and takes out again");
 }
 
 #[test]
 fn a_box_over_the_view_catches_every_block_in_it_whatever_hides_their_back_corners() {
     let ctx = egui::Context::default();
     let app = app_with_open_fixture(&ctx);
-    assert_eq!(app.view_options.mode, DisplayMode::Surface);
+    assert_eq!(app.view.options.mode, DisplayMode::Surface);
     let n_blocks = app.scene.elements_of(ElementKind::Block).len();
     assert!(n_blocks > 0);
-    let whole_view = app.viewport_rect;
+    let whole_view = app.view.rect;
     let caught =
         app.scene
             .elements_in_rect(PaneId::Main.index(), whole_view, ElementKind::Block, false);
@@ -387,7 +408,7 @@ fn which_blocks_a_box_catches_does_not_depend_on_where_the_camera_looks_from() {
     let ctx = egui::Context::default();
     let mut app = ViewportApp::default();
     assert!(app.open_path(&Path::new(FIXTURES).join("master.blockMeshDict")));
-    app.reports_panel.is_open = false;
+    app.messages.panel.is_open = false;
     run_frames(&ctx, &mut app, 6);
     let n_blocks = app.scene.elements_of(ElementKind::Block).len();
     assert!(n_blocks > 1, "a model of several blocks");
@@ -400,12 +421,12 @@ fn which_blocks_a_box_catches_does_not_depend_on_where_the_camera_looks_from() {
     .into_iter()
     .enumerate()
     {
-        app.panes.camera_mut(PaneId::Main).set_view_from(eye);
+        app.view.panes.camera_mut(PaneId::Main).set_view_from(eye);
         app.handle_action(InputAction::FitAll, &ctx);
         run_frames_from(&ctx, &mut app, 100 + 10 * k, 8);
         let caught = app.scene.elements_in_rect(
             PaneId::Main.index(),
-            app.viewport_rect,
+            app.view.rect,
             ElementKind::Block,
             false,
         );

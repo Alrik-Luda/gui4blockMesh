@@ -20,6 +20,9 @@
 //! take the copies' counts (either through the chain of blocks sharing that direction), or
 //! the face is not joined and stays a thin wall ([`commands_to_replicate_keeping_apart`]).
 
+mod merge;
+mod mismatches;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{DMat3, DQuat, DVec3};
@@ -28,7 +31,14 @@ use mesh_model::{
     Patch, Vertex, VertexId, sample_line_shape,
 };
 
-use super::merge::{merge_coincident_on, merge_point_into};
+pub use self::merge::{
+    MergeTarget, PointMerge, commands_to_merge_points, commands_to_merge_within,
+};
+pub use self::mismatches::{
+    CellMismatch, JoinChoice, cell_mismatches, commands_to_replicate_joining,
+    commands_to_resolve_mismatches, points_to_keep_apart,
+};
+use super::merge::merge_coincident_on;
 use super::{NewPoint, apply_to_scratch};
 use crate::selection::element_key;
 use text_src::{Message, ReportId, report};
@@ -526,183 +536,6 @@ pub fn commands_to_replicate_keeping_apart(
     )
 }
 
-/// A face where a copied block meets a block that was there before with different cell
-/// counts: blockMesh needs the same counts on both sides of a shared face.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CellMismatch {
-    /// The copied block.
-    pub copy_block: mesh_model::BlockId,
-    /// The block that was there before.
-    pub existing_block: mesh_model::BlockId,
-    /// The face's corners.
-    pub face: Vec<VertexId>,
-    /// Two edges of the face, one in each of its directions.
-    pub edges: [(VertexId, VertexId); 2],
-    /// The copy's counts along those two edges.
-    pub copy_cells: [u32; 2],
-    /// The existing block's counts along them.
-    pub existing_cells: [u32; 2],
-}
-
-/// How a join of faces with different cell counts is resolved.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum JoinChoice {
-    /// The copies take the counts of the blocks they join.
-    AdaptCopy,
-    /// The blocks that were there take the copies' counts.
-    AdaptExisting,
-    /// The face is not joined: the copy keeps its own points there, a thin wall.
-    ThinWall,
-}
-
-/// The direction of `block` along the edge from `a` to `b`, if it has that edge.
-fn direction_along(block: &Block, a: VertexId, b: VertexId) -> Option<usize> {
-    HEX_EDGE_CORNERS
-        .iter()
-        .position(|&[i, j]| {
-            let (p, q) = (block.vertices[i], block.vertices[j]);
-            (p == a && q == b) || (p == b && q == a)
-        })
-        .map(|edge| edge / 4)
-}
-
-/// The faces of `model_after` (the model with a replica applied) where one of `copies` (the
-/// replica's blocks, by their corners) meets another block with different cell counts.
-pub fn cell_mismatches(
-    model_after: &BlockMeshModel,
-    copies: &[[VertexId; 8]],
-) -> Vec<CellMismatch> {
-    let copy_keys: BTreeSet<Vec<VertexId>> = copies.iter().map(|c| element_key(c)).collect();
-    let (copied, others): (Vec<_>, Vec<_>) = model_after
-        .iter_blocks()
-        .partition(|(_, b)| copy_keys.contains(&element_key(&b.vertices)));
-    let mut faces_of_others: BTreeMap<Vec<VertexId>, Vec<(mesh_model::BlockId, &Block)>> =
-        BTreeMap::new();
-    for (id, block) in &others {
-        for face in mesh_model::hex_face_loops(&block.vertices) {
-            if face.len() == 4 {
-                faces_of_others
-                    .entry(element_key(&face))
-                    .or_default()
-                    .push((*id, block));
-            }
-        }
-    }
-    let mut mismatches = Vec::new();
-    for (copy_id, copy) in &copied {
-        for face in mesh_model::hex_face_loops(&copy.vertices) {
-            if face.len() != 4 {
-                continue;
-            }
-            let Some(joined) = faces_of_others.get(&element_key(&face)) else {
-                continue;
-            };
-            let edges = [(face[0], face[1]), (face[1], face[2])];
-            let counts = |block: &Block| {
-                edges.map(|(a, b)| direction_along(block, a, b).map_or(0, |d| block.cells[d]))
-            };
-            for (existing_id, existing) in joined {
-                let (copy_cells, existing_cells) = (counts(copy), counts(existing));
-                if copy_cells != existing_cells {
-                    mismatches.push(CellMismatch {
-                        copy_block: *copy_id,
-                        existing_block: *existing_id,
-                        face: face.clone(),
-                        edges,
-                        copy_cells,
-                        existing_cells,
-                    });
-                }
-            }
-        }
-    }
-    mismatches
-}
-
-/// The commands that make the counts agree on every face of `cell_mismatches`, after the
-/// replica is applied (`model_after`): with [`JoinChoice::AdaptCopy`] the copies take the
-/// existing counts, with [`JoinChoice::AdaptExisting`] the existing blocks take the copies'.
-/// A count goes on through every block sharing its direction, so one change can settle
-/// several faces. [`JoinChoice::ThinWall`] needs the replica made again instead, see
-/// [`points_to_keep_apart`]; here it changes nothing.
-///
-/// # Errors
-/// A count change that cannot be made, in words.
-pub fn commands_to_resolve_mismatches(
-    model_after: &BlockMeshModel,
-    copies: &[[VertexId; 8]],
-    choice: JoinChoice,
-) -> Result<Vec<ModelCommand>, Message<ReportId>> {
-    let mut scratch = model_after.clone();
-    let mut commands = Vec::new();
-    if choice == JoinChoice::ThinWall {
-        return Ok(commands);
-    }
-    // Each round settles at least one face; a chain that cannot agree stops the rounds.
-    for _ in 0..copies.len().max(1) * 6 + 1 {
-        let Some(mismatch) = cell_mismatches(&scratch, copies).into_iter().next() else {
-            break;
-        };
-        let (target, values) = match choice {
-            JoinChoice::AdaptCopy => (mismatch.copy_block, mismatch.existing_cells),
-            _ => (mismatch.existing_block, mismatch.copy_cells),
-        };
-        let Some(block) = scratch.block(target).cloned() else {
-            break;
-        };
-        let mut cells = block.cells;
-        for ((a, b), value) in mismatch.edges.iter().zip(values) {
-            if let Some(direction) = direction_along(&block, *a, *b) {
-                cells[direction] = value;
-            }
-        }
-        let changes = super::blocks::block_changes(&scratch, target, cells, &[None, None, None])?;
-        if changes.is_empty() {
-            break;
-        }
-        let step: Vec<ModelCommand> = changes
-            .into_iter()
-            .map(|(id, block)| ModelCommand::set_block(id, block))
-            .collect();
-        apply_to_scratch(&mut scratch, &step)?;
-        commands.extend(step);
-    }
-    Ok(commands)
-}
-
-/// For [`JoinChoice::ThinWall`]: the points (of the model before the replica) that the
-/// copies must not be merged into, so that the faces of `mismatches` stay apart: their
-/// corners, except those also on a face the copies join with agreeing counts.
-pub fn points_to_keep_apart(
-    model_after: &BlockMeshModel,
-    copies: &[[VertexId; 8]],
-    mismatches: &[CellMismatch],
-) -> BTreeSet<VertexId> {
-    let mismatched: BTreeSet<Vec<VertexId>> =
-        mismatches.iter().map(|m| element_key(&m.face)).collect();
-    let copy_keys: BTreeSet<Vec<VertexId>> = copies.iter().map(|c| element_key(c)).collect();
-    let mut faces_of_others: BTreeSet<Vec<VertexId>> = BTreeSet::new();
-    for (_, block) in model_after.iter_blocks() {
-        if !copy_keys.contains(&element_key(&block.vertices)) {
-            for face in mesh_model::hex_face_loops(&block.vertices) {
-                faces_of_others.insert(element_key(&face));
-            }
-        }
-    }
-    let joined_well: BTreeSet<VertexId> = copies
-        .iter()
-        .flat_map(mesh_model::hex_face_loops)
-        .map(|f| element_key(&f))
-        .filter(|key| faces_of_others.contains(key) && !mismatched.contains(key))
-        .flatten()
-        .collect();
-    mismatches
-        .iter()
-        .flat_map(|m| m.face.iter().copied())
-        .filter(|p| !joined_well.contains(p))
-        .collect()
-}
-
 /// The commands that copy `source` of `original` (the model itself, or another one, such as
 /// a template) into `model` once under each of `mappings`, sharing points within
 /// `tolerance` (metres) with what is there (see the module text).
@@ -826,120 +659,6 @@ pub fn commands_to_remove_original(
         super::delete::commands_to_delete(model_after, &points, &lines, &faces, &[])
     };
     deletion.commands
-}
-
-/// The merge tool's result.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct PointMerge {
-    /// Each point that went, and the one it went into.
-    pub pairs: Vec<(VertexId, VertexId)>,
-    /// The commands, as one undo step.
-    pub commands: Vec<ModelCommand>,
-    /// The points kept.
-    pub kept: Vec<VertexId>,
-    /// How many points went into others.
-    pub n_merged: usize,
-}
-
-/// Where the merge tool puts the kept point.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum MergeTarget {
-    /// Where the first picked point is.
-    First,
-    /// In the middle of the picked points.
-    Centroid,
-    /// At this position.
-    At(DVec3),
-}
-
-/// The commands that merge `points` (in pick order) into the first of them, placed by
-/// `target`.
-///
-/// # Errors
-/// Fewer than two points, or a block that would collapse further than a wedge.
-pub fn commands_to_merge_points(
-    model: &BlockMeshModel,
-    points: &[VertexId],
-    target: MergeTarget,
-) -> Result<PointMerge, Message<ReportId>> {
-    let [keep, rest @ ..] = points else {
-        return Err(Message::new(report::replicate::PICK_POINTS_TO_MERGE));
-    };
-    if rest.is_empty() {
-        return Err(Message::new(report::replicate::PICK_POINTS_TO_MERGE));
-    }
-    let positions: Vec<DVec3> = points
-        .iter()
-        .filter_map(|p| model.vertex(*p).map(|v| v.world_position))
-        .collect();
-    let at = match target {
-        MergeTarget::First => positions[0],
-        MergeTarget::Centroid => positions.iter().sum::<DVec3>() / positions.len() as f64,
-        MergeTarget::At(at) => at,
-    };
-    let mut scratch = model.clone();
-    let mut commands = Vec::new();
-    let mut kept_vertex = model
-        .vertex(*keep)
-        .ok_or(Message::new(report::replicate::PICKED_POINT_GONE))?
-        .clone();
-    kept_vertex.world_position = at;
-    commands.push(ModelCommand::set_vertex(*keep, kept_vertex));
-    apply_to_scratch(&mut scratch, &commands)?;
-    for other in rest {
-        if other == keep {
-            continue;
-        }
-        let merge = merge_point_into(&mut scratch, *other, *keep)?;
-        commands.extend(merge);
-    }
-    let points_set: BTreeSet<VertexId> = std::iter::once(*keep).collect();
-    let unpatch = commands_to_unpatch_internal(&scratch, &points_set);
-    commands.extend(unpatch);
-    Ok(PointMerge {
-        pairs: (rest.iter().filter(|other| *other != keep))
-            .map(|other| (*other, *keep))
-            .collect(),
-        commands,
-        kept: vec![*keep],
-        n_merged: rest.len(),
-    })
-}
-
-/// The commands that merge every point of `scope` into a point of `scope` closer than
-/// `tolerance` (metres), the lower id kept where it is.
-///
-/// # Errors
-/// A block that would collapse further than a wedge.
-pub fn commands_to_merge_within(
-    model: &BlockMeshModel,
-    scope: &BTreeSet<VertexId>,
-    tolerance: f64,
-) -> Result<PointMerge, Message<ReportId>> {
-    let mut scratch = model.clone();
-    let mut result = PointMerge::default();
-    let mut kept: Vec<(VertexId, DVec3)> = Vec::new();
-    for id in scope {
-        let Some(at) = model.vertex(*id).map(|v| v.world_position) else {
-            continue;
-        };
-        match kept.iter().find(|(_, p)| p.distance(at) <= tolerance) {
-            Some(&(target, _)) => {
-                result
-                    .commands
-                    .extend(merge_point_into(&mut scratch, *id, target)?);
-                result.pairs.push((*id, target));
-                result.n_merged += 1;
-            }
-            None => kept.push((*id, at)),
-        }
-    }
-    let kept_set: BTreeSet<VertexId> = kept.iter().map(|(id, _)| *id).collect();
-    result
-        .commands
-        .extend(commands_to_unpatch_internal(&scratch, &kept_set));
-    result.kept = kept.into_iter().map(|(id, _)| id).collect();
-    Ok(result)
 }
 
 #[cfg(test)]

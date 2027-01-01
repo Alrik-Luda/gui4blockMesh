@@ -1,6 +1,10 @@
 //! Undo and redo, the History window and edits that fail.
 
 use super::*;
+use crate::input::shortcuts::InputAction;
+use crate::project::check_reports;
+use crate::selection::ElementKind;
+use crate::selection::Selection;
 use text_src::Message;
 
 #[test]
@@ -19,7 +23,7 @@ fn ctrl_z_brings_back_a_lost_selection_and_ctrl_shift_z_redoes_the_loss() {
     assert!(app.is_action_enabled(InputAction::Undo));
 
     let frame = tap_and_wait(&ctx, &mut app, 12, egui::Key::Z, egui::Modifiers::COMMAND);
-    assert_eq!(app.selection.explicit(ElementKind::Face).len(), 3);
+    assert_eq!(app.pick.selection.explicit(ElementKind::Face).len(), 3);
     assert!(app.notice_text().unwrap().starts_with("Undone: Selection"));
     let frame = tap_and_wait(
         &ctx,
@@ -29,7 +33,7 @@ fn ctrl_z_brings_back_a_lost_selection_and_ctrl_shift_z_redoes_the_loss() {
         egui::Modifiers::COMMAND,
     );
     assert_eq!(
-        app.selection.explicit(ElementKind::Face).len(),
+        app.pick.selection.explicit(ElementKind::Face).len(),
         3,
         "the run was one step: nothing before it to undo"
     );
@@ -42,7 +46,7 @@ fn ctrl_z_brings_back_a_lost_selection_and_ctrl_shift_z_redoes_the_loss() {
         egui::Key::Z,
         egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
     );
-    assert_eq!(app.selection.explicit(ElementKind::Face).len(), 1);
+    assert_eq!(app.pick.selection.explicit(ElementKind::Face).len(), 1);
 }
 
 #[test]
@@ -100,7 +104,7 @@ fn input_waits_while_an_undo_runs_and_the_next_undo_is_dropped() {
     assert!(!app.is_action_enabled(InputAction::Undo));
     app.request_history_steps(true, 1, now);
     assert!(
-        !app.apply_edit(crate::editing::test_step("Move 4"), Vec::new()),
+        !place(&mut app, "Move 4", id, start),
         "no edit while an undo runs"
     );
     wait_until_idle(&ctx, &mut app, 11);
@@ -139,7 +143,7 @@ fn holding_the_undo_key_opens_the_history_instead_of_undoing() {
         };
         run_frame_held(&ctx, &mut app, frame, vec![repeat], ctrl);
     }
-    assert!(app.is_history_window_open, "held for 0.9 s");
+    assert!(app.history.is_window_open, "held for 0.9 s");
     run_frame_held(
         &ctx,
         &mut app,
@@ -167,6 +171,7 @@ fn a_jump_in_the_history_undoes_several_steps_in_one_job() {
     run_frames_from(&ctx, &mut app, 10, 1);
     assert_eq!(
         app.history
+            .edits
             .labels()
             .iter()
             .map(Message::resolve)
@@ -185,12 +190,12 @@ fn a_jump_in_the_history_undoes_several_steps_in_one_job() {
             .world_position,
         start + glam::DVec3::ONE
     );
-    assert_eq!(app.history.position(), 1);
+    assert_eq!(app.history.edits.position(), 1);
     assert_eq!(app.notice_text().as_deref(), Some("Undone 3 steps."));
     app.request_history_steps(false, 10, ctx.input(|i| i.time));
     wait_until_idle(&ctx, &mut app, frame);
     assert_eq!(
-        app.history.position(),
+        app.history.edits.position(),
         4,
         "a jump past the end stops at the end"
     );
@@ -210,10 +215,15 @@ fn a_failing_edit_changes_nothing_and_says_so() {
             .unwrap();
         (id, vertex.clone())
     };
-    assert!(!app.apply_edit(
-        crate::editing::test_step("Add point"),
-        vec![mesh_model::ModelCommand::add_vertex(id, vertex)]
-    ));
+    use crate::editing::steps::{NewSteps, Step, StepAction, StepCorner};
+    let corner = StepCorner::new(id, vertex.world_position);
+    let twice = NewSteps {
+        commands: vec![mesh_model::ModelCommand::add_vertex(id, vertex)],
+        steps: vec![Step::new(StepAction::Vertex { corner })],
+        ..NewSteps::default()
+    };
+    let label = crate::editing::test_step("Add point");
+    assert!(!app.apply_steps(label, twice, Selection::default()));
     assert!(!app.is_modified());
     assert!(!app.is_action_enabled(InputAction::Undo));
     assert!(app.notice_text().unwrap().starts_with("Add point failed"));
@@ -224,21 +234,21 @@ fn the_history_window_scrolls_to_the_current_step_once_and_then_leaves_the_scrol
     let ctx = egui::Context::default();
     let (mut app, _, _) = app_with_moves(&ctx, 3);
     run_frames_from(&ctx, &mut app, 10, 1);
-    app.is_history_window_open = true;
+    app.history.is_window_open = true;
     run_frames_from(&ctx, &mut app, 11, 1);
-    let position = app.history.position();
+    let position = app.history.edits.position();
     assert_eq!(
-        app.history_scrolled_to,
+        app.history.scrolled_to,
         Some(position),
         "scrolled on opening"
     );
     run_frames_from(&ctx, &mut app, 12, 3);
     assert_eq!(
-        app.history_scrolled_to,
+        app.history.scrolled_to,
         Some(position),
         "no new scroll while the step stays the same, so the user's scrolling sticks"
     );
-    app.is_history_window_open = false;
+    app.history.is_window_open = false;
     run_frames_from(&ctx, &mut app, 15, 1);
-    assert_eq!(app.history_scrolled_to, None, "opening again scrolls again");
+    assert_eq!(app.history.scrolled_to, None, "opening again scrolls again");
 }

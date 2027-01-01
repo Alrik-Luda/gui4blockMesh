@@ -14,10 +14,13 @@
 //! A mapped patch in this mesh must find its partner; `mappedInternal` must sample away
 //! from its own faces.
 
+use crate::openfoam14::BTreeMap;
 use glam::{DQuat, DVec3};
 use mesh_model::{
     BlockMeshModel, CoupleTransform, ElementKey, MappedOffset, Patch, PatchType, is_same_loop,
 };
+
+mod cells;
 
 use super::ExportPlan;
 use crate::{Issue, IssueKind, Severity};
@@ -302,12 +305,14 @@ pub fn patch_geometry(model: &BlockMeshModel, patch: &Patch) -> PatchGeometry {
         let Some(face) = model.face(*face_id) else {
             continue;
         };
-        let Some((corners, n_cells)) = block_side_of(model, &face.vertices) else {
+        let Some(side) = block_side_of(model, &face.vertices) else {
             continue;
         };
-        let points: Option<Vec<DVec3>> = corners
-            .iter()
-            .map(|v| model.vertex(*v).map(|p| p.world_position))
+        let Some(block) = model.block(side.block) else {
+            continue;
+        };
+        let points: Option<Vec<DVec3>> = (side.corners.iter())
+            .map(|c| model.vertex(block.vertices[*c]).map(|p| p.world_position))
             .collect();
         let Some(points) = points else {
             continue;
@@ -316,7 +321,7 @@ pub fn patch_geometry(model: &BlockMeshModel, patch: &Patch) -> PatchGeometry {
         geometry.area += area;
         geometry.magnitude += area.length();
         weighted += area.length() * centre;
-        geometry.n_faces += n_cells;
+        geometry.n_faces += side.n_cells;
     }
     if geometry.magnitude > 0.0 {
         geometry.centre = weighted / geometry.magnitude;
@@ -324,24 +329,35 @@ pub fn patch_geometry(model: &BlockMeshModel, patch: &Patch) -> PatchGeometry {
     geometry
 }
 
-/// The corners of the block side matching `loop_ids`, ordered out of the block, and the
-/// number of cells on it.
-fn block_side_of(
-    model: &BlockMeshModel,
-    loop_ids: &[mesh_model::VertexId],
-) -> Option<([mesh_model::VertexId; 4], usize)> {
-    model.iter_blocks().find_map(|(_, block)| {
-        let loops = mesh_model::hex_face_loops(&block.vertices);
-        let index = loops.iter().position(|l| is_same_loop(l, loop_ids))?;
-        let corners = mesh_model::HEX_FACE_CORNERS[index].map(|c| block.vertices[c]);
-        let [nx, ny, nz] = block.cells.map(|n| n as usize);
-        let n_cells = match index {
-            0 | 1 => ny * nz,
-            2 | 3 => nx * nz,
-            _ => nx * ny,
-        };
-        Some((corners, n_cells))
-    })
+/// A side of a block.
+struct BlockSide {
+    block: mesh_model::BlockId,
+    /// Its corners among the block's eight, ordered out of the block.
+    corners: [usize; 4],
+    /// The number of cells on it.
+    n_cells: usize,
+}
+
+/// The side of a block with the points `loop_ids`.
+fn block_side_of(model: &BlockMeshModel, loop_ids: &[mesh_model::VertexId]) -> Option<BlockSide> {
+    let at_first = model.blocks_at(*loop_ids.first()?).into_iter();
+    at_first
+        .filter_map(|id| Some((id, model.block(id)?)))
+        .find_map(|(id, block)| {
+            let loops = mesh_model::hex_face_loops(&block.vertices);
+            let index = loops.iter().position(|l| is_same_loop(l, loop_ids))?;
+            let [nx, ny, nz] = block.cells.map(|n| n as usize);
+            let n_cells = match index {
+                0 | 1 => ny * nz,
+                2 | 3 => nx * nz,
+                _ => nx * ny,
+            };
+            Some(BlockSide {
+                block: id,
+                corners: mesh_model::HEX_FACE_CORNERS[index],
+                n_cells,
+            })
+        })
 }
 
 /// The `matchTolerance` kept for `patch` (entries gui4blockMesh keeps as written), or the
@@ -455,175 +471,213 @@ pub(crate) fn check_couplings(
     order: &[&Patch],
     issues: &mut Vec<Issue>,
 ) {
-    let push =
-        |issues: &mut Vec<Issue>, severity, kind, patch: &str, message: Message<ReportId>| {
-            issues.push(Issue {
-                severity,
-                kind,
-                subject: Some(ElementKey::Patch(patch.to_string())),
-                message,
-            });
-        };
-    let mut settled: std::collections::BTreeMap<&str, Settled> = std::collections::BTreeMap::new();
+    let mut settled = BTreeMap::new();
     for patch in order {
-        let name = patch.name.as_str();
         check_transform_values(patch, issues);
-        if let PatchType::MappedInternal { offset, .. } = &patch.patch_type {
-            let is_zero = match offset {
-                MappedOffset::Normal { distance } => *distance == 0.0,
-                MappedOffset::Direction { offset } => *offset == DVec3::ZERO,
-            };
-            if is_zero {
-                push(
-                    issues,
-                    Severity::Warning,
-                    IssueKind::CouplingMismatch,
-                    name,
-                    Message::new(report::check::MAPPED_INTERNAL_NO_OFFSET).with("name", name),
-                );
-            }
-        }
-        if patch.patch_type.neighbour_region().is_some() {
-            continue;
-        }
-        let Some(partner_name) = patch.patch_type.neighbour_patch() else {
-            continue;
+        let mut checked = CheckedPatch {
+            model,
+            patch,
+            issues,
         };
-        if partner_name == name {
-            push(
-                issues,
+        checked.check_offset();
+        if let Some(partner) = checked.partner() {
+            checked.check_against(partner, plan.factor, &mut settled);
+        }
+    }
+}
+
+/// A patch whose coupling is being checked, and where the findings go.
+struct CheckedPatch<'a, 'm> {
+    model: &'m BlockMeshModel,
+    patch: &'m Patch,
+    issues: &'a mut Vec<Issue>,
+}
+
+impl<'m> CheckedPatch<'_, 'm> {
+    /// Adds a finding on the patch; its message gets the patch's name.
+    fn push(&mut self, severity: Severity, kind: IssueKind, message: Message<ReportId>) {
+        self.issues.push(Issue {
+            severity,
+            kind,
+            subject: Some(ElementKey::Patch(self.patch.name.clone())),
+            message: message.with("name", &self.patch.name),
+        });
+    }
+
+    /// A patch mapped from inside the mesh needs an offset.
+    fn check_offset(&mut self) {
+        let PatchType::MappedInternal { offset, .. } = &self.patch.patch_type else {
+            return;
+        };
+        let is_zero = match offset {
+            MappedOffset::Normal { distance } => *distance == 0.0,
+            MappedOffset::Direction { offset } => *offset == DVec3::ZERO,
+        };
+        if is_zero {
+            self.push(
+                Severity::Warning,
+                IssueKind::CouplingMismatch,
+                Message::new(report::check::MAPPED_INTERNAL_NO_OFFSET),
+            );
+        }
+    }
+
+    /// The patch of this mesh it is coupled with; a finding if it names none that can be.
+    fn partner(&mut self) -> Option<&'m Patch> {
+        let patch_type = &self.patch.patch_type;
+        if patch_type.neighbour_region().is_some() {
+            return None;
+        }
+        let name = patch_type.neighbour_patch()?;
+        if name == self.patch.name {
+            self.push(
                 Severity::Error,
                 IssueKind::CouplingMismatch,
-                name,
-                Message::new(report::check::NEIGHBOUR_IS_ITSELF).with("name", name),
+                Message::new(report::check::NEIGHBOUR_IS_ITSELF),
             );
-            continue;
+            return None;
         }
-        let Some(partner) = model.patch(partner_name) else {
-            push(
-                issues,
+        let partner = self.model.patch(name);
+        if partner.is_none() {
+            self.push(
                 Severity::Error,
                 IssueKind::CyclicNeighbourMissing,
-                name,
                 Message::new(report::check::NEIGHBOUR_MISSING)
-                    .with("name", name)
-                    .with("patch_type", patch.patch_type.type_word())
-                    .with("partner_name", partner_name),
+                    .with("patch_type", patch_type.type_word())
+                    .with("partner_name", name),
             );
-            continue;
-        };
-        let own_geometry = patch_geometry(model, patch);
-        let partner_geometry = patch_geometry(model, partner);
-        if !patch.patch_type.is_cyclic() {
-            if matches!(
-                patch.patch_type,
-                PatchType::Mapped(_) | PatchType::MappedWall(_)
-            ) && own_geometry.n_faces != partner_geometry.n_faces
-            {
-                push(
-                    issues,
+        }
+        partner
+    }
+
+    /// Compares the patch with its partner; for a cyclic pair also settles the transform
+    /// (`settled` has those of the patches before it).
+    fn check_against(
+        &mut self,
+        partner: &'m Patch,
+        factor: f64,
+        settled: &mut BTreeMap<&'m str, Settled>,
+    ) {
+        let own_geometry = patch_geometry(self.model, self.patch);
+        let partner_geometry = patch_geometry(self.model, partner);
+        let n_faces = [own_geometry.n_faces, partner_geometry.n_faces];
+        let patch_type = &self.patch.patch_type;
+        if !patch_type.is_cyclic() {
+            let is_mapped = matches!(patch_type, PatchType::Mapped(_) | PatchType::MappedWall(_));
+            if is_mapped && n_faces[0] != n_faces[1] {
+                self.push(
                     Severity::Note,
                     IssueKind::CouplingMismatch,
-                    name,
                     Message::new(report::check::MAPPED_FACE_COUNT_MISMATCH)
-                        .with("name", name)
-                        .with("partner_name", partner_name)
-                        .with("n_partner_faces", partner_geometry.n_faces)
-                        .with("n_own_faces", own_geometry.n_faces),
+                        .with("partner_name", &partner.name)
+                        .with("n_partner_faces", n_faces[1])
+                        .with("n_own_faces", n_faces[0]),
                 );
             }
-            continue;
+            return;
         }
-        if !partner.patch_type.is_cyclic() {
-            push(
-                issues,
-                Severity::Error,
-                IssueKind::CouplingMismatch,
-                name,
-                Message::new(report::check::NEIGHBOUR_TYPE_DIFFERS)
-                    .with("name", name)
-                    .with("patch_type", patch.patch_type.type_word())
-                    .with("partner_name", partner_name)
-                    .with("partner_type", partner.patch_type.type_word()),
-            );
-            continue;
+        if !self.is_paired_with(partner) {
+            return;
         }
-        if partner.patch_type.type_word() != patch.patch_type.type_word() {
-            push(
-                issues,
-                Severity::Warning,
-                IssueKind::CouplingMismatch,
-                name,
-                Message::new(report::check::NEIGHBOUR_TYPE_UNCOUPLED)
-                    .with("name", name)
-                    .with("patch_type", patch.patch_type.type_word())
-                    .with("partner_name", partner_name)
-                    .with("partner_type", partner.patch_type.type_word()),
-            );
-        }
-        if partner.patch_type.neighbour_patch() != Some(name) {
-            push(
-                issues,
-                Severity::Warning,
-                IssueKind::CouplingMismatch,
-                name,
-                Message::new(report::check::NEIGHBOUR_NAMES_OTHER)
-                    .with("name", name)
-                    .with("partner_name", partner_name)
-                    .with(
-                        "partner_neighbour",
-                        partner.patch_type.neighbour_patch().unwrap_or("?"),
-                    ),
-            );
-            continue;
-        }
-        if own_geometry.n_faces != partner_geometry.n_faces {
-            push(
-                issues,
+        if n_faces[0] != n_faces[1] {
+            self.push(
                 Severity::Error,
                 IssueKind::CyclicFaceCountMismatch,
-                name,
                 Message::new(report::check::CYCLIC_FACE_COUNT_MISMATCH)
-                    .with("name", name)
-                    .with("partner_name", partner_name)
-                    .with("n_own_faces", own_geometry.n_faces)
-                    .with("n_partner_faces", partner_geometry.n_faces),
+                    .with("partner_name", &partner.name)
+                    .with("n_own_faces", n_faces[0])
+                    .with("n_partner_faces", n_faces[1]),
             );
-            continue;
+            return;
         }
-        let own_transform = Settled::of(patch.patch_type.transform().expect("cyclic"));
-        let partner_transform = settled
-            .get(partner_name)
-            .copied()
-            .unwrap_or_else(|| Settled::of(partner.patch_type.transform().expect("cyclic")));
-        let tolerance = match_tolerance(model, name);
-        match settle_side(
-            Side {
-                name,
-                geometry: &own_geometry,
-                transform: own_transform,
-            },
-            Side {
-                name: partner_name,
-                geometry: &partner_geometry,
-                transform: partner_transform,
-            },
-            tolerance,
-            plan.factor,
-        ) {
+        let transform_of = |patch: &Patch| {
+            (patch.patch_type.transform()).map_or(Settled::Unspecified, Settled::of)
+        };
+        let own = Side {
+            name: &self.patch.name,
+            geometry: &own_geometry,
+            transform: transform_of(self.patch),
+        };
+        let neighbour = Side {
+            name: &partner.name,
+            geometry: &partner_geometry,
+            transform: (settled.get(partner.name.as_str()).copied())
+                .unwrap_or_else(|| transform_of(partner)),
+        };
+        let tolerance = match_tolerance(self.model, &self.patch.name);
+        match settle_side(own, neighbour, tolerance, factor) {
             Ok(result) => {
-                settled.insert(name, result);
+                // Each pair is compared once, from its second side.
+                let is_second = settled.insert(&self.patch.name, result).is_none()
+                    && settled.contains_key(partner.name.as_str());
+                if is_second {
+                    self.check_cells(partner, &|point| result.carry(point));
+                }
             }
             Err((kind, message)) => {
-                push(issues, Severity::Error, kind, name, message);
+                self.push(Severity::Error, kind, message);
                 // The pair is reported once.
-                settled.insert(name, own_transform);
-                if settled.contains_key(partner_name) {
-                    continue;
-                }
-                settled.insert(partner_name, Settled::Unspecified);
+                settled.insert(&self.patch.name, own.transform);
+                (settled.entry(&partner.name)).or_insert(Settled::Unspecified);
             }
         }
+    }
+
+    /// The cells of a cyclic pair have to meet: `carry` puts a point of the partner where it
+    /// is on this side. blockMesh does not look, but checkMesh fails such a mesh, and a solver
+    /// couples cells that do not lie opposite each other.
+    fn check_cells(&mut self, partner: &Patch, carry: &dyn Fn(DVec3) -> DVec3) {
+        let own = cells::edge_points(self.model, self.patch);
+        let other = cells::edge_points(self.model, partner);
+        let n = cells::count_unmatched(&own, &other, carry);
+        if n > 0 {
+            self.push(
+                Severity::Warning,
+                IssueKind::CyclicCellMismatch,
+                Message::new(report::check::CYCLIC_CELLS_DO_NOT_MEET)
+                    .with("partner_name", &partner.name)
+                    .with("n", n),
+            );
+        }
+    }
+
+    /// True if the partner is cyclic too and names this patch back; findings if not, or if its
+    /// type word differs.
+    fn is_paired_with(&mut self, partner: &Patch) -> bool {
+        let words = [&self.patch.patch_type, &partner.patch_type].map(PatchType::type_word);
+        let types_differ = |id: ReportId| {
+            Message::new(id)
+                .with("patch_type", words[0])
+                .with("partner_name", &partner.name)
+                .with("partner_type", words[1])
+        };
+        if !partner.patch_type.is_cyclic() {
+            self.push(
+                Severity::Error,
+                IssueKind::CouplingMismatch,
+                types_differ(report::check::NEIGHBOUR_TYPE_DIFFERS),
+            );
+            return false;
+        }
+        if words[0] != words[1] {
+            self.push(
+                Severity::Warning,
+                IssueKind::CouplingMismatch,
+                types_differ(report::check::NEIGHBOUR_TYPE_UNCOUPLED),
+            );
+        }
+        let named = partner.patch_type.neighbour_patch();
+        if named != Some(&self.patch.name) {
+            self.push(
+                Severity::Warning,
+                IssueKind::CouplingMismatch,
+                Message::new(report::check::NEIGHBOUR_NAMES_OTHER)
+                    .with("partner_name", &partner.name)
+                    .with("partner_neighbour", named.unwrap_or("?")),
+            );
+            return false;
+        }
+        true
     }
 }
 

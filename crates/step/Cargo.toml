@@ -1,0 +1,15 @@
+[package]
+name = "step"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+text_src = { path = "../text_src" }
+glam.workspace = true
+spade = "2.15"
+
+[lints]
+workspace = true

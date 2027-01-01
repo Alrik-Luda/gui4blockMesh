@@ -3,16 +3,16 @@
 //!
 //! The transform drags and the handle drags both show their edit by applying it straight to
 //! the model and keeping its inverse, taking it back before each new frame and for good when
-//! the drag ends (the commit then runs through [`ViewportApp::apply_edit`] like any edit).
+//! the drag ends (the commit then runs through [`ViewportApp::apply_steps`] like any edit).
 //! Each frame's try passes [`settle`] first: what the relations allow is shown; a try they
 //! refuse leaves the last allowed one on screen, so the dragged points stop where the
 //! relations stop them instead of jumping back, and the refusal is kept for the notice.
 //!
-//! [`ViewportApp::apply_edit`]: super::ViewportApp::apply_edit
+//! [`ViewportApp::apply_steps`]: super::ViewportApp::apply_steps
 
-use mesh_model::{AreaLimits, BlockMeshModel, ModelCommand};
+use mesh_model::{BlockMeshModel, ModelCommand};
 
-use crate::editing::relations::{ConflictPolicy, Refusal, settle_within};
+use crate::editing::relations::{ConflictPolicy, Refusal, settle};
 
 /// What a drag shows in the model now.
 #[derive(Clone, Debug, Default)]
@@ -50,9 +50,8 @@ impl LivePreview {
         model: &mut BlockMeshModel,
         commands: Vec<ModelCommand>,
         policy: ConflictPolicy,
-        limits: AreaLimits,
     ) -> bool {
-        let is_allowed = match settle_within(model, commands, policy, limits) {
+        let is_allowed = match settle(model, commands, policy) {
             Ok(settled) => {
                 self.shown = settled.commands;
                 self.policy = policy;

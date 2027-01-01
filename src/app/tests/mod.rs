@@ -6,12 +6,14 @@
 
 use super::*;
 use crate::selection::BoxMode;
+use crate::selection::ElementKind;
 use crate::ui::welcome::WelcomeChoice;
 use crate::viewport::camera::{DEFAULT_FOCAL_LENGTH_PX, StandardView};
 use crate::viewport::gizmos::ball::VIEW_BALL_SIZE_PX;
 use crate::viewport::gizmos::cube::{VIEW_CUBE_ARROW_ROW_PX, VIEW_CUBE_SIZE_PX};
 use crate::viewport::panes::PaneLayout;
 use crate::viewport::scene::FaceRole;
+use glam::DVec3;
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/blockMeshDict");
 
@@ -28,11 +30,13 @@ mod local_frame;
 mod patches;
 mod perf;
 mod preferences;
+mod quality;
 mod references;
 mod relations;
 mod replicate;
 mod reports;
 mod revolve;
+mod robot;
 mod rotate_scale;
 mod selection;
 mod split;
@@ -47,6 +51,7 @@ mod step_variables;
 mod subdivide;
 mod templates;
 mod transform;
+mod vandal;
 mod variables;
 mod views;
 mod work_plane;
@@ -210,15 +215,16 @@ fn click(ctx: &egui::Context, app: &mut ViewportApp, frame: usize, at: egui::Pos
 fn app_with_open_fixture(ctx: &egui::Context) -> ViewportApp {
     let mut app = ViewportApp::default();
     assert!(app.open_path(&Path::new(FIXTURES).join("variant_units.blockMeshDict")));
-    app.reports_panel.is_open = false;
+    app.messages.panel.is_open = false;
     run_frames(ctx, &mut app, 6);
     app
 }
 
 /// Where a world point is on screen in the 3D pane.
 fn screen_of(app: &ViewportApp, world: DVec3) -> egui::Pos2 {
-    let centre = app.viewport_rect.center();
+    let centre = app.view.rect.center();
     let s = app
+        .view
         .panes
         .main()
         .project_world_to_screen(
@@ -331,6 +337,37 @@ fn tap_and_wait(
     wait_until_idle(ctx, app, frame + 2)
 }
 
+/// Puts point `id` at `at` as a step of its own, called `label`; true if it is done.
+fn place(app: &mut ViewportApp, label: &str, id: mesh_model::VertexId, at: DVec3) -> bool {
+    use crate::editing::steps::{StepAction, StepCorner};
+    let points = vec![StepCorner::new(id, at)];
+    app.take_actions(
+        crate::editing::test_step(label),
+        vec![StepAction::Outside { points }],
+    )
+}
+
+/// The app as if the file it opened had held what `commands` make of it.
+fn change_file(app: &mut ViewportApp, commands: Vec<mesh_model::ModelCommand>) {
+    let model = &mut app.document.as_mut().expect("open").model;
+    for command in commands {
+        command.apply(model).expect("the command runs");
+    }
+    let model = model.clone();
+    app.history.edits = crate::editing::history::EditHistory::new(&app.pick.selection);
+    app.start_with_steps(crate::editing::steps::StepTree::default(), &model);
+    app.refresh_after_model_change();
+}
+
+/// Adds `plane` to the open file, and picks it.
+fn add_plane(app: &mut ViewportApp, plane: mesh_model::Reference) {
+    let mut settings = app.document().unwrap().model.settings().clone();
+    let name = plane.name.clone();
+    settings.references.push(plane);
+    change_file(app, vec![mesh_model::ModelCommand::set_settings(settings)]);
+    app.pick.selection.replace_reference(&name);
+}
+
 /// The app with the fixture open and its first point moved 100 m along each axis by
 /// `n_moves` edits (one metre more each); the first point's id and start position.
 fn app_with_moves(
@@ -349,12 +386,8 @@ fn app_with_moves(
         (id, vertex.world_position)
     };
     for k in 1..=n_moves {
-        let mut moved = app.document().unwrap().model.vertex(id).unwrap().clone();
-        moved.world_position = start + glam::DVec3::splat(k as f64);
-        assert!(app.apply_edit(
-            crate::editing::test_step(&format!("Move {k}")),
-            vec![mesh_model::ModelCommand::set_vertex(id, moved)]
-        ));
+        let at = start + glam::DVec3::splat(k as f64);
+        assert!(place(&mut app, &format!("Move {k}"), id, at));
     }
     (app, id, start)
 }
@@ -380,7 +413,7 @@ fn app_moving_first_point(ctx: &egui::Context) -> (ViewportApp, mesh_model::Vert
         10,
         vec![key_press(egui::Key::M, egui::Modifiers::NONE)],
     );
-    assert_eq!(app.mouse_tool, MouseTool::Move);
+    assert_eq!(app.pick.mouse_tool, MouseTool::Move);
     (app, id, start)
 }
 
@@ -396,7 +429,7 @@ fn position_of(app: &ViewportApp, id: mesh_model::VertexId) -> DVec3 {
 
 /// A spot in the 3D pane clear of the overlays.
 fn free_spot(app: &ViewportApp) -> egui::Pos2 {
-    app.viewport_rect.center() + egui::vec2(-120.0, 80.0)
+    app.view.rect.center() + egui::vec2(-120.0, 80.0)
 }
 
 /// A left drag from `from` to `to` with `modifiers` held, from frame `frame` on; returns

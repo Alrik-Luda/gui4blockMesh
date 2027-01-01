@@ -26,7 +26,7 @@ use mesh_model::{
     AreaLimits, Axis, BlockMeshModel, LockAxes, LockedElement, Relation, RelationKind, VertexId,
 };
 
-use super::builds::{PartWriter, meaning_of, word_of};
+use super::builds::{meaning_of, word_of};
 use super::{Reader, Token, Writer, mapped, value_of};
 use crate::editing::step_relations::{Relate, RelationChange, locked_element, part_of, place_of};
 use crate::editing::steps::{Part, StepAction, points_of_part};
@@ -72,9 +72,9 @@ fn axes_of(group: &[&str]) -> Option<[bool; 3]> {
 
 impl Writer<'_> {
     /// The line of `relate`, after its number.
-    pub(super) fn relate(&self, relate: &Relate, parts: &dyn PartWriter) -> String {
+    pub(super) fn relate(&self, relate: &Relate) -> String {
         let all = |relations: &[Relation]| {
-            let texts: Vec<String> = relations.iter().map(|r| self.relation(r, parts)).collect();
+            let texts: Vec<String> = relations.iter().map(|r| self.relation(r)).collect();
             texts.join(" and ")
         };
         match relate {
@@ -83,16 +83,16 @@ impl Writer<'_> {
             Relate::Change { change, to } => format!(
                 "change-relation {} {}",
                 word_of(&CHANGE_WORDS, change),
-                self.relation(to, parts)
+                self.relation(to)
             ),
             Relate::Lock { elements, axes } if axes.is_free() => {
-                format!("unlock{}", parts.list(elements))
+                format!("unlock{}", self.list(elements))
             }
             Relate::Lock { elements, axes } => format!(
                 "lock {} {}{}",
                 axes_group(axes.translation),
                 axes_group(axes.rotation),
-                parts.list(elements)
+                self.list(elements)
             ),
             Relate::Anchor { is_anchored, .. } => {
                 let word = if *is_anchored {
@@ -100,12 +100,12 @@ impl Writer<'_> {
                 } else {
                     "release-anchors"
                 };
-                format!("{word}{}", parts.list(&relate.targets()))
+                format!("{word}{}", self.list(&relate.targets()))
             }
         }
     }
 
-    fn relation(&self, relation: &Relation, parts: &dyn PartWriter) -> String {
+    fn relation(&self, relation: &Relation) -> String {
         let mut text = relation.kind.word();
         if let Some(plane) = &relation.plane {
             let _ = write!(text, " plane ({plane})");
@@ -130,7 +130,7 @@ impl Writer<'_> {
         }
         let edges: Vec<Part> = relation.edges.iter().copied().map(Part::Line).collect();
         let points: Vec<Part> = relation.points.iter().copied().map(Part::Point).collect();
-        text + &parts.list(&edges) + &parts.list(&points)
+        text + &self.list_in_order(&edges) + &self.list_in_order(&points)
     }
 }
 
@@ -357,8 +357,19 @@ pub(super) fn differences(
     );
 
     let (own_locks, file_locks) = (locks(model, Some(points)), locks(file, None));
+    // The lock of a face the file does not have (a projected one of no block) is not in it.
+    let is_in_file = |element: &LockedElement| match element {
+        LockedElement::Face(id) => (model.face(*id))
+            .and_then(|face| {
+                let corners = face.vertices.iter().map(|id| points.get(id).copied());
+                corners.collect::<Option<Vec<VertexId>>>()
+            })
+            .is_some_and(|corners| file.find_face_by_loop(&corners).is_some()),
+        _ => true,
+    };
     let gone: BTreeSet<Part> = (own_locks.iter())
         .filter(|(key, _)| !file_locks.contains_key(*key))
+        .filter(|(_, (element, _))| is_in_file(element))
         .map(|(_, (element, _))| part_of(*element))
         .filter(|_| has_loose)
         .collect();

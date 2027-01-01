@@ -3,6 +3,9 @@
 
 use super::*;
 use crate::input::keymap::KeymapPreset;
+use crate::input::shortcuts::InputAction;
+use crate::selection::ElementKind;
+use project_storage::ThemeSetting;
 use project_storage::{ProjectOverrides, UnitSetting};
 
 #[test]
@@ -20,7 +23,8 @@ fn project_overrides_lie_over_the_user_settings_and_come_back_with_the_project()
     });
     assert!(app.merges_coincident_points());
     assert_eq!(app.default_block_cells(), 4);
-    app.session
+    app.settings
+        .session
         .update_settings(|settings| settings.editing.default_block_cells = 20);
     assert_eq!(app.default_block_cells(), 4, "the project's own value wins");
     run_frames(&ctx, &mut app, 2);
@@ -45,7 +49,8 @@ fn the_display_unit_converts_what_is_shown_and_typed() {
     let mut app = app_with_open_fixture(&ctx);
     assert_eq!(app.unit_label(), "mm", "as the dictionary has it");
     assert!((app.metres_per_unit() - 1e-3).abs() < 1e-15);
-    app.session
+    app.settings
+        .session
         .update_settings(|s| s.units.display = UnitSetting::Unit("cm".to_string()));
     assert_eq!(app.unit_label(), "cm");
     assert!((app.metres_per_unit() - 1e-2).abs() < 1e-15);
@@ -76,7 +81,7 @@ fn the_export_writes_back_in_the_unit_and_digits_in_force() {
     );
     assert_eq!(options.significant_digits, Some(6));
     app.begin_export(None);
-    let text = &app.export_preview.as_ref().unwrap().text;
+    let text = &app.export.preview.as_ref().unwrap().text;
     assert!(text.contains("0.01"), "{text}");
 }
 
@@ -85,30 +90,33 @@ fn a_point_moved_onto_another_merges_into_it_when_asked() {
     let ctx = egui::Context::default();
     for merges in [false, true] {
         let mut app = app_with_open_fixture(&ctx);
-        app.session
+        app.settings
+            .session
             .update_settings(|s| s.editing.merges_coincident_points = merges);
         let corner = DVec3::new(0.01, 0.01, 0.01);
         let target = points_at(&app, &[corner])[0];
         let loose = app.document.as_mut().unwrap().model.allocate_vertex_id();
-        assert!(app.apply_edit(
-            crate::editing::test_step("Add"),
+        change_file(
+            &mut app,
             vec![mesh_model::ModelCommand::add_vertex(
                 loose,
                 mesh_model::Vertex::at(DVec3::splat(0.02)),
-            )]
-        ));
+            )],
+        );
         app.select_explicitly(ElementKind::Point, &[vec![loose]]);
         let n_before = app.document().unwrap().model.iter_vertices().count();
         app.move_selection_by(
             corner - DVec3::splat(0.02),
             crate::app::transform::Placement::Snapped,
-            crate::editing::relations::ConflictPolicy::Refuse,
         );
         let model = &app.document().unwrap().model;
         if merges {
             assert_eq!(model.iter_vertices().count(), n_before - 1);
             assert!(model.vertex(loose).is_none());
-            assert!(app.selection.contains(target), "the selection went along");
+            assert!(
+                app.pick.selection.contains(target),
+                "the selection went along"
+            );
             app.handle_action(InputAction::Undo, &ctx);
             let _ = wait_until_idle(&ctx, &mut app, 20);
             assert!(
@@ -134,16 +142,16 @@ fn the_close_switch_changes_the_open_project_and_else_the_default() {
     assert!(!app.closes_automatically());
     app.handle_action(InputAction::ToggleAutoJoin, &ctx);
     assert!(app.closes_automatically());
-    assert_eq!(app.project_overrides.closes_automatically, Some(true));
+    assert_eq!(app.settings.overrides.closes_automatically, Some(true));
     assert!(
-        !app.session.settings().editing.closes_automatically,
+        !app.settings.session.settings().editing.closes_automatically,
         "the default stays"
     );
     app.handle_action(InputAction::CloseDictionary, &ctx);
     assert!(!app.closes_automatically());
     app.handle_action(InputAction::ToggleAutoJoin, &ctx);
     assert!(
-        app.session.settings().editing.closes_automatically,
+        app.settings.session.settings().editing.closes_automatically,
         "no project: the default"
     );
 }
@@ -197,22 +205,26 @@ fn the_preferences_window_opens_with_ctrl_comma_and_changes_apply_at_once() {
         10,
         vec![key_press(egui::Key::Comma, egui::Modifiers::COMMAND)],
     );
-    assert!(app.preferences_window.is_some());
+    assert!(app.settings.window.is_some());
     for tab in PreferencesTabForTests::ALL {
-        app.preferences_window.as_mut().unwrap().tab = tab;
+        app.settings.window.as_mut().unwrap().tab = tab;
         run_frames_from(&ctx, &mut app, 11, 2);
     }
-    app.session
+    app.settings
+        .session
         .update_settings(|s| s.appearance.theme = ThemeSetting::LightHighContrast);
     run_frames_from(&ctx, &mut app, 20, 2);
-    assert_eq!(app.applied_theme, Some(ThemeSetting::LightHighContrast));
+    assert_eq!(
+        app.settings.applied_theme,
+        Some(ThemeSetting::LightHighContrast)
+    );
     assert_eq!(ctx.theme(), egui::Theme::Light);
     assert_eq!(
         ctx.style_of(egui::Theme::Light).visuals.panel_fill,
         egui::Color32::WHITE
     );
     app.handle_action(InputAction::ShowPreferences, &ctx);
-    assert!(app.preferences_window.is_none());
+    assert!(app.settings.window.is_none());
 }
 
 /// The tabs, reachable from the tests.
@@ -220,7 +232,7 @@ type PreferencesTabForTests = super::super::preferences::PreferencesTab;
 
 /// The 3D camera's orientation and distance.
 fn camera_pose(app: &ViewportApp) -> (glam::DQuat, f64) {
-    let camera = app.panes.main();
+    let camera = app.view.panes.main();
     (camera.orientation, camera.distance)
 }
 
@@ -289,7 +301,7 @@ fn the_navigation_presets_move_the_camera_with_their_own_buttons() {
     let (same, closer) = camera_pose(&app);
     assert_eq!(same, turned, "right drag zooms, not orbits");
     assert!(closer < distance, "dragging up zooms in");
-    app.mouse_tool = MouseTool::Box(BoxMode::Replace);
+    app.pick.mouse_tool = MouseTool::Box(BoxMode::Replace);
     drag(
         &ctx,
         &mut app,
@@ -322,7 +334,7 @@ fn a_custom_keymap_keeps_its_keys_when_the_mouse_preset_changes() {
     app.choose_navigation_preset(NavigationPreset::Blender);
     assert_eq!(app.keymap().preset(), KeymapPreset::Custom);
     assert_eq!(
-        app.session.settings().viewport.navigation,
+        app.settings.session.settings().viewport.navigation,
         project_storage::NavigationPresetSetting::Blender
     );
 }
@@ -332,10 +344,10 @@ fn the_keys_tab_binds_the_next_key_pressed() {
     let ctx = egui::Context::default();
     let mut app = app_with_open_fixture(&ctx);
     app.toggle_preferences_window();
-    let window = app.preferences_window.as_mut().unwrap();
+    let window = app.settings.window.as_mut().unwrap();
     window.tab = super::super::preferences::PreferencesTab::Keys;
     run_frames_from(&ctx, &mut app, 10, 2);
-    app.preferences_window.as_mut().unwrap().capturing = Some(InputAction::ShowHistory);
+    app.settings.window.as_mut().unwrap().capturing = Some(InputAction::ShowHistory);
     run_frame_with(
         &ctx,
         &mut app,
@@ -343,10 +355,10 @@ fn the_keys_tab_binds_the_next_key_pressed() {
         vec![key_press(egui::Key::F12, egui::Modifiers::NONE)],
     );
     assert!(
-        !app.is_history_window_open,
+        !app.history.is_window_open,
         "the key was taken for the binding"
     );
-    assert_eq!(app.preferences_window.as_ref().unwrap().capturing, None);
+    assert_eq!(app.settings.window.as_ref().unwrap().capturing, None);
     assert_eq!(app.keymap().preset(), KeymapPreset::Custom);
     assert_eq!(
         app.keymap()
@@ -354,25 +366,29 @@ fn the_keys_tab_binds_the_next_key_pressed() {
             .map(|c| c.to_text()),
         Some("F12".to_string())
     );
-    assert_eq!(app.session.settings().keymap.custom_keys.len(), 1, "saved");
-    app.preferences_window = None;
+    assert_eq!(
+        app.settings.session.settings().keymap.custom_keys.len(),
+        1,
+        "saved"
+    );
+    app.settings.window = None;
     run_frame_with(
         &ctx,
         &mut app,
         13,
         vec![key_press(egui::Key::F12, egui::Modifiers::NONE)],
     );
-    assert!(app.is_history_window_open, "F12 opens the History now");
+    assert!(app.history.is_window_open, "F12 opens the History now");
 
-    app.preferences_window = Some(Default::default());
-    app.preferences_window.as_mut().unwrap().capturing = Some(InputAction::FitView);
+    app.settings.window = Some(Default::default());
+    app.settings.window.as_mut().unwrap().capturing = Some(InputAction::FitView);
     run_frame_with(
         &ctx,
         &mut app,
         14,
         vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)],
     );
-    assert_eq!(app.preferences_window.as_ref().unwrap().capturing, None);
+    assert_eq!(app.settings.window.as_ref().unwrap().capturing, None);
     assert_eq!(
         app.keymap()
             .primary_key(InputAction::FitView)
@@ -406,7 +422,7 @@ fn an_export_starts_with_the_preference_for_variables_and_can_differ_once() {
     app.apply_variable_edit(crate::app::variables_window::VariableEdit::Add);
     let has_variable = |app: &mut ViewportApp| {
         app.begin_export(None);
-        let text = &app.export_preview.as_ref().unwrap().text;
+        let text = &app.export.preview.as_ref().unwrap().text;
         text.contains("var1 1;")
     };
     assert!(has_variable(&mut app), "written by default");
@@ -416,6 +432,52 @@ fn an_export_starts_with_the_preference_for_variables_and_can_differ_once() {
     });
     assert!(!has_variable(&mut app), "the preference");
     // The dialog's own choice holds until the dialog is done.
-    app.evaluates_expressions = Some(false);
+    app.export.evaluates_expressions = Some(false);
     assert!(has_variable(&mut app));
+}
+
+#[test]
+fn an_empty_dictionary_takes_the_write_back_unit_so_variables_are_in_it() {
+    let ctx = egui::Context::default();
+    let folder = scratch_folder("write_back_unit");
+    let mut app = ViewportApp::default();
+    assert!(app.create_empty_dictionary(&folder.join("system/blockMeshDict")));
+    app.set_project_overrides(ProjectOverrides {
+        display_unit: Some(UnitSetting::Unit("mm".to_string())),
+        write_back_unit: Some(UnitSetting::Unit("mm".to_string())),
+        ..ProjectOverrides::default()
+    });
+    run_frames(&ctx, &mut app, 2);
+    super::variables::set_variables(&mut app, &[("L", "20")]);
+    app.handle_action(crate::input::shortcuts::InputAction::CreateVertex, &ctx);
+    let id = app
+        .document()
+        .unwrap()
+        .model
+        .iter_vertices()
+        .next()
+        .unwrap()
+        .0;
+    app.apply_element_edit(crate::app::element_section::Edit::BindCoordinate(
+        id,
+        0,
+        "L".into(),
+    ));
+    let x = |app: &ViewportApp| {
+        app.document()
+            .unwrap()
+            .model
+            .vertex(id)
+            .unwrap()
+            .world_position
+            .x
+    };
+    assert!((x(&app) - 0.02).abs() < 1e-12, "20 mm");
+    // Once there is something in it, the unit is only written.
+    app.set_project_overrides(ProjectOverrides {
+        write_back_unit: Some(UnitSetting::Unit("m".to_string())),
+        ..ProjectOverrides::default()
+    });
+    run_frames(&ctx, &mut app, 2);
+    assert_eq!(app.expression_factor(), 1e-3);
 }

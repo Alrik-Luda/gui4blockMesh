@@ -26,6 +26,10 @@ die Direktive `{name}` wird nicht unterstützt und wurde übergangen
 ## include_too_deep
 `{path}` ist zu tief verschachtelt
 
+## too_much_put_in
+Mit `{name}` setzen die Variablen mehr ein, als in den Speicher passt; ab hier bleiben sie
+stehen
+
 ## calc_failed
 {word} "{expression}": {reason}
 

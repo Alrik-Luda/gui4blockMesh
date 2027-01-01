@@ -40,3 +40,12 @@ Import
 
 ## show_dismissed
 Verworfene anzeigen ({n})
+
+## errors_shown
+Fehler ({n})
+
+## warnings_shown
+Warnungen ({n})
+
+## notes_shown
+Hinweise ({n})

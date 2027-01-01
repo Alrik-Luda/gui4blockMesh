@@ -8,6 +8,9 @@ The program itself: files that could not be read or written.
 ## store_damaged
 {path} is damaged ({reason})
 
+## model_damaged
+the mesh in it names elements it does not have
+
 ## store_damaged_moved
 {path} is damaged ({reason}) and was moved to {moved_to}
 

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::editing::{Axis, PointMap, TransformConstraint, turn_to_angle};
+use crate::selection::ElementKind;
 use crate::viewport::gizmos::transform::GizmoHandle;
 use crate::viewport::panes::PaneId;
 use text_src::Message;
@@ -97,7 +98,7 @@ fn all_mapped(app: &ViewportApp, points: &[(mesh_model::VertexId, DVec3)], map: 
 fn a_free_rotate_drag_turns_the_selection_the_way_the_cursor_circles_the_pivot() {
     let ctx = egui::Context::default();
     let (mut app, points, pivot) = app_with_all_points_and(&ctx, egui::Key::R);
-    assert_eq!(app.mouse_tool, MouseTool::Rotate);
+    assert_eq!(app.pick.mouse_tool, MouseTool::Rotate);
     assert!(
         app.selection_status_text(false)
             .starts_with("Tool: Rotate: ")
@@ -110,7 +111,7 @@ fn a_free_rotate_drag_turns_the_selection_the_way_the_cursor_circles_the_pivot()
         &arc_path(centre, 120.0, 0.0, 90.0),
         egui::Modifiers::NONE,
     );
-    let forward = app.panes.main().compute_basis().forward;
+    let forward = app.view.panes.main().compute_basis().forward;
     let map = PointMap::Rotate {
         pivot,
         axis: -forward,
@@ -121,8 +122,13 @@ fn a_free_rotate_drag_turns_the_selection_the_way_the_cursor_circles_the_pivot()
         "a quarter turn clockwise as seen"
     );
     assert_eq!(
-        app.history.labels().last().map(Message::resolve).as_deref(),
-        Some("Rotate points")
+        app.history
+            .edits
+            .labels()
+            .last()
+            .map(Message::resolve)
+            .as_deref(),
+        Some("Rotate 8 points")
     );
     tap_and_wait(&ctx, &mut app, 300, egui::Key::Z, egui::Modifiers::COMMAND);
     assert!(points.iter().all(|(id, at)| position_of(&app, *id) == *at));
@@ -146,7 +152,7 @@ fn a_rotate_drag_locked_to_z_with_ctrl_turns_about_z_in_steps_of_15_degrees() {
         &arc_path(centre, 120.0, 0.0, 50.0),
         egui::Modifiers::CTRL,
     );
-    let forward = app.panes.main().compute_basis().forward;
+    let forward = app.view.panes.main().compute_basis().forward;
     let angle = turn_to_angle(45f64.to_radians(), DVec3::Z, forward);
     let map = PointMap::Rotate {
         pivot,
@@ -160,7 +166,7 @@ fn a_rotate_drag_locked_to_z_with_ctrl_turns_about_z_in_steps_of_15_degrees() {
 fn a_scale_drag_away_from_the_pivot_scales_by_the_distance_and_never_below_the_floor() {
     let ctx = egui::Context::default();
     let (mut app, points, pivot) = app_with_all_points_and(&ctx, egui::Key::S);
-    assert_eq!(app.mouse_tool, MouseTool::Scale);
+    assert_eq!(app.pick.mouse_tool, MouseTool::Scale);
     let centre = screen_of(&app, pivot);
     let out: Vec<egui::Pos2> = (0..=6)
         .map(|i| centre + egui::vec2(-100.0 - 100.0 * i as f32 / 6.0, 30.0))
@@ -175,8 +181,13 @@ fn a_scale_drag_away_from_the_pivot_scales_by_the_distance_and_never_below_the_f
     };
     assert!(all_mapped(&app, &points, &map), "scaled by {factor}");
     assert_eq!(
-        app.history.labels().last().map(Message::resolve).as_deref(),
-        Some("Scale points")
+        app.history
+            .edits
+            .labels()
+            .last()
+            .map(Message::resolve)
+            .as_deref(),
+        Some("Scale 8 points")
     );
 
     // Locked to x and dragged onto the pivot: x shrinks to the floor, y and z stay.
@@ -206,14 +217,12 @@ fn a_scale_drag_away_from_the_pivot_scales_by_the_distance_and_never_below_the_f
 fn a_drag_on_a_gizmo_axis_runs_under_its_lock_and_a_click_there_keeps_the_selection() {
     let ctx = egui::Context::default();
     let (mut app, points, _) = app_with_all_points_and(&ctx, egui::Key::M);
-    let gizmo = app
-        .transform_gizmo(PaneId::Main, app.viewport_rect)
-        .unwrap();
+    let gizmo = app.transform_gizmo(PaneId::Main, app.view.rect).unwrap();
     let spot = gizmo.handle_spot(GizmoHandle::Axis(Axis::X)).unwrap();
-    let selection = app.selection.clone();
+    let selection = app.pick.selection.clone();
     click(&ctx, &mut app, 50, spot);
     assert_eq!(
-        app.selection, selection,
+        app.pick.selection, selection,
         "a click on a handle selects nothing"
     );
 
@@ -249,10 +258,10 @@ fn rotate_and_scale_take_typed_values_and_projected_points_stay() {
     let (held, held_at) = points[0];
     let mut projected = app.document().unwrap().model.vertex(held).unwrap().clone();
     projected.projection_geometry = vec!["sphere".to_string()];
-    assert!(app.apply_edit(
-        crate::editing::test_step("Project"),
-        vec![mesh_model::ModelCommand::set_vertex(held, projected)]
-    ));
+    change_file(
+        &mut app,
+        vec![mesh_model::ModelCommand::set_vertex(held, projected)],
+    );
     run_frame_with(
         &ctx,
         &mut app,
@@ -293,8 +302,13 @@ fn rotate_and_scale_take_typed_values_and_projected_points_stay() {
         "the x field turns about x"
     );
     assert_eq!(
-        app.history.labels().last().map(Message::resolve).as_deref(),
-        Some("Rotate points")
+        app.history
+            .edits
+            .labels()
+            .last()
+            .map(Message::resolve)
+            .as_deref(),
+        Some("Rotate 8 points")
     );
 
     run_frame_with(
@@ -303,7 +317,7 @@ fn rotate_and_scale_take_typed_values_and_projected_points_stay() {
         12,
         vec![key_press(egui::Key::S, egui::Modifiers::NONE)],
     );
-    assert_eq!(app.mouse_tool, MouseTool::Scale);
+    assert_eq!(app.pick.mouse_tool, MouseTool::Scale);
     assert_eq!(
         app.transform.constraint,
         TransformConstraint::Axis(Axis::Z),
@@ -320,13 +334,12 @@ fn rotate_and_scale_take_typed_values_and_projected_points_stay() {
         assert!((now.x - (pivot.x + 2.0 * (was.x - pivot.x))).abs() < 1e-12);
         assert_eq!((now.y, now.z), (was.y, was.z));
     }
+    app.messages.notices.clear();
     app.commit_dialog_value(1, "-1");
     assert!(app.notice_text().is_some());
-    assert!(
-        points[1..]
-            .iter()
-            .all(|(id, _)| (position_of(&app, *id).y - pivot.y).abs() < 1e-6)
-    );
+    for ((id, _), was) in points[1..].iter().zip(&before) {
+        assert_eq!(position_of(&app, *id).y, was.y, "refused, so it stays");
+    }
 
     run_frame_with(
         &ctx,
@@ -334,5 +347,5 @@ fn rotate_and_scale_take_typed_values_and_projected_points_stay() {
         13,
         vec![key_press(egui::Key::S, egui::Modifiers::NONE)],
     );
-    assert_eq!(app.mouse_tool, MouseTool::Select, "S again leaves");
+    assert_eq!(app.pick.mouse_tool, MouseTool::Select, "S again leaves");
 }

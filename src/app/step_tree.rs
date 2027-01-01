@@ -7,41 +7,32 @@
 //!
 //! With the tree on, an edit that is no step is refused where all edits pass.
 
+mod dialog;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use diagnostics::Severity;
-use glam::DVec3;
 use mesh_model::{BlockMeshModel, VertexId};
 use text_src::{Message, ReportId, StatusId, help, labels, report, status};
 
+pub(super) use self::dialog::{Typed, placed_fields};
 use super::ViewportApp;
-use super::step_adjustments::{StepEditor, adjustment_text, is_plain_deed};
-use super::step_builds::{BuildRows, build_text};
+use super::step_adjustments::{StepEditor, adjustment_text};
+use super::step_builds::build_text;
 use super::step_marks::{MarkEditor, mark_text};
-use super::step_moves::{
-    ShownTransform, TotalFields, change_transform, transform_rows, transform_text,
-};
-use super::step_relations::{relate_rows, relate_text};
+use super::step_moves::transform_text;
+use super::step_relations::relate_text;
 use super::step_rows::{LaidOut, TreeRow};
-use crate::editing::step_adjustments::Adjustment;
-use crate::editing::step_builds::Build;
-use crate::editing::step_marks::Mark;
-use crate::editing::step_relations::Relate;
-use crate::editing::steps::{
-    Origin, Placed, Step, StepAction, StepCells, StepOutcome, StepTree, direction_along, picks_text,
-};
+use crate::editing::steps::{Origin, Step, StepAction, StepOutcome, StepTree, picks_text};
 use crate::selection::{ElementKind, Selection};
 use crate::ui::help::HelpHover;
-use crate::ui::number_field::{FieldInput, FieldUnit, typed_number};
 use crate::viewport::scene::{HiddenElements, point_label};
 
 /// The panel's width when it first opens, in points.
 const PANEL_WIDTH: f32 = 300.0;
 /// The narrowest and widest the panel can be dragged, in points.
 const PANEL_WIDTHS: std::ops::RangeInclusive<f32> = 160.0..=640.0;
-/// The most cells a direction can have here.
-const MAX_CELLS: u32 = 10_000;
 /// The width of a coordinate's field, so three fit beside each other.
 const POSITION_FIELD_WIDTH: f32 = 72.0;
 /// The width of the names beside the fields.
@@ -76,28 +67,6 @@ pub(super) enum Choice {
     Hide(usize, bool),
     /// Fold or unfold a group of the opened file.
     Toggle(TreeRow),
-}
-
-/// A value typed in the dialog of a step.
-pub(super) enum Typed {
-    /// A coordinate: the corner, the axis and what was typed.
-    Coordinate(usize, usize, FieldInput),
-    /// A cell count: the direction and what was typed.
-    Cells(usize, FieldInput),
-    /// The depth of an extrusion.
-    Depth(FieldInput),
-    /// The cells along an extrusion.
-    Along(FieldInput),
-    /// A value of a move, a turn or a scale.
-    Change(super::step_moves::TypedChange),
-    /// A revolve, pattern, cut or merge with a value changed.
-    Build(Box<Build>),
-    /// An edge shape, cells, a grading or a length with a value changed.
-    Adjust(Box<Adjustment>),
-    /// A patch, a region or a reference with something changed.
-    Mark(Box<Mark>),
-    /// A relation or a lock with something changed.
-    Relate(Box<Relate>),
 }
 
 /// The id of the row of step `index`.
@@ -245,7 +214,7 @@ pub(super) fn n_active(tree: &StepTree) -> usize {
 impl ViewportApp {
     /// Forgets what the panel shows of steps an undo took away.
     pub(super) fn forget_undone_steps(&mut self) {
-        let n = self.history.steps().steps().len();
+        let n = self.history.edits.steps().steps().len();
         self.step_tree.hidden.retain(|index| *index < n);
         self.step_tree.open = self.step_tree.open.filter(|index| *index < n);
     }
@@ -253,7 +222,7 @@ impl ViewportApp {
     /// What the hidden steps made.
     pub(super) fn hidden_elements(&self) -> HiddenElements {
         let mut hidden = HiddenElements::default();
-        let steps = self.history.steps().steps();
+        let steps = self.history.edits.steps().steps();
         for step in self.step_tree.hidden.iter().filter_map(|i| steps.get(*i)) {
             hidden.points.extend(step.new_points());
             hidden.lines.extend(step.made.lines.keys().cloned());
@@ -280,13 +249,13 @@ impl ViewportApp {
 
     /// The number and name of step `index`, as the title of its dialog.
     pub(super) fn step_title(&self, index: usize) -> String {
-        row_text(self.history.steps(), index)
+        row_text(self.history.edits.steps(), index)
     }
 
     /// Opens step `index` as if its tool had just run: what it made is selected (nothing, if
     /// it is not carried out or hidden), and its dialog opens.
     pub(super) fn open_step(&mut self, index: usize) {
-        let Some(step) = self.history.steps().steps().get(index).cloned() else {
+        let Some(step) = self.history.edits.steps().steps().get(index).cloned() else {
             return;
         };
         self.close_tool_windows();
@@ -296,18 +265,18 @@ impl ViewportApp {
             let mut elements = model
                 .map_or_else(Vec::new, |m| step.elements(m))
                 .into_iter();
-            self.selection.clear();
+            self.pick.selection.clear();
             if let Some((kind, first)) = elements.next() {
                 self.select_explicitly(kind, &first);
             }
             for (kind, more) in elements {
                 for key in &more {
-                    self.selection.add(kind, key);
+                    self.pick.selection.add(kind, key);
                 }
             }
             self.select_references_of(index);
         } else {
-            self.selection.clear();
+            self.pick.selection.clear();
         }
     }
 
@@ -327,9 +296,9 @@ impl ViewportApp {
             ElementKind::Block,
         ] {
             let shown: BTreeSet<Vec<VertexId>> = self.scene.elements_of(kind).into_iter().collect();
-            let picked = self.selection.explicit(kind);
+            let picked = self.pick.selection.explicit(kind);
             if picked.iter().any(|key| !shown.contains(key)) {
-                self.selection = Selection::default();
+                self.pick.selection = Selection::default();
                 break;
             }
         }
@@ -341,7 +310,7 @@ impl ViewportApp {
         let Some(document) = &self.document else {
             return;
         };
-        let before = self.history.steps().clone();
+        let before = self.history.edits.steps().clone();
         let tree = before.with_suppressed(index, is_suppressed);
         let redone = tree.redone(&document.model);
         // The step itself is one of those that changed.
@@ -373,7 +342,7 @@ impl ViewportApp {
         } else {
             numbered(with_others, &before, index).with("n", n_with)
         };
-        self.notices.post(Severity::Note, message);
+        self.messages.notices.post(Severity::Note, message);
     }
 
     /// Makes `redone`, the steps carried out again, the model as one undoable step.
@@ -388,165 +357,47 @@ impl ViewportApp {
         let Some(document) = &mut self.document else {
             return false;
         };
-        self.history
-            .carry_out_again(&mut document.model, &mut self.selection, label, redone);
+        self.history.edits.carry_out_again(
+            &mut document.model,
+            &mut self.pick.selection,
+            label,
+            redone,
+        );
         self.refresh_after_model_change();
         true
     }
 
-    /// Gives step `index` the changed `tree`, as one undoable step. If the step itself could
-    /// not be done with its new values, it keeps the old ones, and a notice says why.
-    fn edit_step(&mut self, index: usize, tree: &StepTree) {
-        let Some(document) = &self.document else {
-            return;
-        };
-        let before = n_active(self.history.steps());
-        let was_active = self.history.steps().steps()[index].outcome == StepOutcome::Active;
-        let redone = tree.redone(&document.model);
-        if let StepOutcome::Refused(reason) = &redone.0.steps()[index].outcome
-            && was_active
-        {
-            return self.note_not_changed(index, reason.clone());
-        }
-        let n_lost = before.saturating_sub(n_active(&redone.0));
-        if self.take_redone_steps(numbered(status::step::EDIT_STEP, tree, index), redone)
-            && n_lost > 0
-        {
-            self.notices.post(
-                Severity::Warning,
-                Message::new(report::steps::STEPS_LOST).with("n", n_lost),
-            );
-        }
-    }
-
     /// Says why step `index` keeps its old values.
     fn note_not_changed(&mut self, index: usize, reason: Message<ReportId>) {
-        self.notices.post(
+        self.messages.notices.post(
             Severity::Error,
-            numbered(report::steps::NOT_CHANGED, self.history.steps(), index)
-                .with_text("reason", reason),
+            numbered(
+                report::steps::NOT_CHANGED,
+                self.history.edits.steps(),
+                index,
+            )
+            .with_text("reason", reason),
         );
-    }
-
-    /// Takes a value typed in the dialog of step `index` over into the step.
-    pub(super) fn take_typed(&mut self, index: usize, typed: Typed) {
-        let factor = self.metres_per_unit();
-        let anchors = self.anchors_placed_points();
-        let Some(document) = &self.document else {
-            return;
-        };
-        let steps = self.history.steps();
-        let tree = match typed {
-            Typed::Coordinate(corner, axis, input) => steps.with_changed(index, |step| {
-                let corner = &mut step.action.corners_mut()[corner];
-                if let Some(Placed {
-                    position,
-                    expressions,
-                }) = &mut corner.placed
-                {
-                    expressions[axis] = input.expression().map(str::to_string);
-                    position[axis] = input.value() * factor;
-                }
-            }),
-            Typed::Change(typed) => steps.with_changed(index, |step| {
-                let pivot = step.made.pivot;
-                if let StepAction::Transform(transform) = &mut step.action {
-                    change_transform(transform, &typed, factor, pivot, anchors);
-                }
-            }),
-            Typed::Build(build) => steps.with_action(index, StepAction::Build(build)),
-            Typed::Mark(mark) => steps.with_action(index, StepAction::Mark(mark)),
-            Typed::Relate(relate) => steps.with_action(index, StepAction::Relate(relate)),
-            Typed::Depth(input) => steps.with_changed(index, |step| {
-                if let StepAction::Extrude { depth, .. } = &mut step.action {
-                    depth.value = input.value() * factor;
-                    depth.expression = input.expression().map(str::to_string);
-                }
-            }),
-            Typed::Along(input) => {
-                let count = input.value().round().clamp(1.0, f64::from(MAX_CELLS)) as u32;
-                let link = input.expression().map(str::to_string);
-                match steps.with_count_along(index, count, link, &document.model) {
-                    Ok(tree) => tree,
-                    Err(reason) => return self.note_not_changed(index, reason),
-                }
-            }
-            Typed::Adjust(adjustment) => {
-                match steps.with_adjustment(index, *adjustment, &document.model) {
-                    Ok(tree) => tree,
-                    Err(reason) => return self.note_not_changed(index, reason),
-                }
-            }
-            Typed::Cells(direction, input) => {
-                let Some((mut cells, mut links)) = self.cells_of_step(index) else {
-                    return;
-                };
-                cells[direction] = input.value().round().clamp(1.0, f64::from(MAX_CELLS)) as u32;
-                links[direction] = input.expression().map(str::to_string);
-                match steps.with_cells(index, cells, links, &document.model) {
-                    Ok(tree) => tree,
-                    Err(reason) => return self.note_not_changed(index, reason),
-                }
-            }
-        };
-        self.edit_step(index, &tree);
-    }
-
-    /// The cells of the block step `index` makes, and the expressions that give them: as the
-    /// model has them, or as the step keeps them while it is not carried out.
-    fn cells_of_step(&self, index: usize) -> Option<([u32; 3], [Option<String>; 3])> {
-        let step = self.history.steps().steps().get(index)?;
-        let StepAction::Block {
-            cells:
-                StepCells {
-                    fallback,
-                    typed,
-                    links,
-                },
-            ..
-        } = &step.action
-        else {
-            return None;
-        };
-        let model = &self.document.as_ref()?.model;
-        let standing = (step.made.blocks.values().next())
-            .and_then(|id| Some((model.block(*id)?.cells, *id)))
-            .map(|(cells, id)| (cells, crate::editing::variables::cell_links(model, id)));
-        Some(standing.unwrap_or_else(|| (typed.unwrap_or([*fallback; 3]), links.clone())))
-    }
-
-    /// The cells along the extrusion of step `index`, and the expression that gives them: as
-    /// the model has them, or as the step keeps them while it is not carried out.
-    fn count_along_step(&self, index: usize) -> Option<(u32, Option<String>)> {
-        let step = self.history.steps().steps().get(index)?;
-        let StepAction::Extrude { along, .. } = &step.action else {
-            return None;
-        };
-        let model = &self.document.as_ref()?.model;
-        let standing = step.made.blocks.values().find_map(|id| {
-            let block = model.block(*id)?;
-            let direction = direction_along(&block.vertices, &step.made.copies)?;
-            let link = crate::editing::variables::cell_links(model, *id)[direction].clone();
-            Some((block.cells[direction], link))
-        });
-        Some(standing.unwrap_or_else(|| {
-            let count = along.typed.unwrap_or(along.fallback);
-            (count, along.link.clone())
-        }))
     }
 
     /// The panel on the left with the step tree; call before the side panel and the view, so
     /// that they get the rest of the window.
     pub(super) fn show_step_tree(&mut self, ui: &mut egui::Ui) {
-        if !self.has_step_tree || self.document.is_none() {
+        if self.document.is_none() {
             return;
         }
         self.forget_undone_steps();
         self.lay_out_steps();
         let mut choice = None;
-        let mut is_list = self.is_step_list;
+        let mut is_list = self.side_panel.is_step_list;
         // The side panel takes the left while the controls are on the right.
-        let panel = if self.session.settings().viewport.has_controls_on_right {
+        let panel = if self
+            .settings
+            .session
+            .settings()
+            .viewport
+            .has_controls_on_right
+        {
             egui::Panel::right("step_tree_panel")
         } else {
             egui::Panel::left("step_tree_panel")
@@ -571,7 +422,7 @@ impl ViewportApp {
                     }
                 });
                 ui.add_space(4.0);
-                let tree = self.history.steps();
+                let tree = self.history.edits.steps();
                 if tree.steps().is_empty() && !tree.has_opened_elements() {
                     ui.label(
                         egui::RichText::new(text_src::label(labels::step_tree::NO_STEPS)).weak(),
@@ -581,7 +432,7 @@ impl ViewportApp {
                 }
                 choice = self.show_step_rows(ui, tree, is_list);
             });
-        self.is_step_list = is_list;
+        self.side_panel.is_step_list = is_list;
         if self.is_busy() {
             return;
         }
@@ -600,266 +451,4 @@ impl ViewportApp {
             None => {}
         }
     }
-
-    /// The dialog of the open step: its new points' positions and a block's cells, as fields
-    /// that apply when they are left; its picked points for information.
-    pub(super) fn show_step_dialog(&mut self, ctx: &egui::Context, dock: Option<&mut egui::Ui>) {
-        let Some(index) = self.step_tree.open else {
-            return;
-        };
-        // The tool's own dialog shows it.
-        if self.has_tool_total() && self.active_transform(index).is_some() {
-            return;
-        }
-        let tree = self.history.steps();
-        let (Some(step), Some(document)) =
-            (tree.steps().get(index).cloned(), self.document.as_ref())
-        else {
-            self.step_tree.open = None;
-            return;
-        };
-        let title = row_text(tree, index);
-        let standing = standing_text(tree, index);
-        let has_no_values = match &step.action {
-            StepAction::Delete { .. } => true,
-            StepAction::Adjust(adjustment) => is_plain_deed(adjustment),
-            StepAction::Mark(mark) => super::step_marks::is_plain_deed(mark),
-            StepAction::Relate(relate) => super::step_relations::is_plain_deed(relate),
-            _ => false,
-        };
-        let (factor, unit) = (self.metres_per_unit(), self.unit_label());
-        let deed = has_no_values.then(|| deed_text(&step, &document.model, factor, &unit));
-        let cells = self.cells_of_step(index);
-        let along = self.count_along_step(index);
-        let position_of = |id: VertexId, placed: Option<&Placed>| -> Option<DVec3> {
-            (document.model.vertex(id).map(|v| v.world_position))
-                .or_else(|| placed.map(|p| p.position))
-        };
-        let mut editor = match &step.action {
-            StepAction::Adjust(own) => Some(
-                (self.step_tree.editor.clone())
-                    .filter(|editor| editor.is_of(index, own))
-                    .unwrap_or_else(|| StepEditor::of(index, own, factor)),
-            ),
-            _ => None,
-        };
-        let block_lengths = match &step.action {
-            StepAction::Adjust(own) => match **own {
-                Adjustment::Cells { block, .. } => document.model.block(block),
-                _ => None,
-            },
-            _ => None,
-        }
-        .map_or([0.0; 12], |block| self.edge_lengths(block));
-        let mut mark_editor = match &step.action {
-            StepAction::Mark(own) => Some(
-                (self.step_tree.mark_editor.clone())
-                    .filter(|editor| editor.is_of(index, own))
-                    .unwrap_or_else(|| MarkEditor::of(index, own, factor)),
-            ),
-            _ => None,
-        };
-        let patches = self.scene.patch_names();
-        let groups = Self::known_groups(&document.model);
-        let mut problems = Vec::new();
-        let (mut is_open, mut typed) = (true, None);
-        super::side_panel::dialog_frame(
-            ctx,
-            dock,
-            title,
-            egui::Id::new("step_dialog"),
-            &mut is_open,
-            egui::Align2::RIGHT_BOTTOM,
-            |ui| {
-                crate::ui::help::window_area(ui, help::step_tree::STEP);
-                if let Some(standing) = standing {
-                    ui.colored_label(ui.visuals().warn_fg_color, standing.resolve());
-                }
-                if let Some(deed) = deed {
-                    ui.label(deed.resolve());
-                    return;
-                }
-                if let Some(editor) = &mut editor {
-                    let rows = BuildRows {
-                        key: format!("step.{index}"),
-                        model: &document.model,
-                        factor,
-                        unit: &unit,
-                    };
-                    let (changed, told) = editor.show(ui, &rows, &block_lengths);
-                    typed = changed.map(|new| Typed::Adjust(Box::new(new)));
-                    problems = told;
-                    return;
-                }
-                if let Some(editor) = &mut mark_editor {
-                    let rows = BuildRows {
-                        key: format!("step.{index}"),
-                        model: &document.model,
-                        factor,
-                        unit: &unit,
-                    };
-                    let (changed, told) = editor.show(ui, &rows, &patches, &groups);
-                    typed = changed.map(|new| Typed::Mark(Box::new(new)));
-                    problems = told;
-                    return;
-                }
-                if let StepAction::Relate(relate) = &step.action {
-                    let rows = BuildRows {
-                        key: format!("step.{index}"),
-                        model: &document.model,
-                        factor,
-                        unit: &unit,
-                    };
-                    let changed = relate_rows(ui, &rows, relate);
-                    typed = changed.map(|new| Typed::Relate(Box::new(new)));
-                    return;
-                }
-                egui::Grid::new(("step_rows", index))
-                    .num_columns(2)
-                    .spacing([8.0, 6.0])
-                    .min_col_width(NAME_WIDTH)
-                    .show(ui, |ui| {
-                        for (corner_index, corner) in step.action.corners().iter().enumerate() {
-                            ui.label(point_label(corner.point, None));
-                            let at = position_of(corner.point, corner.placed.as_ref());
-                            ui.horizontal(|ui| match (&corner.placed, at) {
-                                (Some(placed), Some(at)) => {
-                                    let key = format!("step.{index}.{corner_index}");
-                                    if let Some((axis, input)) =
-                                        placed_fields(ui, &key, at / factor, placed, &unit)
-                                    {
-                                        typed = Some(Typed::Coordinate(corner_index, axis, input));
-                                    }
-                                }
-                                _ => {
-                                    ui.weak(text_src::label(labels::step_tree::PICKED));
-                                }
-                            });
-                            ui.end_row();
-                        }
-                        if let (StepAction::Extrude { depth, .. }, Some((count, link))) =
-                            (&step.action, &along)
-                        {
-                            ui.label(text_src::label(labels::extrude::DEPTH))
-                                .help(help::extrude::DEPTH);
-                            ui.horizontal(|ui| {
-                                let input = typed_number(
-                                    ui,
-                                    &format!("step.{index}.depth"),
-                                    depth.value / factor,
-                                    depth.expression.as_deref(),
-                                    POSITION_FIELD_WIDTH,
-                                    FieldUnit::Length,
-                                );
-                                typed = input.map(Typed::Depth).or(typed.take());
-                                ui.weak(&unit);
-                            });
-                            ui.end_row();
-                            ui.label(text_src::label(labels::extrude::CELLS_ALONG))
-                                .help(help::extrude::CELLS_ALONG);
-                            let input = typed_number(
-                                ui,
-                                &format!("step.{index}.along"),
-                                f64::from(*count),
-                                link.as_deref(),
-                                POSITION_FIELD_WIDTH,
-                                FieldUnit::Plain,
-                            );
-                            typed = input.map(Typed::Along).or(typed.take());
-                            ui.end_row();
-                        }
-                        if let StepAction::Transform(transform) = &step.action {
-                            let shown = ShownTransform {
-                                key: &format!("step.{index}"),
-                                transform,
-                                pivot: step.made.pivot,
-                                tool_axes: None,
-                                has_step: true,
-                            };
-                            let fields = &mut TotalFields::default();
-                            typed = transform_rows(ui, &shown, factor, &unit, fields)
-                                .map(Typed::Change)
-                                .or(typed.take());
-                        }
-                        if let StepAction::Build(build) = &step.action {
-                            let rows = BuildRows {
-                                key: format!("step.{index}"),
-                                model: &document.model,
-                                factor,
-                                unit: &unit,
-                            };
-                            let changed = rows.show(ui, build);
-                            typed = changed
-                                .map(|build| Typed::Build(Box::new(build)))
-                                .or(typed.take());
-                        }
-                        let Some((cells, links)) = &cells else {
-                            return;
-                        };
-                        for direction in 0..3 {
-                            ui.label(
-                                Message::new(labels::step_tree::CELLS)
-                                    .with("direction", format!("x{}", direction + 1))
-                                    .resolve(),
-                            );
-                            let input = typed_number(
-                                ui,
-                                &format!("step.{index}.cells.{direction}"),
-                                f64::from(cells[direction]),
-                                links[direction].as_deref(),
-                                POSITION_FIELD_WIDTH,
-                                FieldUnit::Plain,
-                            );
-                            if let Some(input) = input {
-                                typed = Some(Typed::Cells(direction, input));
-                            }
-                            ui.end_row();
-                        }
-                    });
-            },
-        );
-        self.step_tree.editor = editor.filter(|_| is_open);
-        self.step_tree.mark_editor = mark_editor.filter(|_| is_open);
-        for problem in problems {
-            self.notices.post(Severity::Warning, problem);
-        }
-        if !is_open {
-            self.step_tree.open = None;
-        }
-        if let Some(typed) = typed {
-            self.take_typed(index, typed);
-        }
-    }
-}
-
-/// The x, y and z fields of a point a step places (`at` in the shown unit); the axis and
-/// what was typed, once one is left.
-pub(super) fn placed_fields(
-    ui: &mut egui::Ui,
-    key: &str,
-    at: DVec3,
-    placed: &Placed,
-    unit: &str,
-) -> Option<(usize, FieldInput)> {
-    let mut typed = None;
-    for (axis, name) in ["x", "y", "z"].into_iter().enumerate() {
-        ui.label(
-            egui::RichText::new(name).color(crate::viewport::gizmos::axes::axis_colour(
-                mesh_model::Axis::ALL[axis],
-            )),
-        );
-        let input = typed_number(
-            ui,
-            &format!("{key}.{name}"),
-            at[axis],
-            placed.expressions[axis].as_deref(),
-            POSITION_FIELD_WIDTH,
-            FieldUnit::Length,
-        );
-        if let Some(input) = input {
-            typed = Some((axis, input));
-        }
-    }
-    ui.weak(unit);
-    typed
 }

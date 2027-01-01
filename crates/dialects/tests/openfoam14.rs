@@ -662,16 +662,59 @@ fn a_left_handed_block_is_reported_as_inside_out() {
 }
 
 #[test]
-fn a_twisted_block_is_a_warning_or_only_a_note_when_the_orientation_check_is_off() {
-    let twisted_points =
-        "vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0.5 -2 1));";
+fn curves_and_projected_faces_of_no_block_are_kept_as_comments() {
+    let text = "geometry { ball { type sphere; centre (0 0 0); radius 3; } }
+         vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1)
+                   (2 0 0) (3 0 0) (3 1 0) (2 1 0));
+         blocks (hex (0 1 2 3 4 5 6 7) (2 2 2) simpleGrading (1 1 1));
+         edges (arc 1 0 (0.5 -0.2 0) arc 1 8 (1.5 0.2 0) spline 9 8 ((2.7 -0.1 0) (2.3 -0.2 0))
+                project 2 11 (ball));
+         faces (project (8 9 10 11) ball); boundary ();";
+    let read = |text: &str| OpenFoam14.read(text, &foam_dict::NoIncludes).unwrap();
+    let options = ExportOptions {
+        keeps_loose_geometry: true,
+        ..ExportOptions::default()
+    };
+    let model = read(text).model;
+    let kept = OpenFoam14.write(&model, &options).unwrap();
+    // OpenFOAM 14 stops at "Curved edge #1 (1 8) does not correspond to a block edge".
+    let edges = kept.text.split("edges\n(").nth(1).unwrap();
+    let edges = edges.split(");\n\n").next().unwrap();
+    assert_eq!(edges.trim(), "arc 1 0 (0.5 -0.2 0)");
+    for line in [
+        "loose-edge arc 1 8 (1.5 0.2 0)",
+        "loose-edge spline 9 8 ((2.7 -0.1 0) (2.3 -0.2 0))",
+        "loose-edge project 2 11 (ball)",
+        "loose-face project (8 9 10 11) ball",
+    ] {
+        assert!(kept.text.contains(line), "{line}: {}", kept.text);
+    }
+    assert_eq!((kept.n_loose_edges, kept.n_loose_faces), (3, 1));
+    assert!(kept.issues.iter().all(|i| i.severity != Severity::Error));
+    let back = read(&kept.text);
+    assert_eq!(back.n_comments_dropped, 0);
+    let again = OpenFoam14.write(&back.model, &options).unwrap();
+    assert_eq!(again.text, kept.text, "a second round trip changes nothing");
+    let clean = write(&model).text;
+    assert!(!clean.contains("1.5 0.2 0"), "left out without comments");
+}
+
+#[test]
+fn a_block_blockmesh_stops_at_is_an_error_and_less_twisted_ones_a_warning_or_a_note() {
+    let with_last_corner = |at: &str| {
+        format!("vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) ({at}));")
+    };
+    let twisted_points = with_last_corner("0.5 -2 1");
     let blocks = "blocks (hex (0 1 2 3 4 5 6 7) (2 2 2) simpleGrading (1 1 1));";
     let found = issues_of(
         &format!("{twisted_points} {blocks}"),
         IssueKind::TwistedBlock,
     );
     assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].severity, Severity::Warning);
+    assert_eq!(found[0].severity, Severity::Error, "a face points inwards");
+    let slightly = with_last_corner("0.9 0.1 1");
+    let found = issues_of(&format!("{slightly} {blocks}"), IssueKind::TwistedBlock);
+    assert_eq!(found[0].severity, Severity::Warning, "{found:?}");
     let relaxed = issues_of(
         &format!("checkBlockFaceOrientation no; {twisted_points} {blocks}"),
         IssueKind::TwistedBlock,
@@ -721,6 +764,16 @@ fn sweep_fractions_outside_zero_to_one_are_errors() {
     let found = issues_of(&text, IssueKind::SweepFraction);
     assert_eq!(found.len(), 1);
     assert!(found[0].message.to_string().contains("1.5"));
+}
+
+#[test]
+fn more_points_than_openfoam_can_number_are_an_error() {
+    let with = |cells: &str| {
+        format!("{CUBE_POINTS} blocks (hex (0 1 2 3 4 5 6 7) ({cells}) simpleGrading (2 2 2));")
+    };
+    let found = issues_of(&with("5 2147483648 10"), IssueKind::TooManyCells);
+    assert_eq!(found.len(), 1);
+    assert!(issues_of(&with("1000 1000 1000"), IssueKind::TooManyCells).is_empty());
 }
 
 #[test]

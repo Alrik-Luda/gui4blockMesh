@@ -4,9 +4,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::StoreError;
 use crate::autosave::AutosaveFile;
-use crate::io::{read_ron, remove_file, write_ron_atomic};
+use crate::io::{read_ron, remove_file, set_aside, write_ron_atomic};
 use crate::paths::{ProjectId, StoreRoot};
 use crate::records::{ProjectRecord, RecentProjects, UserSettings};
+use text_src::{Message, report};
 
 /// Seconds since 1970 now.
 pub fn now_unix_seconds() -> u64 {
@@ -97,7 +98,13 @@ impl ProjectStore {
     /// # Errors
     /// See [`StoreError`]; a damaged autosave is moved aside.
     pub fn read_autosave(&self, id: &ProjectId) -> Result<Option<AutosaveFile>, StoreError> {
-        read_ron(&self.root.autosave_file(id))
+        let path = self.root.autosave_file(id);
+        let Some(mut autosave) = read_ron::<AutosaveFile>(&path)? else {
+            return Ok(None);
+        };
+        autosave.model = (autosave.model.read_back())
+            .ok_or_else(|| set_aside(&path, Message::new(report::program::MODEL_DAMAGED)))?;
+        Ok(Some(autosave))
     }
 
     /// Deletes the autosave (after a successful export or a clean exit).

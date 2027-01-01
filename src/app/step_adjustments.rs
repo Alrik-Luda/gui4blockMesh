@@ -15,7 +15,7 @@ use text_src::numbers::field_text;
 use text_src::{Message, ReportId, StatusId, labels, report, status};
 
 use super::ViewportApp;
-use super::block_window::{BlockWindow, CountField, DirectionGrading, grading_ui};
+use super::block_window::{BlockWindow, CountField, DirectionGrading, GradingFields};
 use super::edge_shape_fields::{EdgePlace, ShapeFields};
 use super::element_section::pending_bar;
 use super::face_window::FaceWindow;
@@ -77,7 +77,7 @@ fn edge_place(place: &crate::editing::step_adjustments::CurvePlace) -> EdgePlace
 }
 
 impl BlockWindow {
-    /// What the editor changes, but the region.
+    /// What the editor changes.
     fn settings(&self) -> CellSettings {
         let mut settings = CellSettings {
             counts: std::array::from_fn(|d| self.changed_count(d)),
@@ -258,16 +258,16 @@ impl StepEditor {
             }
             for (i, row) in self.gradings.iter_mut().enumerate() {
                 let (title, length, n) = row_facts(row.of, &self.own, rows, block_lengths);
-                problems.extend(grading_ui(
-                    ui,
-                    ("step_grading", i),
-                    &title,
-                    CountField::Hidden(n),
-                    &mut row.grading,
-                    &mut row.wall_cell,
+                let row = GradingFields {
+                    salt: ("step_grading", i),
+                    title: &title,
+                    count: CountField::Hidden(n),
+                    grading: &mut row.grading,
+                    wall_cell: &mut row.wall_cell,
                     length,
-                    rows.unit,
-                ));
+                    unit: rows.unit,
+                };
+                problems.extend(row.show(ui));
                 ui.add_space(4.0);
             }
         });
@@ -495,7 +495,7 @@ impl ViewportApp {
     /// True while the open step shows the fields the Element section has for the same: a
     /// curve, cells or gradings.
     pub(super) fn has_fields_of_editor(&self) -> bool {
-        let steps = self.history.steps().steps();
+        let steps = self.history.edits.steps().steps();
         let open = self.step_tree.open.and_then(|index| steps.get(index));
         open.is_some_and(|step| match &step.action {
             StepAction::Adjust(own) => matches!(
@@ -547,7 +547,7 @@ impl ViewportApp {
             return false;
         };
         let mut model = document.model.clone();
-        let mut tree = self.history.steps().clone();
+        let mut tree = self.history.edits.steps().clone();
         let mut open = None;
         let mut told = Told::default();
         // Only new steps so far: their commands do.
@@ -597,7 +597,7 @@ impl ViewportApp {
         }
         let is_done = match new_steps {
             Some(new) => {
-                let selection = self.selection.clone();
+                let selection = self.pick.selection.clone();
                 self.apply_steps(label, new, selection)
             }
             None => self.take_redone_steps(label, (tree, model)),
@@ -614,11 +614,13 @@ impl ViewportApp {
     /// Moves, turns or scales the picked control points by `map` as steps that shape their
     /// edges. False if none are picked; with points picked too, a notice says why not.
     pub(super) fn take_moved_control_points(&mut self, map: &PointMap) -> bool {
-        if self.selection.control_points().is_empty() {
+        if self.pick.selection.control_points().is_empty() {
             return false;
         }
-        if !self.selection.points().is_empty() || !self.selection.references().is_empty() {
-            self.notices
+        if !self.pick.selection.points().is_empty() || !self.pick.selection.references().is_empty()
+        {
+            self.messages
+                .notices
                 .post(Severity::Note, Message::new(report::steps::NOT_MIXED));
             return true;
         }
@@ -626,7 +628,7 @@ impl ViewportApp {
             return true;
         };
         let model = &document.model;
-        let handles = self.selection.control_points();
+        let handles = self.pick.selection.control_points();
         let commands = commands_to_transform_selection(model, &BTreeSet::new(), handles, map);
         let curves = curves_of_commands(model, &commands);
         let label = Message::new(status::step::SHAPE_EDGE);
@@ -638,15 +640,12 @@ impl ViewportApp {
         true
     }
 
-    /// What Edit block changes, as a step.
+    /// What Edit block changes, as a step; without settings of its own it gives the counts to
+    /// the blocks beside that differ.
     pub(super) fn take_block_window(&mut self, window: &BlockWindow) -> bool {
-        self.take_edited(
-            Message::new(status::step::EDIT_BLOCK),
-            vec![Adjustment::Cells {
-                block: window.block,
-                settings: window.settings(),
-            }],
-        )
+        let (block, settings) = (window.block, window.settings());
+        let label = Message::new(status::step::EDIT_BLOCK);
+        self.take_edited(label, vec![Adjustment::Cells { block, settings }])
     }
 
     /// What Edit face changes, the patch and the cells of its block, as steps.

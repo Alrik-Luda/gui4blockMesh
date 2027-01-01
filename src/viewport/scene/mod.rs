@@ -10,17 +10,22 @@
 //! Everything that depends on the camera is computed once per view and pane and reused while
 //! only the pointer moves.
 //!
-//! This file holds the scene's data, how it is built from the model, and what is asked of it
-//! outside drawing (boxes, highlights, focusing, selection keys, the patch rows of the
-//! legend); `draw.rs` draws it into a pane and finds what is under the pointer; `faces.rs`,
-//! `surface.rs`, `divisions.rs`, `stacks.rs`, `depth.rs`, `palette.rs` and `legend.rs`
+//! This file holds the scene's data; `build.rs` builds it from the model; `draw.rs` draws it
+//! into a pane (`drawn.rs` keeps what was drawn, `layers.rs` paints it) and finds what is
+//! under the pointer; `focus.rs` highlights and moves the camera to elements; `lists.rs` names
+//! them for the selection and the legend; `faces.rs`, `surface.rs`, `divisions.rs`, `stacks.rs`, `depth.rs`, `palette.rs` and `legend.rs`
 //! hold the parts named after them.
 
+mod build;
 mod depth;
 mod divisions;
 mod draw;
+mod drawn;
 mod faces;
+mod focus;
+mod layers;
 pub mod legend;
+mod lists;
 mod palette;
 mod projection;
 mod stacks;
@@ -31,40 +36,29 @@ use std::sync::Arc;
 
 use glam::{DVec2, DVec3};
 use mesh_model::ids::point_list;
-use mesh_model::{
-    BlockId, BlockMeshModel, ElementKey, FaceId, FaceKind, HEX_EDGE_CORNERS, LineId, LineShape,
-    VertexId, sample_line_shape,
-};
+use mesh_model::{BlockId, FaceId, LineId, VertexId};
 
+use self::build::ordered_pair;
 use self::depth::DepthBuffer;
-use self::divisions::{DivisionLine, division_lines};
+use self::divisions::Divisions;
 pub use self::draw::draw_ring;
+use self::drawn::{DrawnView, LineRun, PointMark, ProjectedCell, Projector, ViewKey};
 pub use self::faces::FaceRole;
-use self::faces::{FaceInfo, PatchSummary, SceneFace, build_face, face_infos, patches_in_order};
-use self::palette::{
-    DEFAULT_PATCH_COLOUR, INTERNAL_FACE_COLOUR, LOOSE_FACE_COLOUR, mixed, patch_colour,
-};
+use self::faces::{PatchSummary, SceneFace};
+pub use self::focus::fit_box;
+use self::palette::mixed;
 pub use self::projection::{EDGE_PREVIEW_POINTS, ProjectionCache, ProjectionPreview};
 pub use self::stacks::{PositionKey, SceneStack, position_key};
-use self::stacks::{StackCandidate, find_stacks};
-use self::surface::{blocks_by_face, face_key};
-use super::bounds_of;
-use super::camera::{CameraBasis, CameraState, DEFAULT_FOCAL_LENGTH_PX, Projection};
+use self::surface::face_key;
+use super::camera::{CameraState, DEFAULT_FOCAL_LENGTH_PX};
 use crate::selection::{ElementKind, PickKinds, Selection, SelectionFilter};
 use text_src::{Message, labels, status};
 
-/// Points per quarter circle or spline segment when sampling curves.
-const CURVE_SAMPLES_PER_SPAN: usize = 12;
 /// How close the pointer must be to a point to hover it, in pixels.
 const HOVER_DISTANCE_PX: f32 = 8.0;
-/// Smallest box half-size used when focusing an element, as a share of the model's half
-/// diagonal, so a single point is shown with its surroundings.
 /// Share of the viewport width the longest visible dimension of a focused element takes
 /// (`F`), whatever its size, so working across scales looks the same.
 pub const FOCUS_WIDTH_SHARE: f64 = 0.2;
-/// The size a focused point (no extent of its own) counts as, as a share of the model's
-/// diagonal.
-const POINT_FOCUS_SIZE_FRACTION: f64 = 0.02;
 /// Colour of selected elements: orange, apart from the theme's accent used for hover and
 /// highlight.
 pub const SELECTION_COLOUR: egui::Color32 = egui::Color32::from_rgb(255, 150, 40);
@@ -305,143 +299,6 @@ pub struct SceneView<'a> {
     pub geometry: Option<&'a egui::Shape>,
 }
 
-/// What a drawn view depends on; while it stays the same, the view is reused.
-#[derive(Clone, Debug, PartialEq)]
-struct ViewKey {
-    camera: CameraState,
-    rect: egui::Rect,
-    options: ViewOptions,
-    highlight: Highlight,
-    accent: egui::Color32,
-    /// Faces whose corners are all selected.
-    selected_faces: BTreeSet<usize>,
-}
-
-/// A visible point and where it is on screen.
-#[derive(Clone, Copy, Debug)]
-struct PointMark {
-    index: usize,
-    screen: egui::Pos2,
-}
-
-/// A visible stretch of a line on screen.
-#[derive(Clone, Debug)]
-struct LineRun {
-    points: Vec<egui::Pos2>,
-    is_stand_in: bool,
-    /// The line it belongs to, by its position in the scene.
-    line: usize,
-}
-
-/// Everything drawn for one camera and set of options.
-#[derive(Clone, Debug)]
-struct DrawnView {
-    key: ViewKey,
-    /// Drawn with a coarser depth buffer, while the view moved.
-    is_coarse: bool,
-    /// When (egui seconds) the key last changed.
-    changed_at: f64,
-    face_mesh: Option<Arc<egui::Mesh>>,
-    depth: Option<DepthBuffer>,
-    division_runs: Vec<Vec<egui::Pos2>>,
-    line_runs: Vec<LineRun>,
-    /// Visible points that are not highlighted.
-    point_marks: Vec<PointMark>,
-    /// Highlighted points, drawn with a ring and never hidden.
-    highlighted_marks: Vec<PointMark>,
-    /// Visible stack rings: the stack and where its ring is on screen.
-    stack_marks: Vec<(usize, egui::Pos2)>,
-    /// For each visible point that blockMesh will move onto its geometry: from where it is
-    /// drawn (on the geometry) to where the dictionary has it.
-    projection_leaders: Vec<[egui::Pos2; 2]>,
-}
-
-impl DrawnView {
-    /// The drawn line nearest to `pointer` within hover distance (by its scene position).
-    fn nearest_line(&self, pointer: egui::Pos2) -> Option<usize> {
-        self.line_runs
-            .iter()
-            .flat_map(|run| {
-                run.points.windows(2).map(move |pair| {
-                    (
-                        crate::viewport::distance_to_segment(pointer, pair[0], pair[1]),
-                        run.line,
-                    )
-                })
-            })
-            .filter(|(distance, _)| *distance <= HOVER_DISTANCE_PX)
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, line)| line)
-    }
-
-    /// The drawn point nearest to `pointer` within hover distance, highlighted ones included:
-    /// what hovering shows and what an orbit started there turns around.
-    fn nearest_mark(&self, pointer: egui::Pos2) -> Option<&PointMark> {
-        self.point_marks
-            .iter()
-            .chain(&self.highlighted_marks)
-            .map(|mark| (mark.screen.distance(pointer), mark))
-            .filter(|(distance, _)| *distance <= HOVER_DISTANCE_PX)
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, mark)| mark)
-    }
-}
-
-/// One small quad of a face, projected and coloured, waiting to be sorted back to front.
-struct ProjectedCell {
-    /// Mean view depth, the sort key.
-    depth: f64,
-    /// Corners on screen (three to five after clipping at the near plane).
-    screen: Vec<egui::Pos2>,
-    /// Depth key at each corner, for the depth buffer.
-    depth_keys: Vec<f32>,
-    /// Fill colour, lit and with its X-ray opacity.
-    colour: egui::Color32,
-    /// The face it belongs to, by its position in the scene.
-    face_index: u32,
-}
-
-/// Camera projection with the basis computed once.
-struct Projector<'a> {
-    camera: &'a CameraState,
-    basis: CameraBasis,
-    centre: DVec2,
-    near: f64,
-}
-
-impl Projector<'_> {
-    fn view(&self, world: DVec3) -> DVec3 {
-        self.camera.world_to_view_in(&self.basis, world)
-    }
-
-    fn screen(&self, view: DVec3) -> Option<egui::Pos2> {
-        self.camera
-            .project_view_to_screen(view, self.centre, DEFAULT_FOCAL_LENGTH_PX)
-            .map(|s| egui::pos2(s.x as f32, s.y as f32))
-    }
-
-    /// The depth key of a view-space point, for the depth buffer.
-    fn depth_key(&self, view: DVec3) -> f32 {
-        self.camera.depth_key(view) as f32
-    }
-
-    /// How far a depth key may lie behind a surface and still count as on it.
-    fn tolerance(&self, depth_key: f32) -> f32 {
-        self.camera.depth_key_tolerance(depth_key as f64) as f32
-    }
-
-    /// Unit vector from a world point toward the viewer: toward the eye in perspective, against
-    /// the viewing direction everywhere in orthographic.
-    fn toward_viewer(&self, world: DVec3) -> DVec3 {
-        match self.camera.projection {
-            Projection::Perspective => {
-                (self.camera.compute_eye_position() - world).normalize_or_zero()
-            }
-            Projection::Orthographic => -self.basis.forward,
-        }
-    }
-}
-
 /// The drawable form of a model.
 #[derive(Clone, Debug, Default)]
 pub struct ModelScene {
@@ -449,7 +306,7 @@ pub struct ModelScene {
     points: Vec<ScenePoint>,
     faces: Vec<SceneFace>,
     /// Grid lines of the cell divisions on the block faces.
-    divisions: Vec<DivisionLine>,
+    divisions: Divisions,
     line_index: HashMap<LineId, usize>,
     /// Lines by their end points, smaller id first.
     line_by_ends: HashMap<(VertexId, VertexId), usize>,
@@ -559,224 +416,9 @@ impl ModelScene {
     /// The grid lines of the cell divisions, each as points in metres, with true for those
     /// inside the mesh.
     pub fn division_polylines(&self) -> impl Iterator<Item = (&[DVec3], bool)> {
-        self.divisions
+        (self.divisions.lines())
             .iter()
             .map(|line| (line.points.as_slice(), line.is_internal))
-    }
-
-    /// Samples every line, fills in every face and collects every point of `model`. What is
-    /// projected onto geometry is drawn where it is written, lines as dashed stand-ins.
-    pub fn from_model(model: &BlockMeshModel) -> Self {
-        Self::from_model_previewing(model, None)
-    }
-
-    /// [`Self::from_model`], with what is projected onto geometry put where blockMesh will
-    /// put it, as far as `preview` has the surfaces: projected points sit on their geometry
-    /// (and everything that ends at them starts there), projected edges run along it, and
-    /// projected faces and their cell divisions lie on it.
-    pub fn from_model_previewing(
-        model: &BlockMeshModel,
-        preview: Option<&ProjectionPreview>,
-    ) -> Self {
-        let metres_per_unit =
-            dialects::openfoam14::metres_per_dictionary_unit(&model.settings().scaling);
-        let mut scene = Self::default();
-        for (id, vertex) in model.iter_vertices() {
-            let written = vertex.world_position;
-            let projected = preview
-                .and_then(|p| p.point(written, &vertex.projection_geometry))
-                .filter(|on_geometry| on_geometry.is_finite());
-            scene.point_index.insert(id, scene.points.len());
-            scene.points.push(ScenePoint {
-                id,
-                position: projected.unwrap_or(written),
-                name: vertex.name.clone(),
-                is_projected: !vertex.projection_geometry.is_empty(),
-                written: projected
-                    .filter(|on_geometry| *on_geometry != written)
-                    .map(|_| written),
-            });
-        }
-        let face_sides: HashSet<(VertexId, VertexId)> = model
-            .iter_faces()
-            .flat_map(|(_, face)| {
-                let n = face.vertices.len();
-                (0..n)
-                    .map(move |i| ordered_pair(face.vertices[i], face.vertices[(i + 1) % n]))
-                    .collect::<Vec<_>>()
-            })
-            .chain(model.iter_blocks().flat_map(|(_, block)| {
-                HEX_EDGE_CORNERS
-                    .iter()
-                    .map(|[a, b]| ordered_pair(block.vertices[*a], block.vertices[*b]))
-                    .collect::<Vec<_>>()
-            }))
-            .collect();
-        for (id, line) in model.iter_lines() {
-            let position_of =
-                |id: &VertexId| scene.point_index.get(id).map(|i| scene.points[*i].position);
-            let (Some(start), Some(end)) = (position_of(&line.start), position_of(&line.end))
-            else {
-                continue;
-            };
-            let on_geometry = match (&line.shape, preview) {
-                (LineShape::Project(names), Some(preview)) => preview
-                    .drawn_edge(start, end, names, metres_per_unit)
-                    .filter(|points| points.iter().all(|p| p.is_finite())),
-                _ => None,
-            };
-            let is_stand_in = on_geometry.is_none()
-                && matches!(
-                    line.shape,
-                    LineShape::Project(_) | LineShape::ProjectCurve(_)
-                );
-            let points = match on_geometry {
-                Some(points) => points.as_ref().clone(),
-                None => sample_line_shape(start, end, &line.shape, CURVE_SAMPLES_PER_SPAN),
-            };
-            scene.line_index.insert(id, scene.lines.len());
-            scene
-                .line_by_ends
-                .insert(ordered_pair(line.start, line.end), scene.lines.len());
-            scene.lines.push(SceneLine {
-                points,
-                ends: (line.start, line.end),
-                is_stand_in,
-                is_free: !face_sides.contains(&ordered_pair(line.start, line.end)),
-            });
-        }
-        scene.patches = patches_in_order(model);
-        scene.default_patch = model
-            .settings()
-            .default_patch
-            .as_ref()
-            .map(|p| (p.name.clone(), p.patch_type.type_word().to_string()));
-        let infos = face_infos(model, &scene.patches);
-        for (id, face) in model.iter_faces() {
-            let info = infos.get(&id).cloned().unwrap_or(FaceInfo {
-                role: FaceRole::Loose,
-                owner_centre: None,
-            });
-            let side_between = |from: VertexId, to: VertexId| scene.side_between(from, to);
-            let onto_geometry = |points: &[DVec3], n: (usize, usize)| match (&face.kind, preview) {
-                (FaceKind::Project(name), Some(preview)) => {
-                    preview.face(name, points, n, metres_per_unit)
-                }
-                _ => None,
-            };
-            let projection: Option<&faces::GridProjection> =
-                matches!(face.kind, FaceKind::Project(_)).then_some(&onto_geometry);
-            if let Some(built) = build_face(id, info, &face.vertices, side_between, projection) {
-                scene.face_index.insert(id, scene.faces.len());
-                scene.faces.push(built);
-            }
-        }
-        let users = blocks_by_face(model);
-        scene.regions = crate::editing::regions::region_names(model);
-        let block_index: HashMap<BlockId, usize> = model
-            .iter_blocks()
-            .enumerate()
-            .map(|(i, (id, _))| (id, i))
-            .collect();
-        scene.blocks = model
-            .iter_blocks()
-            .map(|(id, block)| SceneBlock {
-                id,
-                corners: face_key(block.vertices.iter().copied()),
-                faces: Vec::new(),
-                region: block
-                    .zone
-                    .as_ref()
-                    .and_then(|zone| scene.regions.iter().position(|r| r == zone)),
-            })
-            .collect();
-        scene.blocks_of_face = vec![Vec::new(); scene.faces.len()];
-        for (face_index, face) in scene.faces.iter().enumerate() {
-            let key = face_key(face.corners.iter().copied());
-            for block_id in users.get(&key).into_iter().flatten() {
-                if let Some(block) = block_index.get(block_id) {
-                    scene.blocks[*block].faces.push(face_index);
-                    scene.blocks_of_face[face_index].push(*block);
-                }
-            }
-        }
-        let projected_faces: HashMap<Vec<VertexId>, &str> = model
-            .iter_faces()
-            .filter_map(|(_, face)| match &face.kind {
-                FaceKind::Project(name) => {
-                    Some((face_key(face.vertices.iter().copied()), name.as_str()))
-                }
-                _ => None,
-            })
-            .collect();
-        scene.divisions = division_lines(
-            model,
-            |from, to| scene.side_between(from, to),
-            &|face, points, n| {
-                let name = projected_faces.get(face)?;
-                preview?.face(name, points, n, metres_per_unit)
-            },
-        );
-        scene.stacks = scene.find_all_stacks();
-        scene.bounds = bounds_of(
-            scene
-                .points
-                .iter()
-                .map(|p| p.position)
-                .chain(scene.lines.iter().flat_map(|l| l.points.iter().copied())),
-        );
-        scene
-    }
-
-    /// The stacks of points, lines and faces: points by their position, lines by the
-    /// positions of their ends, faces by those of their corners.
-    fn find_all_stacks(&self) -> Vec<SceneStack> {
-        let position_of =
-            |id: &VertexId| self.point_index.get(id).map(|i| self.points[*i].position);
-        let mut stacks = find_stacks(
-            ElementKind::Point,
-            self.points
-                .iter()
-                .filter(|p| !self.hidden.points.contains(&p.id))
-                .map(|p| StackCandidate {
-                    key: vec![p.id],
-                    positions: vec![p.position],
-                    anchor: p.position,
-                }),
-        );
-        stacks.extend(find_stacks(
-            ElementKind::Line,
-            self.lines
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| !self.is_line_hidden(*i))
-                .filter_map(|(_, line)| {
-                    let ends = [line.ends.0, line.ends.1];
-                    Some(StackCandidate {
-                        key: face_key(ends),
-                        positions: ends.iter().map(position_of).collect::<Option<Vec<_>>>()?,
-                        anchor: line.points[line.points.len() / 2],
-                    })
-                }),
-        ));
-        stacks.extend(find_stacks(
-            ElementKind::Face,
-            self.faces
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| !self.is_face_hidden(*i))
-                .filter_map(|(_, face)| {
-                    let key = face_key(face.corners.iter().copied());
-                    let positions = key.iter().map(position_of).collect::<Option<Vec<_>>>()?;
-                    let anchor = positions.iter().sum::<DVec3>() / positions.len().max(1) as f64;
-                    Some(StackCandidate {
-                        key,
-                        positions,
-                        anchor,
-                    })
-                }),
-        ));
-        stacks
     }
 
     /// The stacks: points, lines and faces lying exactly on top of each other.
@@ -913,420 +555,11 @@ impl ModelScene {
         self.bounds
     }
 
-    /// The patch groups, in the order they first appear in the patch order.
-    pub fn group_names(&self) -> Vec<String> {
-        let mut groups: Vec<String> = Vec::new();
-        for patch in &self.patches {
-            for group in &patch.groups {
-                if !groups.contains(group) {
-                    groups.push(group.clone());
-                }
-            }
-        }
-        groups
+    /// The diagonal of that box; 1 without a model, so marks sized by it can be drawn.
+    pub fn size(&self) -> f64 {
+        self.bounds
+            .map_or(1.0, |(min, max)| (max - min).length().max(1e-6))
     }
-
-    /// The lines, points and faces that make up `key` in `model`: a face with its sides, a
-    /// block's six faces and twelve edges, every face of a patch.
-    pub fn highlight_of(&self, model: &BlockMeshModel, key: &ElementKey) -> Highlight {
-        let mut highlight = Highlight::default();
-        let add_loop = |highlight: &mut Highlight, loop_ids: &[VertexId]| {
-            for (i, a) in loop_ids.iter().enumerate() {
-                let b = loop_ids[(i + 1) % loop_ids.len()];
-                self.add_point(highlight, *a);
-                if let Some(line) = model.find_line_between(*a, b) {
-                    self.add_line(highlight, line);
-                }
-            }
-            if let Some(face) = model.find_face_by_loop(loop_ids) {
-                self.add_face(highlight, face);
-            }
-        };
-        match key {
-            ElementKey::Vertex(id) => self.add_point(&mut highlight, *id),
-            ElementKey::Line(id) => {
-                self.add_line(&mut highlight, *id);
-                if let Some(line) = model.line(*id) {
-                    self.add_point(&mut highlight, line.start);
-                    self.add_point(&mut highlight, line.end);
-                }
-            }
-            ElementKey::Face(id) => {
-                if let Some(face) = model.face(*id) {
-                    add_loop(&mut highlight, &face.vertices);
-                }
-            }
-            ElementKey::Block(id) => {
-                if let Some(block) = model.block(*id) {
-                    for loop_ids in mesh_model::hex_face_loops(&block.vertices) {
-                        add_loop(&mut highlight, &loop_ids);
-                    }
-                }
-            }
-            ElementKey::Patch(name) => {
-                if let Some(patch) = model.patch(name) {
-                    for face in patch.faces.iter().filter_map(|f| model.face(*f)) {
-                        add_loop(&mut highlight, &face.vertices);
-                    }
-                }
-            }
-            ElementKey::Settings => {}
-        }
-        highlight
-    }
-
-    /// The highlight of the blocks in `region` (`None`: the blocks in no region), as the
-    /// region legend shows them while hovered.
-    pub fn highlight_of_region(&self, model: &BlockMeshModel, region: Option<&str>) -> Highlight {
-        let mut highlight = Highlight::default();
-        for (id, _) in model
-            .iter_blocks()
-            .filter(|(_, b)| b.zone.as_deref() == region)
-        {
-            let one = self.highlight_of(model, &ElementKey::Block(id));
-            highlight.lines.extend(one.lines);
-            highlight.points.extend(one.points);
-            highlight.faces.extend(one.faces);
-        }
-        highlight
-    }
-
-    fn add_point(&self, highlight: &mut Highlight, id: VertexId) {
-        if let Some(index) = self
-            .point_index
-            .get(&id)
-            .filter(|i| !self.is_point_hidden(**i))
-        {
-            highlight.points.insert(*index);
-        }
-    }
-
-    fn add_line(&self, highlight: &mut Highlight, id: LineId) {
-        if let Some(index) = self
-            .line_index
-            .get(&id)
-            .filter(|i| !self.is_line_hidden(**i))
-        {
-            highlight.lines.insert(*index);
-        }
-    }
-
-    fn add_face(&self, highlight: &mut Highlight, id: FaceId) {
-        if let Some(index) = self
-            .face_index
-            .get(&id)
-            .filter(|i| !self.is_face_hidden(**i))
-        {
-            highlight.faces.insert(*index);
-        }
-    }
-
-    /// The smallest box around a highlight.
-    pub fn bounds_of_highlight(&self, highlight: &Highlight) -> Option<(DVec3, DVec3)> {
-        bounds_of(
-            highlight
-                .points
-                .iter()
-                .map(|i| self.points[*i].position)
-                .chain(
-                    highlight
-                        .lines
-                        .iter()
-                        .flat_map(|i| self.lines[*i].points.iter().copied()),
-                ),
-        )
-    }
-
-    /// Moves the camera so the whole model fills the viewport.
-    pub fn fit_camera(&self, camera: &mut CameraState, viewport_size_px: DVec2) {
-        if let Some((min, max)) = self.bounds {
-            fit_box(camera, min, max, viewport_size_px);
-        }
-    }
-
-    /// Moves the camera onto a highlighted element so its longest visible dimension takes
-    /// [`FOCUS_WIDTH_SHARE`] of the viewport width (seen from where the camera looks now).
-    pub fn focus_camera(
-        &self,
-        camera: &mut CameraState,
-        highlight: &Highlight,
-        viewport_size_px: DVec2,
-    ) {
-        let (Some((min, max)), Some((model_min, model_max))) =
-            (self.bounds_of_highlight(highlight), self.bounds)
-        else {
-            return;
-        };
-        let point_size = (model_max - model_min).length() * POINT_FOCUS_SIZE_FRACTION;
-        focus_box(camera, min, max, point_size, viewport_size_px);
-    }
-
-    /// Moves the camera onto the selected points so their longest visible dimension takes
-    /// [`FOCUS_WIDTH_SHARE`] of the viewport width (seen from where the camera looks now).
-    pub fn focus_on_points(
-        &self,
-        camera: &mut CameraState,
-        points: &BTreeSet<VertexId>,
-        viewport_size_px: DVec2,
-    ) {
-        let positions = points
-            .iter()
-            .filter_map(|id| self.point_index.get(id))
-            .map(|i| self.points[*i].position);
-        let (Some((min, max)), Some((model_min, model_max))) = (bounds_of(positions), self.bounds)
-        else {
-            return;
-        };
-        let point_size = (model_max - model_min).length() * POINT_FOCUS_SIZE_FRACTION;
-        focus_box(camera, min, max, point_size, viewport_size_px);
-    }
-
-    /// How many elements of `kind` are selected, as (picked or part of something picked,
-    /// implied). Points have no implied ones.
-    pub fn count_selected(&self, kind: ElementKind, selection: &Selection) -> (usize, usize) {
-        if kind == ElementKind::Point {
-            return (selection.points().len(), 0);
-        }
-        self.elements_of(kind)
-            .iter()
-            .filter(|e| selection.contains_all(e))
-            .fold((0, 0), |(covered, implied), e| {
-                if selection.is_covered(kind, e) {
-                    (covered + 1, implied)
-                } else {
-                    (covered, implied + 1)
-                }
-            })
-    }
-
-    /// The elements of `kind` that lie wholly inside `rect` in the view drawn last in `slot`,
-    /// each as its points. With `include_hidden` (X-ray) every point counts. Without it,
-    /// points, lines and faces count only if all their points are visible (points hidden
-    /// behind faces in Surface do not); a block counts if all its corners are inside, seen
-    /// or not, and at least one is seen, since its back corners are always behind its own
-    /// faces.
-    pub fn elements_in_rect(
-        &self,
-        slot: usize,
-        rect: egui::Rect,
-        kind: ElementKind,
-        include_hidden: bool,
-    ) -> Vec<Vec<VertexId>> {
-        let Some(Some(drawn)) = self.drawn.get(slot) else {
-            return Vec::new();
-        };
-        let projected = || -> HashMap<VertexId, egui::Pos2> {
-            let camera = &drawn.key.camera;
-            let centre = drawn.key.rect.center();
-            let centre = DVec2::new(centre.x as f64, centre.y as f64);
-            self.points
-                .iter()
-                .filter_map(|p| {
-                    let s = camera.project_world_to_screen(
-                        p.position,
-                        centre,
-                        DEFAULT_FOCAL_LENGTH_PX,
-                    )?;
-                    Some((p.id, egui::pos2(s.x as f32, s.y as f32)))
-                })
-                .collect()
-        };
-        let visible = || -> HashMap<VertexId, egui::Pos2> {
-            drawn
-                .point_marks
-                .iter()
-                .chain(&drawn.highlighted_marks)
-                .map(|mark| (self.points[mark.index].id, mark.screen))
-                .collect()
-        };
-        let all_inside = |points: &[VertexId], on_screen: &HashMap<VertexId, egui::Pos2>| {
-            !points.is_empty()
-                && points
-                    .iter()
-                    .all(|id| on_screen.get(id).is_some_and(|s| rect.contains(*s)))
-        };
-        let elements = self.elements_of(kind).into_iter();
-        if include_hidden {
-            let on_screen = projected();
-            elements.filter(|e| all_inside(e, &on_screen)).collect()
-        } else if kind == ElementKind::Block {
-            let (on_screen, seen) = (projected(), visible());
-            elements
-                .filter(|e| all_inside(e, &on_screen) && e.iter().any(|id| seen.contains_key(id)))
-                .collect()
-        } else {
-            let on_screen = visible();
-            elements.filter(|e| all_inside(e, &on_screen)).collect()
-        }
-    }
-
-    /// Every element of `kind` that is not hidden, each as its sorted distinct points (as the
-    /// selection keys them).
-    pub fn elements_of(&self, kind: ElementKind) -> Vec<Vec<VertexId>> {
-        match kind {
-            ElementKind::Point => (self.points.iter())
-                .filter(|p| !self.hidden.points.contains(&p.id))
-                .map(|p| vec![p.id])
-                .collect(),
-            ElementKind::Line => (self.lines.iter())
-                .map(|l| face_key([l.ends.0, l.ends.1]))
-                .filter(|key| !self.hidden.lines.contains(key))
-                .collect(),
-            ElementKind::Face => (self.faces.iter())
-                .map(|f| face_key(f.corners.iter().copied()))
-                .filter(|key| !self.hidden.faces.contains(key))
-                .collect(),
-            ElementKind::Block => (self.blocks.iter())
-                .map(|b| b.corners.clone())
-                .filter(|key| !self.hidden.blocks.contains(key))
-                .collect(),
-        }
-    }
-
-    /// What a report about `key` selects: the element itself, or all faces of a patch.
-    /// `None` for what has no element (the model settings) or is not in the scene.
-    pub fn selection_of(&self, key: &ElementKey) -> Option<(ElementKind, Vec<Vec<VertexId>>)> {
-        match key {
-            ElementKey::Vertex(id) => self
-                .point_index
-                .contains_key(id)
-                .then(|| (ElementKind::Point, vec![vec![*id]])),
-            ElementKey::Line(id) => {
-                let line = &self.lines[*self.line_index.get(id)?];
-                Some((
-                    ElementKind::Line,
-                    vec![face_key([line.ends.0, line.ends.1])],
-                ))
-            }
-            ElementKey::Face(id) => {
-                let face = &self.faces[*self.face_index.get(id)?];
-                Some((
-                    ElementKind::Face,
-                    vec![face_key(face.corners.iter().copied())],
-                ))
-            }
-            ElementKey::Block(id) => {
-                let block = self.blocks.iter().find(|b| b.id == *id)?;
-                Some((ElementKind::Block, vec![block.corners.clone()]))
-            }
-            ElementKey::Patch(name) => {
-                let is_default = self
-                    .default_patch
-                    .as_ref()
-                    .is_some_and(|(default, _)| default == name);
-                let group = match self.patches.iter().position(|p| p.name == *name) {
-                    Some(index) => FaceRole::Patch(index),
-                    None if is_default => FaceRole::DefaultPatch,
-                    None => return None,
-                };
-                Some((ElementKind::Face, self.faces_with_role(&group)))
-            }
-            ElementKey::Settings => None,
-        }
-    }
-
-    /// The name of the patch at `index` of the patch order, if there is one.
-    pub fn patch_name(&self, index: usize) -> Option<&str> {
-        self.patches.get(index).map(|p| p.name.as_str())
-    }
-
-    /// The names of the patches, in their order.
-    pub fn patch_names(&self) -> Vec<String> {
-        self.patches.iter().map(|p| p.name.clone()).collect()
-    }
-
-    /// The faces with `role` (a patch, a patch group, the default patch, internal or loose
-    /// faces), each as its sorted distinct corners: what a click on a legend row selects.
-    pub fn faces_with_role(&self, role: &FaceRole) -> Vec<Vec<VertexId>> {
-        let is_in_group = |face_role: &FaceRole, group: &str| match face_role {
-            FaceRole::Patch(index) => self.patches[*index].groups.iter().any(|g| g == group),
-            _ => false,
-        };
-        self.faces
-            .iter()
-            .filter(|f| match role {
-                FaceRole::Group(group) => is_in_group(&f.role, group),
-                _ => f.role == *role,
-            })
-            .map(|f| face_key(f.corners.iter().copied()))
-            .collect()
-    }
-
-    /// What a face belongs to, in words.
-    fn owner_of(&self, role: &FaceRole) -> String {
-        let message = match role {
-            FaceRole::Patch(index) => {
-                let patch = &self.patches[*index];
-                Message::new(status::element::OWNER_PATCH)
-                    .with("name", &patch.name)
-                    .with("patch_type", &patch.type_word)
-            }
-            FaceRole::DefaultPatch => match &self.default_patch {
-                Some((name, type_word)) => Message::new(status::element::OWNER_DEFAULT_PATCH)
-                    .with("name", name)
-                    .with("patch_type", type_word),
-                None => Message::new(status::element::OWNER_DEFAULT_FACES),
-            },
-            FaceRole::Internal => Message::new(status::element::OWNER_INTERNAL),
-            FaceRole::Loose => Message::new(status::element::OWNER_LOOSE),
-            FaceRole::Group(group) => {
-                Message::new(status::element::OWNER_GROUP).with("group", group)
-            }
-        };
-        message.resolve()
-    }
-
-    /// The region names, sorted.
-    pub fn region_names(&self) -> &[String] {
-        &self.regions
-    }
-
-    /// Each region with its block count, and the blocks in no region (`None`, always, even
-    /// with none), in legend order; regions without blocks are left out.
-    pub fn region_counts(&self) -> Vec<(Option<usize>, usize)> {
-        let mut counts: Vec<(Option<usize>, usize)> = (0..self.regions.len())
-            .map(|i| {
-                let n = self.blocks.iter().filter(|b| b.region == Some(i)).count();
-                (Some(i), n)
-            })
-            .collect();
-        counts.retain(|(_, n)| *n > 0);
-        counts.push((
-            None,
-            self.blocks.iter().filter(|b| b.region.is_none()).count(),
-        ));
-        counts
-    }
-
-    /// The colour of the face at `face_index` before lighting: by its role, or, colouring by
-    /// region, an outer face of one block by that block's region.
-    fn face_colour(&self, face_index: usize, role: &FaceRole, by_region: bool) -> egui::Color32 {
-        if by_region
-            && matches!(role, FaceRole::Patch(_) | FaceRole::DefaultPatch)
-            && let [block] = self.blocks_of_face[face_index].as_slice()
-        {
-            return match self.blocks[*block].region {
-                Some(region) => patch_colour(region),
-                None => DEFAULT_PATCH_COLOUR,
-            };
-        }
-        self.base_colour(role)
-    }
-
-    /// The colour of a face cell before lighting.
-    fn base_colour(&self, role: &FaceRole) -> egui::Color32 {
-        match role {
-            FaceRole::Patch(index) => patch_colour(*index),
-            FaceRole::DefaultPatch => DEFAULT_PATCH_COLOUR,
-            FaceRole::Loose => LOOSE_FACE_COLOUR,
-            FaceRole::Internal | FaceRole::Group(_) => INTERNAL_FACE_COLOUR,
-        }
-    }
-}
-
-/// Two point ids with the smaller first, as a key for the line between them.
-fn ordered_pair(a: VertexId, b: VertexId) -> (VertexId, VertexId) {
-    (a.min(b), a.max(b))
 }
 
 /// How a point is named on screen: its position in the `vertices` list, then its dictionary
@@ -1365,57 +598,13 @@ pub fn block_label(id: BlockId, corners: &[VertexId]) -> String {
         .resolve()
 }
 
-/// Fits the camera to the eight corners of a box.
-fn fit_box(camera: &mut CameraState, min: DVec3, max: DVec3, size: DVec2) {
-    camera.fit_points(&box_corners(min, max), size, DEFAULT_FOCAL_LENGTH_PX);
-}
-
-/// The eight corners of the box from `min` to `max`.
-fn box_corners(min: DVec3, max: DVec3) -> Vec<DVec3> {
-    (0..8)
-        .map(|i| {
-            DVec3::new(
-                if i & 1 == 0 { min.x } else { max.x },
-                if i & 2 == 0 { min.y } else { max.y },
-                if i & 4 == 0 { min.z } else { max.z },
-            )
-        })
-        .collect()
-}
-
-/// Points the camera at the middle of the box from `min` to `max`, from where it looks now,
-/// at the distance where the box's longest dimension across the view (its width or height
-/// on screen, at the middle's depth) takes [`FOCUS_WIDTH_SHARE`] of the viewport width, so
-/// a focused point, edge, face or block looks the same size whatever its size in metres. A
-/// box with no extent across the view (a point, an edge seen end-on) counts as
-/// `point_size` across.
-fn focus_box(camera: &mut CameraState, min: DVec3, max: DVec3, point_size: f64, size: DVec2) {
-    let centre = (min + max) / 2.0;
-    let basis = camera.compute_basis();
-    let (mut lo, mut hi) = (DVec2::splat(f64::INFINITY), DVec2::splat(f64::NEG_INFINITY));
-    for corner in box_corners(min, max) {
-        let offset = corner - centre;
-        let across = DVec2::new(offset.dot(basis.right), offset.dot(basis.up));
-        lo = lo.min(across);
-        hi = hi.max(across);
-    }
-    let extent = (hi - lo).max_element();
-    let extent = if extent > point_size * 1e-3 {
-        extent
-    } else {
-        point_size.max(f64::MIN_POSITIVE)
-    };
-    let width_px = size.x.max(1.0) * FOCUS_WIDTH_SHARE;
-    // Pixels per metre at the target are focal / distance in either projection.
-    camera.world_target = centre;
-    camera.distance =
-        (DEFAULT_FOCAL_LENGTH_PX * extent / width_px).max(super::camera::MIN_CAMERA_DISTANCE);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::viewport::camera::Projection;
+    use crate::viewport::scene::focus::box_corners;
     use dialects::Dialect;
+    use mesh_model::{BlockMeshModel, ElementKey, LineShape};
 
     /// The model read from a fixture under `tests/fixtures/blockMeshDict`.
     pub(super) fn model_of(fixture: &str) -> BlockMeshModel {
@@ -1712,7 +901,7 @@ mod tests {
     fn cell_divisions_are_drawn_only_when_asked_for() {
         let model = model_of("tutorials/rotatingCube.blockMeshDict");
         let mut scene = ModelScene::from_model(&model);
-        assert!(!scene.divisions.is_empty());
+        assert!(!scene.divisions.lines().is_empty());
         let n_runs = |scene: &mut ModelScene, mode, show_divisions| {
             draw_front(
                 scene,

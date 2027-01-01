@@ -1,6 +1,6 @@
 # Glossar
 
-_Erzeugt für gui4blockMesh 0.4.0_
+_Erzeugt für gui4blockMesh 0.4.1_
 
 <!-- Generated from the help texts by a test (src/user_docs.rs); do not edit by hand.
 Rewrite with `GUI4BLOCKMESH_UPDATE_DOCS=1 cargo test -p gui4blockmesh user_docs`. -->
@@ -159,6 +159,15 @@ Mehrregionen-Cases, etwa ein Fluid und ein Festkörper, die Wärme austauschen, 
 
 gui4blockMesh öffnet ein blockMeshDict auf einmal. Eine [Region](#glossary-cell_zone) in gui4blockMesh, der Name für Blöcke, ist eine Zellzone innerhalb eines Netzes.
 
+<a id="glossary-non_orthogonality"></a>
+## Nicht-Orthogonalität
+
+_Der Winkel zwischen einer Fläche und der Linie zwischen den Mitten ihrer zwei Zellen; am besten nahe 0°_
+
+Wo sich zwei Zellen treffen, sollte die Linie zwischen ihren Mitten die gemeinsame Fläche im rechten Winkel kreuzen. Die Nicht-Orthogonalität sagt, wie weit die Linie davon abweicht. Bei 0° sind die Gradienten des Solvers über die Fläche am genauesten; über 70° brauchen die meisten Fälle zusätzliche Korrektoren oder werden instabil, und über 90° besteht das Netz checkMesh nicht.
+
+Sie kommt von gescherten Blöcken, von gekrümmten Kanten, die nur eine Seite eines Blocks biegen, und von Nachbarn sehr verschiedener Form. Verschieben Sie die Ecken so, dass sich die Kanten des Blocks eher im rechten Winkel treffen.
+
 <a id="glossary-patch"></a>
 ## Patch
 
@@ -196,6 +205,24 @@ _Region: eine benannte Gruppe von Blöcken, deren Zellen eine Zellzone bilden_
 In gui4blockMesh ist eine Region ein Name, der Blöcken gegeben wird. blockMesh legt ihre Zellen in eine Zellzone dieses Namens, die Löser und Hilfsprogramme verwenden können, etwa für eine poröse Zone oder ein rotierendes Teil.
 
 Sie ist keine [Netzregion](#glossary-mesh_region): Alle Blöcke bilden weiterhin ein einziges Netz. Ein Block hat höchstens eine Region; Blöcke ohne gehören zu keiner Zellzone.
+
+<a id="glossary-skewness"></a>
+## Schiefe
+
+_Wie weit die Linie zwischen zwei Zellen die Mitte ihrer Fläche verfehlt; am besten nahe 0_
+
+Der Solver nimmt den Wert auf einer Fläche von der Linie zwischen den Mitten ihrer zwei Zellen. Die Schiefe sagt, wie weit diese Linie an der Mitte der Fläche vorbeigeht, gemessen an der Größe der Fläche dort. Ein Netz mit einer Schiefe über 4 besteht checkMesh nicht.
+
+Sie kommt von Zellen, deren Größe oder Richtung sich von einer zur nächsten sprunghaft ändert, etwa an einem scharfen Knick mit wenigen Zellen.
+
+<a id="glossary-aspect_ratio"></a>
+## Seitenverhältnis
+
+_Wie viel länger eine Zelle ist, als sie dünn ist_
+
+Ein Würfel hat das Seitenverhältnis 1. Lange, dünne Zellen sind in Ordnung, wo die Strömung an ihnen entlangläuft, etwa in einer Grenzschicht, bremsen den Solver aber anderswo. Ein Netz mit einem Seitenverhältnis über 1000 besteht checkMesh nicht. In einem zweidimensionalen Fall zählen nur die zwei gelösten Richtungen.
+
+Es ändert sich mit den [Zellanzahlen](#glossary-cell_count) und der [Gradierung](#glossary-grading) des Blocks.
 
 <a id="glossary-simple_edge_grading"></a>
 ## simpleGrading und edgeGrading

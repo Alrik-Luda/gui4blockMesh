@@ -11,8 +11,8 @@ use std::collections::BTreeSet;
 
 use glam::DVec3;
 use mesh_model::{
-    BlockId, BlockMeshModel, FaceId, GradingEntry, HEX_EDGE_CORNERS, LineId, ModelCommand,
-    VertexId, hex_face_loops,
+    BlockId, BlockMeshModel, FaceId, HEX_EDGE_CORNERS, LineId, ModelCommand, VertexId,
+    hex_face_loops,
 };
 
 use super::transform::commands_to_move;
@@ -54,19 +54,6 @@ pub struct Family {
     pub down: Related,
     /// Part of (up), and for a block its neighbours (blocks sharing a face).
     pub up: Related,
-}
-
-/// The cells along an edge, as the first block that has the edge holds them.
-#[derive(Clone, Debug, PartialEq)]
-pub struct EdgeMesh {
-    /// The block.
-    pub block: BlockId,
-    /// Its direction the edge runs in (0 to 2: x1 to x3).
-    pub direction: usize,
-    /// Cells along the edge.
-    pub cells: u32,
-    /// The edge's grading, seen from the block's direction.
-    pub grading: GradingEntry,
 }
 
 /// The block edges `(a, b)` (corner indices) of `corners` that join points `p` and `q`.
@@ -221,21 +208,6 @@ pub fn family_of(model: &BlockMeshModel, subject: Subject) -> Family {
     }
 }
 
-/// The cells and grading along edge `id`, from the first block that has it.
-pub fn edge_mesh(model: &BlockMeshModel, id: LineId) -> Option<EdgeMesh> {
-    let line = model.line(id)?;
-    model.iter_blocks().find_map(|(block_id, block)| {
-        let edge = *block_edges_joining(&block.vertices, line.start, line.end).first()?;
-        let direction = edge / 4;
-        Some(EdgeMesh {
-            block: block_id,
-            direction,
-            cells: block.cells[direction],
-            grading: block.grading.edge_entries()[edge].clone(),
-        })
-    })
-}
-
 /// The position of point `id`.
 fn position(model: &BlockMeshModel, id: VertexId) -> Option<DVec3> {
     model.vertex(id).map(|v| v.world_position)
@@ -255,34 +227,6 @@ pub fn block_lengths(model: &BlockMeshModel, id: BlockId) -> Option<[f64; 3]> {
         *length = sum / 4.0;
     }
     Some(lengths)
-}
-
-/// The commands that move point `id` to `to` (metres).
-pub fn commands_to_place_point(
-    model: &BlockMeshModel,
-    id: VertexId,
-    to: DVec3,
-) -> Vec<ModelCommand> {
-    let Some(at) = position(model, id) else {
-        return Vec::new();
-    };
-    commands_to_move(model, &BTreeSet::from([id]), to - at)
-}
-
-/// The commands that move block `id` as a whole so that its point 0 lands on `to`.
-pub fn commands_to_place_block(
-    model: &BlockMeshModel,
-    id: BlockId,
-    to: DVec3,
-) -> Vec<ModelCommand> {
-    let Some(block) = model.block(id) else {
-        return Vec::new();
-    };
-    let Some(at) = position(model, block.vertices[0]) else {
-        return Vec::new();
-    };
-    let corners: BTreeSet<VertexId> = block.vertices.iter().copied().collect();
-    commands_to_move(model, &corners, to - at)
 }
 
 /// The commands that make block `id` `length` metres long along `direction`: each of the
@@ -374,14 +318,11 @@ mod tests {
     }
 
     #[test]
-    fn an_edge_knows_its_cells_and_grading() {
+    fn an_edge_knows_its_points_faces_and_blocks() {
         let model = two_blocks();
         let line = model
             .find_line_between(point(&model, 1), point(&model, 2))
             .unwrap();
-        let mesh = edge_mesh(&model, line).unwrap();
-        assert_eq!((mesh.direction, mesh.cells), (0, 5));
-        assert_eq!(mesh.grading, GradingEntry::Single(2.0));
         let family = family_of(&model, Subject::Line(line));
         assert_eq!(family.down.points.len(), 2);
         assert_eq!(family.up.blocks.len(), 1);
@@ -389,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn a_typed_length_and_position_size_and_place_a_block() {
+    fn a_typed_length_sizes_a_block() {
         let mut model = two_blocks();
         let (first, _) = model.iter_blocks().next().unwrap();
         assert_eq!(block_lengths(&model, first), Some([1.0, 1.0, 1.0]));
@@ -400,13 +341,6 @@ mod tests {
         assert!(
             (lengths[0] - 1.0).abs() < 1e-12,
             "x1 untouched: {lengths:?}"
-        );
-        let commands = commands_to_place_block(&model, first, DVec3::new(0.0, 0.0, -1.0));
-        run(&mut model, commands);
-        let p0 = model.block(first).unwrap().vertices[0];
-        assert_eq!(
-            model.vertex(p0).unwrap().world_position,
-            DVec3::new(0.0, 0.0, -1.0)
         );
     }
 }

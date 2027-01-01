@@ -80,12 +80,6 @@ tip: Zwei Richtungen dieses Blocks sind verbunden und brauchen dieselbe Gradieru
 Wie bei Zellanzahlen müssen über die Nachbarblöcke verbundene Kanten gleich gradiert sein.
 Geben Sie beiden Richtungen dieselbe Gradierung.
 
-## extrusion_changed
-tip: Die Extrusion hat sich seitdem geändert, also lässt sich ihre Tiefe nicht mehr setzen
-
-Das Feld Tiefe wirkt nur direkt nach [[help::command::create::EXTRUDE]]. Verschieben Sie
-stattdessen die äußeren Flächen mit dem Verschiebewerkzeug.
-
 ## select_one_block
 tip: Block bearbeiten wirkt auf genau einen Block
 

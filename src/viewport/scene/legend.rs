@@ -4,6 +4,7 @@
 //! faces and, in X-ray, the internal faces.
 
 use crate::ui::help::HelpHover;
+use crate::ui::widgets::remark;
 use diagnostics::Severity;
 
 use super::faces::FaceRole;
@@ -113,131 +114,31 @@ impl ModelScene {
             .collect()
     }
 
+    /// The legend for the current options.
+    pub fn legend(&self, options: &ViewOptions) -> Legend {
+        Legend {
+            regions: self.region_rows(options),
+            rows: self.legend_rows(options),
+            groups: self.group_names(),
+            colours_by_region: options.colours_by_region,
+        }
+    }
+
     /// The legend rows for the current options; empty when no faces are drawn.
     pub fn legend_rows(&self, options: &ViewOptions) -> Vec<LegendRow> {
         if !options.mode.draws_faces() || self.faces.is_empty() {
             return Vec::new();
         }
         let count = |role: &FaceRole| self.faces.iter().filter(|f| f.role == *role).count();
-        let patch_row = |index: usize, depth: u8| {
-            let patch = &self.patches[index];
-            LegendRow {
-                colours: vec![patch_colour(index)],
-                label: patch.name.clone(),
-                detail: {
-                    let has_couples = !patch.non_conformal_partners.is_empty();
-                    let message_id = match (&patch.partner, has_couples) {
-                        (None, false) => status::legend::PATCH,
-                        (Some(_), false) => status::legend::PATCH_WITH_PARTNER,
-                        (None, true) => status::legend::PATCH_NON_CONFORMAL,
-                        (Some(_), true) => status::legend::PATCH_WITH_PARTNER_NON_CONFORMAL,
-                    };
-                    let mut message = Message::new(message_id)
-                        .with("patch_type", &patch.type_word)
-                        .with_text(
-                            "faces",
-                            Message::new(report::count::FACES).with("n", patch.n_faces),
-                        );
-                    if let Some(partner) = &patch.partner {
-                        message = message.with("partner", partner);
-                    }
-                    if has_couples {
-                        message = message.with_text(
-                            "couples",
-                            text_src::joined_names(
-                                &patch.non_conformal_partners,
-                                report::common::LIST_COMMA,
-                            )
-                            .expect("not empty"),
-                        );
-                    }
-                    message.resolve()
-                },
-                is_warning: false,
-                is_patch: true,
-                role: FaceRole::Patch(index),
-                depth,
-            }
-        };
-        let shown: Vec<usize> = (0..self.patches.len())
-            .filter(|i| self.patches[*i].n_faces > 0)
-            .collect();
-        let mut groups: Vec<&str> = Vec::new();
-        for index in &shown {
-            for group in &self.patches[*index].groups {
-                if !groups.contains(&group.as_str()) {
-                    groups.push(group);
-                }
-            }
-        }
-        let mut rows: Vec<LegendRow> = Vec::new();
-        for group in groups {
-            let members: Vec<usize> = shown
-                .iter()
-                .copied()
-                .filter(|i| self.patches[*i].groups.iter().any(|g| g == group))
-                .collect();
-            let n_faces: usize = members.iter().map(|i| self.patches[*i].n_faces).sum();
-            rows.push(LegendRow {
-                colours: members.iter().take(2).map(|i| patch_colour(*i)).collect(),
-                label: group.to_string(),
-                detail: Message::new(status::legend::GROUP)
-                    .with_text(
-                        "patches",
-                        Message::new(report::count::PATCHES).with("n", members.len()),
-                    )
-                    .with_text(
-                        "faces",
-                        Message::new(report::count::FACES).with("n", n_faces),
-                    )
-                    .resolve(),
-                is_warning: false,
-                is_patch: true,
-                role: FaceRole::Group(group.to_string()),
-                depth: 0,
-            });
-            rows.extend(members.iter().map(|i| patch_row(*i, 1)));
-        }
-        rows.extend(
-            shown
-                .iter()
-                .filter(|i| self.patches[**i].groups.is_empty())
-                .map(|i| patch_row(*i, 0)),
-        );
-        // The default patch is always listed, even without faces, so it is always there to edit.
-        let n_default = count(&FaceRole::DefaultPatch);
-        {
-            let (name, type_word) = self
-                .default_patch
-                .clone()
-                .unwrap_or_else(|| ("defaultFaces".to_string(), "empty".to_string()));
-            rows.push(LegendRow {
-                colours: vec![DEFAULT_PATCH_COLOUR],
-                label: name,
-                detail: Message::new(status::legend::DEFAULT_PATCH)
-                    .with("patch_type", &type_word)
-                    .with_text(
-                        "faces",
-                        Message::new(report::count::FACES).with("n", n_default),
-                    )
-                    .resolve(),
-                // Faces going to blockMesh's `empty` defaultFaces need attention; none do not.
-                is_warning: self.default_patch.is_none() && n_default > 0,
-                is_patch: false,
-                role: FaceRole::DefaultPatch,
-                depth: 0,
-            });
-        }
+        let mut rows = self.patch_rows();
+        rows.push(self.default_patch_row(count(&FaceRole::DefaultPatch)));
         let n_loose = count(&FaceRole::Loose);
         if n_loose > 0 {
             rows.push(LegendRow {
                 colours: vec![LOOSE_FACE_COLOUR],
                 label: text_src::label(labels::legend::LOOSE).to_string(),
                 detail: Message::new(status::legend::LOOSE)
-                    .with_text(
-                        "faces",
-                        Message::new(report::count::FACES).with("n", n_loose),
-                    )
+                    .with_text("faces", faces_text(n_loose))
                     .resolve(),
                 is_warning: false,
                 is_patch: false,
@@ -259,6 +160,115 @@ impl ModelScene {
         }
         rows
     }
+
+    /// The rows of the patches with faces: each group with its patches, then those in none.
+    fn patch_rows(&self) -> Vec<LegendRow> {
+        let shown: Vec<usize> = (0..self.patches.len())
+            .filter(|i| self.patches[*i].n_faces > 0)
+            .collect();
+        let mut groups: Vec<&String> = Vec::new();
+        for group in shown.iter().flat_map(|i| &self.patches[*i].groups) {
+            if !groups.contains(&group) {
+                groups.push(group);
+            }
+        }
+        let mut rows: Vec<LegendRow> = Vec::new();
+        for group in groups {
+            let members: Vec<usize> = (shown.iter().copied())
+                .filter(|i| self.patches[*i].groups.contains(group))
+                .collect();
+            let n_faces: usize = members.iter().map(|i| self.patches[*i].n_faces).sum();
+            let patches = Message::new(report::count::PATCHES).with("n", members.len());
+            rows.push(LegendRow {
+                colours: members.iter().take(2).map(|i| patch_colour(*i)).collect(),
+                label: group.clone(),
+                detail: Message::new(status::legend::GROUP)
+                    .with_text("patches", patches)
+                    .with_text("faces", faces_text(n_faces))
+                    .resolve(),
+                is_warning: false,
+                is_patch: true,
+                role: FaceRole::Group(group.clone()),
+                depth: 0,
+            });
+            rows.extend(members.iter().map(|i| self.patch_row(*i, 1)));
+        }
+        let ungrouped = shown.iter().filter(|i| self.patches[**i].groups.is_empty());
+        rows.extend(ungrouped.map(|i| self.patch_row(*i, 0)));
+        rows
+    }
+
+    /// The row of patch `index`, `depth` steps in: its type, its faces and its partners.
+    fn patch_row(&self, index: usize, depth: u8) -> LegendRow {
+        let patch = &self.patches[index];
+        let couples =
+            text_src::joined_names(&patch.non_conformal_partners, report::common::LIST_COMMA);
+        let message_id = match (&patch.partner, &couples) {
+            (None, None) => status::legend::PATCH,
+            (Some(_), None) => status::legend::PATCH_WITH_PARTNER,
+            (None, Some(_)) => status::legend::PATCH_NON_CONFORMAL,
+            (Some(_), Some(_)) => status::legend::PATCH_WITH_PARTNER_NON_CONFORMAL,
+        };
+        let mut detail = Message::new(message_id)
+            .with("patch_type", &patch.type_word)
+            .with_text("faces", faces_text(patch.n_faces));
+        if let Some(partner) = &patch.partner {
+            detail = detail.with("partner", partner);
+        }
+        if let Some(couples) = couples {
+            detail = detail.with_text("couples", couples);
+        }
+        LegendRow {
+            colours: vec![patch_colour(index)],
+            label: patch.name.clone(),
+            detail: detail.resolve(),
+            is_warning: false,
+            is_patch: true,
+            role: FaceRole::Patch(index),
+            depth,
+        }
+    }
+
+    /// The row of the default patch with its `n_faces`: always listed, even without faces, so
+    /// that it is always there to edit.
+    fn default_patch_row(&self, n_faces: usize) -> LegendRow {
+        let (name, type_word) = self
+            .default_patch
+            .clone()
+            .unwrap_or_else(|| ("defaultFaces".to_string(), "empty".to_string()));
+        LegendRow {
+            colours: vec![DEFAULT_PATCH_COLOUR],
+            label: name,
+            detail: Message::new(status::legend::DEFAULT_PATCH)
+                .with("patch_type", &type_word)
+                .with_text("faces", faces_text(n_faces))
+                .resolve(),
+            // Faces going to blockMesh's `empty` defaultFaces need attention; none do not.
+            is_warning: self.default_patch.is_none() && n_faces > 0,
+            is_patch: false,
+            role: FaceRole::DefaultPatch,
+            depth: 0,
+        }
+    }
+}
+
+/// What the legend lists.
+pub struct Legend {
+    /// The regions, the default region among them.
+    regions: Vec<RegionRow>,
+    /// The patches and the other kinds of faces.
+    rows: Vec<LegendRow>,
+    /// The groups there are, to put a patch into.
+    groups: Vec<String>,
+    /// True while the faces are coloured by region.
+    colours_by_region: bool,
+}
+
+impl Legend {
+    /// True if there is nothing to list.
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty() && self.regions.is_empty()
+    }
 }
 
 /// Draws the legend at the top of the information side of the viewport and returns what was
@@ -268,140 +278,13 @@ pub fn show_legend(
     ctx: &egui::Context,
     dock: Option<&mut egui::Ui>,
     overlay: Option<&mut OverlayLayout>,
-    region_rows: &[RegionRow],
-    rows: &[LegendRow],
-    groups: &[String],
-    colours_by_region: bool,
+    legend: &Legend,
 ) -> Option<LegendEvent> {
-    if rows.is_empty() && region_rows.is_empty() {
+    if legend.is_empty() {
         return None;
     }
     let id = egui::Id::new("patch_legend");
-    let mut clicked = None;
-    let mut draw = |ui: &mut egui::Ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        // Selectable labels would take the click for text selection, so a click on a
-        // patch name would not select its faces.
-        ui.style_mut().interaction.selectable_labels = false;
-        let warning_colour = severity_colour(ui.visuals(), Severity::Warning);
-        if !region_rows.is_empty() {
-            let heading = if colours_by_region {
-                text_src::label(labels::legend::REGIONS_COLOURING_FACES_F3)
-            } else {
-                text_src::label(labels::legend::REGIONS_F3_COLOURS_FACES_BY)
-            };
-            ui.label(egui::RichText::new(heading).small().weak());
-            for row in region_rows {
-                let response = ui
-                    .horizontal(|ui| {
-                        draw_swatch(ui, &[row.colour], false);
-                        ui.label(egui::RichText::new(&row.label).small().strong());
-                        ui.label(egui::RichText::new(&row.detail).small().weak());
-                    })
-                    .response
-                    .interact(egui::Sense::click());
-                if response.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    if clicked.is_none() {
-                        clicked = Some(LegendEvent::HoverRegion(row.region.clone()));
-                    }
-                }
-                if response.help(help::legend::SELECT_REGION).clicked() {
-                    clicked = Some(LegendEvent::SelectRegion(row.region.clone()));
-                }
-            }
-            ui.separator();
-            let heading = if colours_by_region {
-                text_src::label(labels::legend::PATCHES_F3_COLOURS_FACES_BY)
-            } else {
-                text_src::label(labels::legend::PATCHES_COLOURING_FACES_F3)
-            };
-            ui.label(egui::RichText::new(heading).small().weak());
-        }
-        let (shown, n_hidden) = rows_to_show(rows);
-        let mut show_row = |ui: &mut egui::Ui, row: &LegendRow| {
-            let response = ui
-                .horizontal(|ui| {
-                    ui.add_space(14.0 * f32::from(row.depth));
-                    draw_swatch(ui, &row.colours, row.role == FaceRole::Loose);
-                    let label = egui::RichText::new(&row.label).small();
-                    ui.label(if row.is_warning {
-                        label.color(warning_colour)
-                    } else {
-                        label.strong()
-                    });
-                    ui.label(egui::RichText::new(&row.detail).small().weak());
-                })
-                .response
-                .interact(egui::Sense::click());
-            if response.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            let response = response.help(help::legend::SELECT_PATCH_FACES);
-            if response.clicked() {
-                clicked = Some(LegendEvent::Select(row.role.clone()));
-            }
-            response.context_menu(|ui| {
-                if ui
-                    .button(text_src::label(labels::legend::SELECT_FACES))
-                    .clicked()
-                {
-                    clicked = Some(LegendEvent::Select(row.role.clone()));
-                }
-                match row.role {
-                    FaceRole::Patch(_) => {
-                        if ui
-                            .button(text_src::label(labels::legend::EDIT_PATCH))
-                            .clicked()
-                        {
-                            clicked = Some(LegendEvent::Edit(row.role.clone()));
-                        }
-                        ui.menu_button(text_src::label(labels::common::ASSIGN_GROUP), |ui| {
-                            if let Some(group) = group_menu_items(ui, groups) {
-                                clicked = Some(LegendEvent::AssignGroup(row.role.clone(), group));
-                            }
-                        });
-                        if ui
-                            .button(text_src::label(labels::common::NEW_GROUP))
-                            .clicked()
-                        {
-                            clicked = Some(LegendEvent::NewGroup(row.role.clone()));
-                        }
-                        if ui
-                            .button(text_src::label(labels::legend::DELETE_PATCH))
-                            .clicked()
-                        {
-                            clicked = Some(LegendEvent::Delete(row.role.clone()));
-                        }
-                    }
-                    FaceRole::DefaultPatch => {
-                        if ui
-                            .button(text_src::label(labels::legend::EDIT_DEFAULT_PATCH))
-                            .clicked()
-                        {
-                            clicked = Some(LegendEvent::Edit(row.role.clone()));
-                        }
-                    }
-                    FaceRole::Internal | FaceRole::Loose | FaceRole::Group(_) => {}
-                }
-            });
-        };
-        for row in shown.iter().filter(|r| r.is_patch) {
-            show_row(ui, row);
-        }
-        if n_hidden > 0 {
-            let text = Message::new(status::legend::MORE_PATCHES)
-                .with_text(
-                    "patches",
-                    Message::new(report::count::MORE_PATCHES).with("n", n_hidden),
-                )
-                .resolve();
-            ui.label(egui::RichText::new(text).small().weak());
-        }
-        for row in shown.iter().filter(|r| !r.is_patch) {
-            show_row(ui, row);
-        }
-    };
+    let mut event = None;
     match dock {
         // In the side panel: the same rows at the panel's text size, not the small print of
         // an overlay.
@@ -414,7 +297,7 @@ pub fn show_legend(
                         .text_styles
                         .insert(egui::TextStyle::Small, body);
                 }
-                draw(ui);
+                event = show_all_rows(ui, legend);
             });
         }
         None => {
@@ -423,11 +306,139 @@ pub fn show_legend(
                 crate::ui::help::window_area(ui, text_src::help::legend::WINDOW);
                 egui::Frame::popup(ui.style())
                     .multiply_with_opacity(0.9)
-                    .show(ui, |ui| draw(ui));
+                    .show(ui, |ui| event = show_all_rows(ui, legend));
             });
         }
     }
-    clicked
+    event
+}
+
+/// The rows of the legend: the regions if there are any, the patches, then the rest.
+fn show_all_rows(ui: &mut egui::Ui, legend: &Legend) -> Option<LegendEvent> {
+    ui.spacing_mut().item_spacing.y = 2.0;
+    // Selectable labels would take the click for text selection, so a click on a patch name
+    // would not select its faces.
+    ui.style_mut().interaction.selectable_labels = false;
+    let mut event = None;
+    if !legend.regions.is_empty() {
+        event = show_region_rows(ui, &legend.regions, legend.colours_by_region);
+    }
+    let (shown, n_hidden) = rows_to_show(&legend.rows);
+    for row in shown.iter().filter(|r| r.is_patch) {
+        event = show_legend_row(ui, row, &legend.groups).or(event);
+    }
+    if n_hidden > 0 {
+        let patches = Message::new(report::count::MORE_PATCHES).with("n", n_hidden);
+        let more = Message::new(status::legend::MORE_PATCHES).with_text("patches", patches);
+        remark(ui, more.resolve());
+    }
+    for row in shown.iter().filter(|r| !r.is_patch) {
+        event = show_legend_row(ui, row, &legend.groups).or(event);
+    }
+    event
+}
+
+/// The rows of the regions, between headings that say what the faces are coloured by.
+fn show_region_rows(
+    ui: &mut egui::Ui,
+    regions: &[RegionRow],
+    colours_by_region: bool,
+) -> Option<LegendEvent> {
+    let mut event = None;
+    let (heading, next_heading) = if colours_by_region {
+        (
+            labels::legend::REGIONS_COLOURING_FACES_F3,
+            labels::legend::PATCHES_F3_COLOURS_FACES_BY,
+        )
+    } else {
+        (
+            labels::legend::REGIONS_F3_COLOURS_FACES_BY,
+            labels::legend::PATCHES_COLOURING_FACES_F3,
+        )
+    };
+    remark(ui, text_src::label(heading));
+    for row in regions {
+        let response = ui
+            .horizontal(|ui| {
+                draw_swatch(ui, &[row.colour], false);
+                ui.label(egui::RichText::new(&row.label).small().strong());
+                remark(ui, &row.detail);
+            })
+            .response
+            .interact(egui::Sense::click());
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            event = event.or_else(|| Some(LegendEvent::HoverRegion(row.region.clone())));
+        }
+        if response.help(help::legend::SELECT_REGION).clicked() {
+            event = Some(LegendEvent::SelectRegion(row.region.clone()));
+        }
+    }
+    ui.separator();
+    remark(ui, text_src::label(next_heading));
+    event
+}
+
+/// One row: a click selects its faces, a right-click opens its menu.
+fn show_legend_row(ui: &mut egui::Ui, row: &LegendRow, groups: &[String]) -> Option<LegendEvent> {
+    let warning_colour = severity_colour(ui.visuals(), Severity::Warning);
+    let response = ui
+        .horizontal(|ui| {
+            ui.add_space(14.0 * f32::from(row.depth));
+            draw_swatch(ui, &row.colours, row.role == FaceRole::Loose);
+            let label = egui::RichText::new(&row.label).small();
+            ui.label(if row.is_warning {
+                label.color(warning_colour)
+            } else {
+                label.strong()
+            });
+            remark(ui, &row.detail);
+        })
+        .response
+        .interact(egui::Sense::click());
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let response = response.help(help::legend::SELECT_PATCH_FACES);
+    let mut event = response
+        .clicked()
+        .then(|| LegendEvent::Select(row.role.clone()));
+    response.context_menu(|ui| event = show_row_menu(ui, &row.role, groups).or(event.take()));
+    event
+}
+
+/// The menu of a row: select its faces, and for a patch edit, group or delete it.
+fn show_row_menu(ui: &mut egui::Ui, role: &FaceRole, groups: &[String]) -> Option<LegendEvent> {
+    let mut event = None;
+    let mut item = |ui: &mut egui::Ui, name, of: fn(FaceRole) -> LegendEvent| {
+        if ui.button(text_src::label(name)).clicked() {
+            event = Some(of(role.clone()));
+        }
+    };
+    item(ui, labels::legend::SELECT_FACES, LegendEvent::Select);
+    let mut assigned = None;
+    match role {
+        FaceRole::Patch(_) => {
+            item(ui, labels::legend::EDIT_PATCH, LegendEvent::Edit);
+            ui.menu_button(text_src::label(labels::common::ASSIGN_GROUP), |ui| {
+                assigned = group_menu_items(ui, groups);
+            });
+            item(ui, labels::common::NEW_GROUP, LegendEvent::NewGroup);
+            item(ui, labels::legend::DELETE_PATCH, LegendEvent::Delete);
+        }
+        FaceRole::DefaultPatch => {
+            item(ui, labels::legend::EDIT_DEFAULT_PATCH, LegendEvent::Edit);
+        }
+        FaceRole::Internal | FaceRole::Loose | FaceRole::Group(_) => {}
+    }
+    assigned
+        .map(|group| LegendEvent::AssignGroup(role.clone(), group))
+        .or(event)
+}
+
+/// "3 faces", for a message about them.
+fn faces_text(n: usize) -> Message<ReportId> {
+    Message::new(report::count::FACES).with("n", n)
 }
 
 /// A counted phrase such as "3 faces", resolved for a legend row.

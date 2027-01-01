@@ -9,6 +9,9 @@ use mesh_model::{Block, BlockMeshModel};
 
 use super::replicate::reordered_block;
 
+/// Scores closer than this are the same.
+const SAME_SCORE: f64 = 1e-9;
+
 /// The place of corner `i` of a hex on the unit cube, in blockMesh's corner order.
 const CORNER_PLACES: [[i8; 3]; 8] = [
     [0, 0, 0],
@@ -121,10 +124,19 @@ pub fn reoriented(
         2.0 * along(0).dot(x1_target.normalize_or_zero())
             + along(1).dot(x2_target.normalize_or_zero())
     };
-    let best = CubeSymmetry::all()
-        .into_iter()
+    // Halfway between two ways round the first counts, whatever the last digits say.
+    let mut fitting = (CubeSymmetry::all().into_iter())
         .filter(|s| s.is_mirror() == wants_mirror)
-        .max_by(|a, b| score(a).total_cmp(&score(b)))?;
+        .map(|s| (score(&s), s));
+    let first = fitting.next()?;
+    let is_better = |score: f64, best: f64| score > best + SAME_SCORE;
+    let (_, best) = fitting.fold(first, |best, next| {
+        if is_better(next.0, best.0) {
+            next
+        } else {
+            best
+        }
+    });
     let order = best.corner_order();
     (order != [0, 1, 2, 3, 4, 5, 6, 7]).then(|| reordered_block(block, order))
 }

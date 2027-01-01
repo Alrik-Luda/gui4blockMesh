@@ -43,3 +43,11 @@ tip: gui4blockMesh schließen
 Schließt gui4blockMesh. Wie bei [[help::command::file::CLOSE]] werden nicht exportierte
 Änderungen zuerst automatisch gesichert und beim nächsten Öffnen des Dictionarys wieder
 angeboten.
+
+## import_geometry
+tip: Eine STEP-, STL- oder OBJ-Datei lesen und zur Geometrie hinzufügen
+
+Fragt nach einer STEP-, STL- oder OBJ-Datei und öffnet
+[[help::geometry::IMPORT_WINDOW|Geometrie importieren]]; das fügt sie der
+[[help::glossary::GEOMETRY|Geometrie]] des Dictionarys hinzu, um Kanten darauf zu projizieren und
+darauf zu fangen.

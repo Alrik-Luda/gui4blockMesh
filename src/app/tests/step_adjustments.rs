@@ -2,7 +2,7 @@
 //! earlier steps changed, elements that were cut, and the file.
 
 use super::step_builds::assert_travels;
-use super::step_moves::{pick_block, type_in_tool};
+use super::step_moves::pick_block;
 use super::step_tree::{
     active, app_with_tree, assert_steps_give_the_model, corners_of, draw_box, exported, extrude,
     reopened, says, type_coordinate,
@@ -13,14 +13,16 @@ use crate::app::edge_shape_fields::{EdgePlace, ShapeFields};
 use crate::app::element_section::Edit;
 use crate::app::step_tree::Typed;
 use crate::editing::edge_shapes::{ShapeKind, edge_shape};
-use crate::editing::step_adjustments::Adjustment;
+use crate::editing::step_adjustments::{Adjustment, CellSettings};
 use crate::editing::steps::{Origin, StepAction, StepOutcome, StepValue};
 use crate::input::shortcuts::EdgeShapeChoice;
+use crate::input::shortcuts::InputAction;
+use crate::selection::ElementKind;
 use crate::selection::{ControlPoint, element_key};
 use mesh_model::{GradingEntry, LineShape, VertexId};
 
 fn adjustment(app: &ViewportApp, index: usize) -> Adjustment {
-    match &app.history.steps().steps()[index].action {
+    match &app.history.edits.steps().steps()[index].action {
         StepAction::Adjust(adjustment) => adjustment.as_ref().clone(),
         other => panic!("{other:?}"),
     }
@@ -34,7 +36,7 @@ fn change(app: &mut ViewportApp, index: usize, change: impl FnOnce(&mut Adjustme
 }
 
 fn n_steps(app: &ViewportApp) -> usize {
-    app.history.steps().steps().len()
+    app.history.edits.steps().steps().len()
 }
 
 fn shape(app: &ViewportApp, a: VertexId, b: VertexId) -> LineShape {
@@ -83,7 +85,7 @@ fn edit_block(
 ) {
     pick_block(app, index);
     app.open_block_window();
-    edit(app.block_window.as_mut().unwrap());
+    edit(app.windows.block.as_mut().unwrap());
     app.apply_block_window();
 }
 
@@ -98,7 +100,10 @@ fn an_arc_follows_its_edge_and_is_made_again_where_it_is_by_then() {
     assert_eq!(app.step_tree.open, Some(10));
     let first = arc_point(&app, b[4], b[5]);
     assert!(first.y < 0.0 && first.z > 1.0, "{first}");
-    assert_eq!(app.history.steps().origins()[10], [Origin::Step(9)].into());
+    assert_eq!(
+        app.history.edits.steps().origins()[10],
+        [Origin::Step(9)].into()
+    );
 
     // Its point is typed in Edit edge: a step of its own, and typed again the same one.
     let typed = |app: &mut ViewportApp, to: DVec3| {
@@ -110,14 +115,17 @@ fn an_arc_follows_its_edge_and_is_made_again_where_it_is_by_then() {
             side: DVec3::Z,
         };
         let factor = app.metres_per_unit();
-        let window = app.edge_window.as_mut().unwrap();
+        let window = app.windows.edge.as_mut().unwrap();
         window.shape = ShapeFields::of(&place, &LineShape::ArcThroughPoint(to), factor);
         app.apply_edge_window();
     };
     typed(&mut app, DVec3::new(0.5, -0.25, 1.0));
     typed(&mut app, DVec3::new(0.5, -0.5, 1.0));
     assert_eq!(n_steps(&app), 12, "{:?}", app.notice_text());
-    assert_eq!(app.history.steps().origins()[11], [Origin::Step(10)].into());
+    assert_eq!(
+        app.history.edits.steps().origins()[11],
+        [Origin::Step(10)].into()
+    );
     assert_steps_give_the_model(&app);
 
     // The box is made elsewhere, and higher: both shapes go along.
@@ -148,16 +156,15 @@ fn a_curve_turns_with_a_block_that_was_turned_before_it() {
     draw_box(&mut app);
     let b = corners_of(&app, 9);
     pick_block(&mut app, 9);
-    type_in_tool(&mut app, MouseTool::Rotate, 2, "0.001");
-    app.mouse_tool = MouseTool::Select;
+    app.type_in_tool(MouseTool::Rotate, 2, "0.001");
+    app.pick.mouse_tool = MouseTool::Select;
     // An upright edge, along the axis of the turn.
     give_shape(&ctx, &mut app, &[(b[0], b[4])], EdgeShapeChoice::Arc);
     let key = ControlPoint::new(b[0], b[4], 0);
-    app.selection.replace_control_points(&[key]);
+    app.pick.selection.replace_control_points(&[key]);
     app.move_selection_by(
         DVec3::new(-0.1, -0.1, 0.0),
         crate::app::transform::Placement::Dragged,
-        crate::editing::relations::ConflictPolicy::Refuse,
     );
     assert_eq!(n_steps(&app), 13, "{:?}", app.notice_text());
     let centre = DVec3::new(0.5, 0.5, 0.5);
@@ -195,7 +202,8 @@ fn a_cut_edge_takes_a_straight_shape_but_no_curve() {
     edit_block(&mut app, 9, |window| window.counts = [12, 10, 10]);
     assert_eq!((n_steps(&app), active(&app).len()), (14, 13));
     app.suppress_step(10, false);
-    let outcome = |app: &ViewportApp, i: usize| app.history.steps().steps()[i].outcome.clone();
+    let outcome =
+        |app: &ViewportApp, i: usize| app.history.edits.steps().steps()[i].outcome.clone();
     assert!(matches!(outcome(&app, 11), StepOutcome::Missing(_)));
     assert_eq!(outcome(&app, 12), StepOutcome::Active);
     assert!(
@@ -224,7 +232,8 @@ fn points_of_a_curve_are_added_taken_out_copied_and_flipped() {
     assert!(app.take_point_edit((b[4], b[5]), PointEdit::Insert(3)));
     assert!(app.take_point_edit((b[4], b[5]), PointEdit::Remove(0)));
     assert_eq!((n_steps(&app), n_points(&app)), (13, 3));
-    app.selection
+    app.pick
+        .selection
         .replace_control_points(&[0, 2].map(|i| ControlPoint::new(b[4], b[5], i)));
     app.handle_action(InputAction::DeleteSelection, &ctx);
     assert_eq!(
@@ -265,7 +274,7 @@ fn points_of_a_curve_are_added_taken_out_copied_and_flipped() {
         _ => unreachable!(),
     });
     assert!(matches!(
-        app.history.steps().steps()[11].outcome,
+        app.history.edits.steps().steps()[11].outcome,
         StepOutcome::Refused(_)
     ));
 }
@@ -279,7 +288,7 @@ fn edit_edge_is_up_to_three_steps_and_one_undo() {
     pick_edges(&mut app, &[(b[0], b[1])]);
     app.open_edge_window();
     let (start, end) = {
-        let window = app.edge_window.as_ref().unwrap();
+        let window = app.windows.edge.as_ref().unwrap();
         (window.start, window.end)
     };
     let place = EdgePlace {
@@ -288,7 +297,7 @@ fn edit_edge_is_up_to_three_steps_and_one_undo() {
         side: -DVec3::Y,
     };
     let factor = app.metres_per_unit();
-    let window = app.edge_window.as_mut().unwrap();
+    let window = app.windows.edge.as_mut().unwrap();
     let arc = LineShape::ArcThroughPoint(DVec3::new(0.5, -0.3, 0.0));
     window.shape = ShapeFields::of(&place, &arc, factor);
     window.copies_to_matching = true;
@@ -358,7 +367,7 @@ fn cells_keep_only_what_was_changed_and_add_up() {
     let model = &app.document().unwrap().model;
     let upper = model.iter_blocks().last().unwrap().1.vertices;
     app.open_block_window_on(upper);
-    let window = app.block_window.as_mut().unwrap();
+    let window = app.windows.block.as_mut().unwrap();
     let d = window.counts.iter().position(|n| *n == 14).unwrap();
     (window.counts[d], window.links[d]) = (20, None);
     app.apply_block_window();
@@ -428,8 +437,8 @@ fn a_file_with_other_shapes_cells_and_gradings_gets_steps_that_set_them() {
     draw_box(&mut app);
     // Copies: their cells are no step's own value.
     pick_block(&mut app, 9);
-    app.open_replicate_window(crate::app::replicate_window::ReplicateMode::Linear);
-    let window = app.replicate_window.as_mut().unwrap();
+    app.open_replicate_window(crate::input::shortcuts::ReplicateKind::Linear);
+    let window = app.windows.replicate.as_mut().unwrap();
     (window.is_one_instance, window.spacing) = (false, 5.0);
     app.apply_replicate_window();
     let b = corners_of(&app, 9);
@@ -469,7 +478,7 @@ fn a_file_with_other_shapes_cells_and_gradings_gets_steps_that_set_them() {
 #[test]
 fn a_handle_is_dragged_and_a_projection_chosen_with_the_tree_on() {
     let ctx = egui::Context::default();
-    let mut app = ViewportApp::default().with_step_tree();
+    let mut app = ViewportApp::default();
     let folder = scratch_folder("tree_handles");
     let path = folder.join("blockMeshDict");
     std::fs::copy(Path::new(FIXTURES).join("master.blockMeshDict"), &path).unwrap();
@@ -479,7 +488,7 @@ fn a_handle_is_dragged_and_a_projection_chosen_with_the_tree_on() {
         .find(|(_, l)| l.shape == LineShape::Straight)
         .map(|(_, l)| (l.start, l.end))
         .unwrap();
-    let n = app.history.steps().n_opened();
+    let n = app.history.edits.steps().n_opened();
     pick_edges(&mut app, &[(a, b)]);
     app.handle_action(InputAction::SetEdgeShape(EdgeShapeChoice::Project), &ctx);
     app.apply_project_window();
@@ -501,7 +510,7 @@ fn a_handle_is_dragged_and_a_projection_chosen_with_the_tree_on() {
     );
     assert_eq!(n_steps(&app), n + 3, "{:?}", app.notice_text());
     assert!(arc_point(&app, a, b).distance(point) > 1e-9);
-    assert_eq!(app.selection.control_points().len(), 1);
+    assert_eq!(app.pick.selection.control_points().len(), 1);
     assert_steps_give_the_model(&app);
 }
 
@@ -514,12 +523,12 @@ fn measure_doing_many_adjustments_again() {
     let mut app = app_with_tree(&ctx, "measure_adjustments");
     draw_box(&mut app);
     pick_block(&mut app, 9);
-    app.open_replicate_window(crate::app::replicate_window::ReplicateMode::Linear);
-    let window = app.replicate_window.as_mut().unwrap();
+    app.open_replicate_window(crate::input::shortcuts::ReplicateKind::Linear);
+    let window = app.windows.replicate.as_mut().unwrap();
     (window.copies, window.is_one_instance, window.spacing) = (999, false, 2.0);
     app.apply_replicate_window();
     let model = app.document().unwrap().model.clone();
-    let mut tree = app.history.steps().clone();
+    let mut tree = app.history.edits.steps().clone();
     let mut new = Vec::new();
     for (block, own) in model.iter_blocks() {
         let (a, b) = (own.vertices[4], own.vertices[5]);
@@ -555,4 +564,27 @@ fn measure_doing_many_adjustments_again() {
         "{n} of {} steps on 1000 blocks: {time:?}",
         done.steps().len()
     );
+}
+
+#[test]
+fn a_cell_step_that_sets_nothing_itself_is_read_again() {
+    let ctx = egui::Context::default();
+    let mut app = app_with_tree(&ctx, "cells_without_settings");
+    draw_box(&mut app);
+    let block = app
+        .document()
+        .unwrap()
+        .model
+        .iter_blocks()
+        .next()
+        .unwrap()
+        .0;
+    let evens_out = Adjustment::Cells {
+        block,
+        settings: CellSettings::default(),
+    };
+    assert!(app.take_adjustments(evens_out.title(), vec![evens_out]));
+    let text = exported(&mut app);
+    let back = reopened(&ctx, "cells_without_settings_again", &text);
+    assert_eq!(n_steps(&back), n_steps(&app), "{:?}", back.notice_text());
 }

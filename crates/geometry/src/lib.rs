@@ -15,7 +15,7 @@
 //! - [`project_point`], [`project_edge`] and [`project_face`] are blockMesh's projections,
 //!   so a preview shows where blockMesh will put projected points.
 //!
-//! STEP files are planned.
+//! STEP files are read by the crate `step`, which turns them into triangles.
 #![warn(missing_docs)]
 
 mod index;
@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 
 pub use index::{FEATURE_ANGLE_DEG, NearestHit, RayHit, SurfaceIndex, nearest_on_triangle};
 pub use nearest::SurfaceHit;
-pub use obj::read_obj;
+pub use obj::{ObjPart, obj_text, read_obj};
 pub use projection::{
     nearest_on_surfaces, point_search_distance_squared, project_edge, project_face, project_point,
 };

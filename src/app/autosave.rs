@@ -29,60 +29,68 @@ impl ViewportApp {
         let Some(document) = &self.document else {
             return;
         };
-        let problem = if self.history.is_modified() {
-            self.session.write_autosave(
+        let problem = if self.history.edits.is_modified() {
+            self.settings.session.write_autosave(
                 &document.path,
                 &document.fingerprint,
                 &document.model,
-                self.history.steps(),
+                self.history.edits.steps(),
             )
         } else {
-            self.session.discard_autosave(&document.path)
+            self.settings.session.discard_autosave(&document.path)
         };
         self.settle_save(report::program::AUTOSAVE_NOT_SAVED, problem);
-        self.autosave_due_at = None;
+        self.files.autosave_due_at = None;
     }
 
     /// Writes the autosave when it is due: every `autosave_interval_seconds` while there are
     /// unexported changes, not while an undo job runs. Asks for a repaint when it will be due,
     /// so an idle window still autosaves.
     pub(super) fn autosave_if_due(&mut self, ctx: &egui::Context) {
-        let is_pending = self.document.is_some() && self.history.is_modified() && !self.is_busy();
+        let is_pending =
+            self.document.is_some() && self.history.edits.is_modified() && !self.is_busy();
         if !is_pending {
-            if self.document.is_none() || !self.history.is_modified() {
-                self.autosave_due_at = None;
+            if self.document.is_none() || !self.history.edits.is_modified() {
+                self.files.autosave_due_at = None;
             }
             return;
         }
         let now = ctx.input(|i| i.time);
-        let interval = f64::from(self.session.settings().autosave_interval_seconds.max(1));
-        let due = *self.autosave_due_at.get_or_insert(now + interval);
+        let interval = f64::from(
+            self.settings
+                .session
+                .settings()
+                .autosave_interval_seconds
+                .max(1),
+        );
+        let due = *self.files.autosave_due_at.get_or_insert(now + interval);
         if now < due {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(due - now));
             return;
         }
         if let Some(document) = &self.document
-            && let Some(problem) = self.session.write_autosave(
+            && let Some(problem) = self.settings.session.write_autosave(
                 &document.path,
                 &document.fingerprint,
                 &document.model,
-                self.history.steps(),
+                self.history.edits.steps(),
             )
         {
-            self.notices
+            self.messages
+                .notices
                 .post(Severity::Warning, problem.message.clone());
-            self.reports.push(problem);
+            self.messages.reports.push(problem);
         }
-        self.autosave_due_at = Some(now + interval);
+        self.files.autosave_due_at = Some(now + interval);
     }
 
     /// After a successful export: the work is in the file, so its autosave goes.
     pub(super) fn discard_exported_autosave(&mut self) {
         if let Some(document) = &self.document {
-            let problem = self.session.discard_autosave(&document.path);
-            self.reports.extend(problem);
+            let problem = self.settings.session.discard_autosave(&document.path);
+            self.messages.reports.extend(problem);
         }
-        self.autosave_due_at = None;
+        self.files.autosave_due_at = None;
     }
 
     /// After a dictionary opened: looks for unexported work autosaved for it, to offer in
@@ -91,14 +99,17 @@ impl ViewportApp {
         let Some(document) = &self.document else {
             return;
         };
-        let (found, problem) = self.session.recovery(&document.path, &document.fingerprint);
-        self.reports.extend(problem);
-        self.recovery = found;
+        let (found, problem) = self
+            .settings
+            .session
+            .recovery(&document.path, &document.fingerprint);
+        self.messages.reports.extend(problem);
+        self.files.recovery = found;
     }
 
     /// Whether the recovery dialog is shown.
     pub(super) fn is_recovery_open(&self) -> bool {
-        self.recovery.is_some()
+        self.files.recovery.is_some()
     }
 
     /// The recovery dialog: unexported work was found for the dictionary just opened.
@@ -106,7 +117,7 @@ impl ViewportApp {
     /// removes the autosave. There is no third way, so the work can't be overwritten by the
     /// next autosave before the user has decided.
     pub(super) fn show_recovery_dialog(&mut self, ctx: &egui::Context) {
-        let Some(recovery) = &self.recovery else {
+        let Some(recovery) = &self.files.recovery else {
             return;
         };
         let age = describe_age(now_unix_seconds(), recovery.saved_unix_seconds);
@@ -139,14 +150,14 @@ impl ViewportApp {
                     .clicked();
             });
         });
-        if is_restored && let Some(recovery) = self.recovery.take() {
+        if is_restored && let Some(recovery) = self.files.recovery.take() {
             self.restore(recovery, &age);
-        } else if is_discarded && self.recovery.take().is_some() {
+        } else if is_discarded && self.files.recovery.take().is_some() {
             if let Some(document) = &self.document {
-                let problem = self.session.discard_autosave(&document.path);
-                self.reports.extend(problem);
+                let problem = self.settings.session.discard_autosave(&document.path);
+                self.messages.reports.extend(problem);
             }
-            self.notices.post(
+            self.messages.notices.post(
                 Severity::Note,
                 Message::new(report::program::WORK_DISCARDED).with("age", &age),
             );
@@ -159,10 +170,11 @@ impl ViewportApp {
             return;
         };
         document.model = recovery.model;
-        self.selection.clear();
-        self.history = EditHistory::new(&self.selection);
+        self.pick.selection.clear();
+        self.history.edits = EditHistory::new(&self.pick.selection);
         self.history
-            .set_limit(self.session.settings().history_limit);
+            .edits
+            .set_limit(self.settings.session.settings().history_limit);
         let mut steps = StepTree::default();
         if let Some(read) = step_comments::read(&recovery.steps, &document.model, &NoIncludes) {
             document.model = read.model;
@@ -171,10 +183,10 @@ impl ViewportApp {
         let model = document.model.clone();
         self.start_with_steps(steps, &model);
         self.step_tree = Default::default();
-        self.history.mark_unsaved();
+        self.history.edits.mark_unsaved();
         self.refresh_after_model_change();
-        self.is_fit_pending = true;
-        self.notices.post(
+        self.view.is_fit_pending = true;
+        self.messages.notices.post(
             Severity::Note,
             Message::new(report::program::WORK_RESTORED).with("age", age),
         );

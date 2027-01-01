@@ -41,6 +41,11 @@ impl Polyline {
         self.points.len() > 2
     }
 
+    /// Its whole length.
+    pub fn length(&self) -> f64 {
+        self.lengths.last().copied().unwrap_or(0.0)
+    }
+
     /// Number of straight pieces.
     pub fn n_pieces(&self) -> usize {
         self.points.len().saturating_sub(1)
@@ -56,7 +61,7 @@ impl Polyline {
         let Some((first, last)) = self.ends() else {
             return DVec3::ZERO;
         };
-        let total = self.lengths.last().copied().unwrap_or(0.0);
+        let total = self.length();
         if share <= 0.0 || total <= 0.0 {
             return first;
         }
@@ -150,11 +155,38 @@ impl CoonsPatch {
 
     /// The surface point at the shares `(u, v)`; the corners and sides are met exactly.
     pub fn point(&self, u: f64, v: f64) -> DVec3 {
+        let sides = [
+            self.bottom.at(u),
+            self.right.at(v),
+            self.top.at(u),
+            self.left.at(v),
+        ];
+        self.blend(u, v, sides)
+    }
+
+    /// The points of an even grid of `n_u` by `n_v` cells, point `(i, j)` at
+    /// `i + j * (n_u + 1)`: as [`Self::point`] gives them, much faster, as each point of a
+    /// side is looked up once.
+    pub fn grid(&self, n_u: usize, n_v: usize) -> Vec<DVec3> {
+        let along = |side: &Polyline, n: usize| -> Vec<DVec3> {
+            (0..=n).map(|i| side.at(i as f64 / n as f64)).collect()
+        };
+        let (bottom, top) = (along(&self.bottom, n_u), along(&self.top, n_u));
+        let (left, right) = (along(&self.left, n_v), along(&self.right, n_v));
+        let mut points = Vec::with_capacity((n_u + 1) * (n_v + 1));
+        for j in 0..=n_v {
+            for i in 0..=n_u {
+                let (u, v) = (i as f64 / n_u as f64, j as f64 / n_v as f64);
+                points.push(self.blend(u, v, [bottom[i], right[j], top[i], left[j]]));
+            }
+        }
+        points
+    }
+
+    /// The point at `(u, v)` between the points of the sides (bottom, right, top, left) there.
+    fn blend(&self, u: f64, v: f64, [bottom, right, top, left]: [DVec3; 4]) -> DVec3 {
         let [p00, p10, p11, p01] = self.corners;
-        (1.0 - v) * self.bottom.at(u)
-            + v * self.top.at(u)
-            + (1.0 - u) * self.left.at(v)
-            + u * self.right.at(v)
+        (1.0 - v) * bottom + v * top + (1.0 - u) * left + u * right
             - ((1.0 - u) * (1.0 - v) * p00
                 + u * (1.0 - v) * p10
                 + (1.0 - u) * v * p01
@@ -165,6 +197,20 @@ impl CoonsPatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_grid_has_the_points_the_patch_has() {
+        let [a, b, c, d] = [DVec3::ZERO, DVec3::X, DVec3::new(1.2, 1.0, 0.3), DVec3::Y];
+        let bent = Polyline::new(vec![a, DVec3::new(0.4, -0.2, 0.5), b]);
+        let straight = |a, b| Polyline::new(vec![a, b]);
+        let patch = CoonsPatch::new(bent, straight(b, c), straight(d, c), straight(a, d)).unwrap();
+        let grid = patch.grid(5, 3);
+        for j in 0..=3 {
+            for i in 0..=5 {
+                assert_eq!(grid[i + j * 6], patch.point(i as f64 / 5.0, j as f64 / 3.0));
+            }
+        }
+    }
 
     #[test]
     fn points_along_a_polyline_go_by_length_and_meet_the_ends_exactly() {

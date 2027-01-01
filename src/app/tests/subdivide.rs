@@ -1,6 +1,8 @@
 //! The Subdivide tool and Join blocks.
 
 use super::*;
+use crate::input::shortcuts::InputAction;
+use crate::selection::ElementKind;
 
 /// The fixture's visible edge from (0,0,0.01) to (0.01,0,0.01) and where its middle is on
 /// screen.
@@ -24,7 +26,7 @@ fn a_click_on_an_edge_cuts_the_block_and_join_puts_it_back() {
         10,
         vec![key_press(egui::Key::R, egui::Modifiers::COMMAND)],
     );
-    assert_eq!(app.mouse_tool, MouseTool::Subdivide);
+    assert_eq!(app.pick.mouse_tool, MouseTool::Subdivide);
     let (_, a, b) = front_top_edge(&app);
     let at = a + (b - a) * 0.3;
     run_frame_with(&ctx, &mut app, 11, vec![egui::Event::PointerMoved(at)]);
@@ -37,11 +39,12 @@ fn a_click_on_an_edge_cuts_the_block_and_join_puts_it_back() {
     click(&ctx, &mut app, 13, at);
     assert_eq!(n_blocks(&app), 2, "cut in two");
     assert_eq!(
-        app.selection.points().len(),
+        app.pick.selection.points().len(),
         4,
         "the ring's new points are selected"
     );
     let xs: Vec<f64> = app
+        .pick
         .selection
         .points()
         .iter()
@@ -55,7 +58,7 @@ fn a_click_on_an_edge_cuts_the_block_and_join_puts_it_back() {
     app.handle_action(InputAction::JoinBlocks, &ctx);
     assert_eq!(n_blocks(&app), 1, "joined again");
     assert_eq!(app.document().unwrap().model.iter_vertices().count(), 8);
-    assert_eq!(app.selection.explicit(ElementKind::Block).len(), 1);
+    assert_eq!(app.pick.selection.explicit(ElementKind::Block).len(), 1);
 }
 
 #[test]
@@ -107,6 +110,7 @@ fn a_drag_along_the_edge_moves_the_ring_and_letting_go_cuts() {
     );
     assert_eq!(n_blocks(&app), 2);
     let xs: Vec<f64> = app
+        .pick
         .selection
         .points()
         .iter()

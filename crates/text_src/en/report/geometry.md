@@ -133,7 +133,7 @@ Not added: {problem}.
 Not added: {file} could not be copied: {error}.
 
 ## not_surface_file
-{file} is not an STL or OBJ file
+{file} is not a STEP, STL or OBJ file
 
 ## file_name_taken
 a different {file_name} is already in {folder}; rename one of them
@@ -186,3 +186,27 @@ Geometry `{name}`, {file}: {note}
 
 ## file_read
 Geometry `{name}`: read {file} ({format}, {triangles}) from {folder}.
+
+## step_not_step
+it does not start like a STEP file (`ISO-10303-21`)
+
+## step_empty
+it holds no entities
+
+## step_no_solid
+it holds no solids or surfaces, only curves, points or a drawing
+
+## step_nothing_converted
+none of the faces in {file} could be converted
+
+## nothing_read
+{file} could not be read
+
+## name_taken
+There is a geometry `{name}` already.
+
+## faces_missing
+{faces} could not be converted; there is a hole in their place.
+
+## file_converted
+{file} was converted to {copy}.

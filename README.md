@@ -1,6 +1,6 @@
 # gui4blockMesh
 
-_Last changed: 2026-12-24_
+_Last changed: 2026-12-27_
 
 A graphical editor for OpenFOAM `blockMeshDict` files. Open an existing dictionary or start
 from a template, build and shape blocks with the mouse, set cell counts, grading and
@@ -33,7 +33,7 @@ xattr -dr com.apple.quarantine /Applications/gui4blockMesh.app
 ## What it does
 
 - **Reads** OpenFOAM 14 dictionaries, including macros (`$variables`, `#calc`, `#include`),
-  region dictionaries and the case's geometry files (STL, OBJ).
+  region dictionaries and the case's geometry files (STL, OBJ), and imports STEP files.
 - **Shows** blocks, curved edges, patches, cell divisions and projections onto geometry,
   in 3D or in a quad view.
 - **Edits** with create, extrude, move, rotate, scale, subdivide, join, split, mirror and
@@ -42,7 +42,7 @@ xattr -dr com.apple.quarantine /Applications/gui4blockMesh.app
 - **Remembers** every edit as a step: click one to change its values, suppress it or bring it
   back, and the steps that build on it follow. The steps are kept in the dictionary.
 - **Checks** the mesh as you work, with the errors blockMesh would stop on and warnings
-  about poor cells.
+  about poor cells, and shows the mesh quality `checkMesh` would report.
 - **Writes** a clean dictionary, keeping a backup of the file it replaces, and keeps
   unexported work safe with an autosave.
 - **Explains** itself: a tip on every control, a longer hint when the pointer rests on it,
@@ -55,13 +55,18 @@ What works today, what is coming and what is not planned:
 
 - [Getting started](docs/user/en/getting-started.md): installing, opening, exporting
 - [Workflows](docs/user/en/workflows.md): step-by-step ways to build common meshes
-- [Tutorial: a small turbine](docs/user/en/tutorial.md): a first walk through the program
+- [Tutorials](docs/user/en/tutorials/README.md): eight meshes from start to finish, from a
+  channel with a step to a small turbine
 - [Tools](docs/user/en/tools.md): every tool and window, with its commands
 - [Reference](docs/user/en/reference.md): the full text of every window and command
 - [Glossary](docs/user/en/glossary.md): the words of blockMesh and of the program
 - [Reports](docs/user/en/reports.md): what each report means and how to fix it
 - [Keys and menus](docs/user/en/keys.md): all commands with their keys
-- [Deutsch](docs/user/de/tools.md): Werkzeuge, Referenz, Glossar, Meldungen, Tasten und Menüs
+- Auf Deutsch: [Erste Schritte](docs/user/de/getting-started.md),
+  [Arbeitsabläufe](docs/user/de/workflows.md), [Tutorials](docs/user/de/tutorials/README.md),
+  [Werkzeuge](docs/user/de/tools.md), [Referenz](docs/user/de/reference.md),
+  [Glossar](docs/user/de/glossary.md), [Meldungen](docs/user/de/reports.md),
+  [Tasten und Menüs](docs/user/de/keys.md)
 - [Coupled patches](docs/coupled-patches.md): cyclic and mapped patches in OpenFOAM 14
 - [Building from source and contributing](docs/development.md)
 

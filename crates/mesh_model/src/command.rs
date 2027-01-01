@@ -2,19 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::element::{Block, ChangeState, Face, Line, Patch, Settings, Vertex};
+use crate::element::{Block, Face, Line, Patch, Settings, Vertex};
 use crate::ids::{BlockId, ElementKey, FaceId, LineId, VertexId};
 use crate::model::BlockMeshModel;
 use text_src::{Message, ReportId, report};
-
-/// How a command updates the change flag of the element it touches.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FlagUpdate {
-    /// Derive it: adds become `Added`; edits become `Edited` (an `Added` element stays `Added`).
-    Auto,
-    /// Set exactly this state. Inverse commands use it to restore the previous flag.
-    Exact(ChangeState),
-}
 
 /// Why a command could not be applied. The model is unchanged when this is returned.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,7 +93,7 @@ impl std::error::Error for CommandError {}
 
 /// One primitive, serialisable model edit.
 ///
-/// Field names (`id`, `vertex`, `flag`, ...) are self-describing, so only variants are documented.
+/// Field names (`id`, `vertex`, ...) are self-describing, so only variants are documented.
 ///
 /// Higher-level interactions (deleting a point with its lines, replacing a point, drawing a
 /// closed face) are sequences of these, built by the helpers in [`crate::compose`].
@@ -110,169 +101,95 @@ impl std::error::Error for CommandError {}
 #[allow(missing_docs)]
 pub enum ModelCommand {
     /// Add a point.
-    AddVertex {
-        id: VertexId,
-        vertex: Vertex,
-        flag: FlagUpdate,
-    },
+    AddVertex { id: VertexId, vertex: Vertex },
     /// Remove a point (fails while a line uses it).
     RemoveVertex { id: VertexId },
     /// Replace a point's data (move, rename, project).
-    SetVertex {
-        id: VertexId,
-        vertex: Vertex,
-        flag: FlagUpdate,
-    },
+    SetVertex { id: VertexId, vertex: Vertex },
     /// Add a line between two existing points.
-    AddLine {
-        id: LineId,
-        line: Line,
-        flag: FlagUpdate,
-    },
+    AddLine { id: LineId, line: Line },
     /// Remove a line (faces and blocks that used it become Broken).
     RemoveLine { id: LineId },
     /// Replace a line's data.
-    SetLine {
-        id: LineId,
-        line: Line,
-        flag: FlagUpdate,
-    },
+    SetLine { id: LineId, line: Line },
     /// Add a face; all its sides must already have lines.
-    AddFace {
-        id: FaceId,
-        face: Face,
-        flag: FlagUpdate,
-    },
+    AddFace { id: FaceId, face: Face },
     /// Remove a face (blocks that used it become Broken).
     RemoveFace { id: FaceId },
     /// Replace a face's data.
-    SetFace {
-        id: FaceId,
-        face: Face,
-        flag: FlagUpdate,
-    },
+    SetFace { id: FaceId, face: Face },
     /// Add a block; its six sides must already be closed.
-    AddBlock {
-        id: BlockId,
-        block: Block,
-        flag: FlagUpdate,
-    },
+    AddBlock { id: BlockId, block: Block },
     /// Remove a block.
     RemoveBlock { id: BlockId },
     /// Replace a block's data.
-    SetBlock {
-        id: BlockId,
-        block: Block,
-        flag: FlagUpdate,
-    },
+    SetBlock { id: BlockId, block: Block },
     /// Add a patch.
-    AddPatch { patch: Patch, flag: FlagUpdate },
+    AddPatch { patch: Patch },
     /// Remove a patch by name.
     RemovePatch { name: String },
     /// Replace the patch of the same name.
-    SetPatch { patch: Patch, flag: FlagUpdate },
+    SetPatch { patch: Patch },
     /// Replace the global settings (boxed: they are by far the biggest payload, and every
     /// other command would carry their size around otherwise).
-    SetSettings {
-        settings: Box<Settings>,
-        flag: FlagUpdate,
-    },
+    SetSettings { settings: Box<Settings> },
 }
 
 impl ModelCommand {
-    /// Adds a point, flagged `Added`.
+    /// Adds a point.
     pub fn add_vertex(id: VertexId, vertex: Vertex) -> Self {
-        Self::AddVertex {
-            id,
-            vertex,
-            flag: FlagUpdate::Auto,
-        }
+        Self::AddVertex { id, vertex }
     }
 
-    /// Replaces a point, flagged `Edited`.
+    /// Replaces a point.
     pub fn set_vertex(id: VertexId, vertex: Vertex) -> Self {
-        Self::SetVertex {
-            id,
-            vertex,
-            flag: FlagUpdate::Auto,
-        }
+        Self::SetVertex { id, vertex }
     }
 
-    /// Adds a line, flagged `Added`.
+    /// Adds a line.
     pub fn add_line(id: LineId, line: Line) -> Self {
-        Self::AddLine {
-            id,
-            line,
-            flag: FlagUpdate::Auto,
-        }
+        Self::AddLine { id, line }
     }
 
-    /// Replaces a line, flagged `Edited`.
+    /// Replaces a line.
     pub fn set_line(id: LineId, line: Line) -> Self {
-        Self::SetLine {
-            id,
-            line,
-            flag: FlagUpdate::Auto,
-        }
+        Self::SetLine { id, line }
     }
 
-    /// Adds a face, flagged `Added`.
+    /// Adds a face.
     pub fn add_face(id: FaceId, face: Face) -> Self {
-        Self::AddFace {
-            id,
-            face,
-            flag: FlagUpdate::Auto,
-        }
+        Self::AddFace { id, face }
     }
 
-    /// Replaces a face, flagged `Edited`.
+    /// Replaces a face.
     pub fn set_face(id: FaceId, face: Face) -> Self {
-        Self::SetFace {
-            id,
-            face,
-            flag: FlagUpdate::Auto,
-        }
+        Self::SetFace { id, face }
     }
 
-    /// Adds a block, flagged `Added`.
+    /// Adds a block.
     pub fn add_block(id: BlockId, block: Block) -> Self {
-        Self::AddBlock {
-            id,
-            block,
-            flag: FlagUpdate::Auto,
-        }
+        Self::AddBlock { id, block }
     }
 
-    /// Replaces a block, flagged `Edited`.
+    /// Replaces a block.
     pub fn set_block(id: BlockId, block: Block) -> Self {
-        Self::SetBlock {
-            id,
-            block,
-            flag: FlagUpdate::Auto,
-        }
+        Self::SetBlock { id, block }
     }
 
-    /// Adds a patch, flagged `Added`.
+    /// Adds a patch.
     pub fn add_patch(patch: Patch) -> Self {
-        Self::AddPatch {
-            patch,
-            flag: FlagUpdate::Auto,
-        }
+        Self::AddPatch { patch }
     }
 
-    /// Replaces a patch, flagged `Edited`.
+    /// Replaces a patch.
     pub fn set_patch(patch: Patch) -> Self {
-        Self::SetPatch {
-            patch,
-            flag: FlagUpdate::Auto,
-        }
+        Self::SetPatch { patch }
     }
 
-    /// Replaces the settings, flagged `Edited`.
+    /// Replaces the settings.
     pub fn set_settings(settings: Settings) -> Self {
         Self::SetSettings {
             settings: Box::new(settings),
-            flag: FlagUpdate::Auto,
         }
     }
 
@@ -310,247 +227,205 @@ impl ModelCommand {
     /// Returns a [`CommandError`] and leaves the model unchanged if a precondition fails.
     pub fn apply(&self, model: &mut BlockMeshModel) -> Result<ModelCommand, CommandError> {
         match self {
-            Self::AddVertex { id, vertex, flag } => {
-                let key = ElementKey::Vertex(*id);
-                if model.vertices.contains_key(id) {
-                    return Err(CommandError::AlreadyExists(key));
-                }
-                model.vertices.insert(*id, vertex.clone());
-                model.reserve_raw_id(id.raw());
-                model.flag_added(key, *flag);
-                Ok(Self::RemoveVertex { id: *id })
-            }
-            Self::RemoveVertex { id } => {
-                let key = ElementKey::Vertex(*id);
-                if !model.vertices.contains_key(id) {
-                    return Err(CommandError::NotFound(key));
-                }
-                if let Some(line) = model.lines_at(*id).first() {
-                    return Err(CommandError::VertexStillUsed {
-                        vertex: *id,
-                        line: *line,
-                    });
-                }
-                let vertex = model.vertices.remove(id).expect("checked above");
-                let previous = model.flag_removed(key);
-                Ok(Self::AddVertex {
-                    id: *id,
-                    vertex,
-                    flag: FlagUpdate::Exact(previous),
-                })
-            }
-            Self::SetVertex { id, vertex, flag } => {
-                let key = ElementKey::Vertex(*id);
-                let slot = model
-                    .vertices
-                    .get_mut(id)
-                    .ok_or(CommandError::NotFound(key.clone()))?;
-                let old = std::mem::replace(slot, vertex.clone());
-                let previous = model.current_flag(&key);
-                model.flag_edited(key, *flag);
-                Ok(Self::SetVertex {
-                    id: *id,
-                    vertex: old,
-                    flag: FlagUpdate::Exact(previous),
-                })
-            }
-            Self::AddLine { id, line, flag } => {
-                let key = ElementKey::Line(*id);
-                if model.lines.contains_key(id) {
-                    return Err(CommandError::AlreadyExists(key));
-                }
-                check_line(model, line, None)?;
-                model.insert_line(*id, line.clone());
-                model.reserve_raw_id(id.raw());
-                model.flag_added(key, *flag);
-                Ok(Self::RemoveLine { id: *id })
-            }
-            Self::RemoveLine { id } => {
-                let key = ElementKey::Line(*id);
-                let line = model
-                    .remove_line(*id)
-                    .ok_or(CommandError::NotFound(key.clone()))?;
-                let previous = model.flag_removed(key);
-                Ok(Self::AddLine {
-                    id: *id,
-                    line,
-                    flag: FlagUpdate::Exact(previous),
-                })
-            }
-            Self::SetLine { id, line, flag } => {
-                let key = ElementKey::Line(*id);
-                if !model.lines.contains_key(id) {
-                    return Err(CommandError::NotFound(key));
-                }
-                check_line(model, line, Some(*id))?;
-                let old = model.insert_line(*id, line.clone()).expect("checked above");
-                let previous = model.current_flag(&key);
-                model.flag_edited(key, *flag);
-                Ok(Self::SetLine {
-                    id: *id,
-                    line: old,
-                    flag: FlagUpdate::Exact(previous),
-                })
-            }
-            Self::AddFace { id, face, flag } => {
-                let key = ElementKey::Face(*id);
-                if model.faces.contains_key(id) {
-                    return Err(CommandError::AlreadyExists(key));
-                }
-                check_face_shape(face)?;
-                if let Some(existing) = model.find_face_by_loop(&face.vertices) {
-                    return Err(CommandError::DuplicateFace(existing));
-                }
-                let n = face.vertices.len();
-                for i in 0..n {
-                    let (from, to) = (face.vertices[i], face.vertices[(i + 1) % n]);
-                    for v in [from, to] {
-                        if !model.vertices.contains_key(&v) {
-                            return Err(CommandError::MissingVertex(v));
-                        }
-                    }
-                    if model.find_line_between(from, to).is_none() {
-                        return Err(CommandError::FaceSideHasNoLine { from, to });
-                    }
-                }
-                model.insert_face(*id, face.clone());
-                model.reserve_raw_id(id.raw());
-                model.flag_added(key, *flag);
-                Ok(Self::RemoveFace { id: *id })
-            }
-            Self::RemoveFace { id } => {
-                let key = ElementKey::Face(*id);
-                let face = model
-                    .remove_face(*id)
-                    .ok_or(CommandError::NotFound(key.clone()))?;
-                let previous = model.flag_removed(key);
-                Ok(Self::AddFace {
-                    id: *id,
-                    face,
-                    flag: FlagUpdate::Exact(previous),
-                })
-            }
-            Self::SetFace { id, face, flag } => {
-                let key = ElementKey::Face(*id);
-                if !model.faces.contains_key(id) {
-                    return Err(CommandError::NotFound(key));
-                }
-                check_face_shape(face)?;
-                let old = model.insert_face(*id, face.clone()).expect("checked above");
-                let previous = model.current_flag(&key);
-                model.flag_edited(key, *flag);
-                Ok(Self::SetFace {
-                    id: *id,
-                    face: old,
-                    flag: FlagUpdate::Exact(previous),
-                })
-            }
-            Self::AddBlock { id, block, flag } => {
-                let key = ElementKey::Block(*id);
-                if model.blocks.contains_key(id) {
-                    return Err(CommandError::AlreadyExists(key));
-                }
-                check_block_shape(block)?;
-                for (side, loop_ids) in crate::model::hex_face_loops(&block.vertices)
-                    .iter()
-                    .enumerate()
-                {
-                    let is_closed = match loop_ids.len() {
-                        2 => model.find_line_between(loop_ids[0], loop_ids[1]).is_some(),
-                        3 | 4 => model.find_face_by_loop(loop_ids).is_some_and(|f| {
-                            model.face_state(f) == Some(crate::ElementState::Closed)
-                        }),
-                        _ => false,
-                    };
-                    if !is_closed {
-                        return Err(CommandError::BlockSideNotClosed { side });
-                    }
-                }
-                model.insert_block(*id, block.clone());
-                model.reserve_raw_id(id.raw());
-                model.flag_added(key, *flag);
-                Ok(Self::RemoveBlock { id: *id })
-            }
-            Self::RemoveBlock { id } => {
-                let key = ElementKey::Block(*id);
-                let block = model
-                    .remove_block(*id)
-                    .ok_or(CommandError::NotFound(key.clone()))?;
-                let previous = model.flag_removed(key);
-                Ok(Self::AddBlock {
-                    id: *id,
-                    block,
-                    flag: FlagUpdate::Exact(previous),
-                })
-            }
-            Self::SetBlock { id, block, flag } => {
-                let key = ElementKey::Block(*id);
-                if !model.blocks.contains_key(id) {
-                    return Err(CommandError::NotFound(key));
-                }
-                check_block_shape(block)?;
-                let old = model
-                    .insert_block(*id, block.clone())
-                    .expect("checked above");
-                let previous = model.current_flag(&key);
-                model.flag_edited(key, *flag);
-                Ok(Self::SetBlock {
-                    id: *id,
-                    block: old,
-                    flag: FlagUpdate::Exact(previous),
-                })
-            }
-            Self::AddPatch { patch, flag } => {
-                let key = ElementKey::Patch(patch.name.clone());
-                if patch.name.is_empty() {
-                    return Err(CommandError::EmptyPatchName);
-                }
-                if model.patches.contains_key(&patch.name) {
-                    return Err(CommandError::AlreadyExists(key));
-                }
-                model.patches.insert(patch.name.clone(), patch.clone());
-                model.flag_added(key, *flag);
-                Ok(Self::RemovePatch {
-                    name: patch.name.clone(),
-                })
-            }
-            Self::RemovePatch { name } => {
-                let key = ElementKey::Patch(name.clone());
-                let patch = model
-                    .patches
-                    .remove(name)
-                    .ok_or(CommandError::NotFound(key.clone()))?;
-                let previous = model.flag_removed(key);
-                Ok(Self::AddPatch {
-                    patch,
-                    flag: FlagUpdate::Exact(previous),
-                })
-            }
-            Self::SetPatch { patch, flag } => {
-                let key = ElementKey::Patch(patch.name.clone());
-                let slot = model
-                    .patches
-                    .get_mut(&patch.name)
-                    .ok_or(CommandError::NotFound(key.clone()))?;
-                let old = std::mem::replace(slot, patch.clone());
-                let previous = model.current_flag(&key);
-                model.flag_edited(key, *flag);
-                Ok(Self::SetPatch {
-                    patch: old,
-                    flag: FlagUpdate::Exact(previous),
-                })
-            }
-            Self::SetSettings { settings, flag } => {
+            Self::AddVertex { id, vertex } => add_vertex(model, *id, vertex),
+            Self::RemoveVertex { id } => remove_vertex(model, *id),
+            Self::SetVertex { id, vertex } => set_vertex(model, *id, vertex),
+            Self::AddLine { id, line } => add_line(model, *id, line),
+            Self::RemoveLine { id } => remove_line(model, *id),
+            Self::SetLine { id, line } => set_line(model, *id, line),
+            Self::AddFace { id, face } => add_face(model, *id, face),
+            Self::RemoveFace { id } => remove_face(model, *id),
+            Self::SetFace { id, face } => set_face(model, *id, face),
+            Self::AddBlock { id, block } => add_block(model, *id, block),
+            Self::RemoveBlock { id } => remove_block(model, *id),
+            Self::SetBlock { id, block } => set_block(model, *id, block),
+            Self::AddPatch { patch } => add_patch(model, patch),
+            Self::RemovePatch { name } => remove_patch(model, name),
+            Self::SetPatch { patch } => set_patch(model, patch),
+            Self::SetSettings { settings } => {
                 let old = std::mem::replace(&mut model.settings, settings.as_ref().clone());
-                let previous = model.current_flag(&ElementKey::Settings);
-                model.flag_edited(ElementKey::Settings, *flag);
                 Ok(Self::SetSettings {
                     settings: Box::new(old),
-                    flag: FlagUpdate::Exact(previous),
                 })
             }
         }
     }
+}
+
+/// What applying a command returns: the command that undoes it.
+type Applied = Result<ModelCommand, CommandError>;
+
+fn add_vertex(model: &mut BlockMeshModel, id: VertexId, vertex: &Vertex) -> Applied {
+    let key = ElementKey::Vertex(id);
+    if model.vertices.contains_key(&id) {
+        return Err(CommandError::AlreadyExists(key));
+    }
+    model.vertices.insert(id, vertex.clone());
+    model.reserve_raw_id(id.raw());
+    Ok(ModelCommand::RemoveVertex { id })
+}
+
+fn remove_vertex(model: &mut BlockMeshModel, id: VertexId) -> Applied {
+    let key = ElementKey::Vertex(id);
+    if let Some(line) = model.lines_at(id).first() {
+        let line = *line;
+        return Err(CommandError::VertexStillUsed { vertex: id, line });
+    }
+    let Some(vertex) = model.vertices.remove(&id) else {
+        return Err(CommandError::NotFound(key));
+    };
+    Ok(ModelCommand::AddVertex { id, vertex })
+}
+
+fn set_vertex(model: &mut BlockMeshModel, id: VertexId, vertex: &Vertex) -> Applied {
+    let key = ElementKey::Vertex(id);
+    let Some(slot) = model.vertices.get_mut(&id) else {
+        return Err(CommandError::NotFound(key));
+    };
+    let vertex = std::mem::replace(slot, vertex.clone());
+    Ok(ModelCommand::SetVertex { id, vertex })
+}
+
+fn add_line(model: &mut BlockMeshModel, id: LineId, line: &Line) -> Applied {
+    let key = ElementKey::Line(id);
+    if model.lines.contains_key(&id) {
+        return Err(CommandError::AlreadyExists(key));
+    }
+    check_line(model, line, None)?;
+    model.insert_line(id, line.clone());
+    model.reserve_raw_id(id.raw());
+    Ok(ModelCommand::RemoveLine { id })
+}
+
+fn remove_line(model: &mut BlockMeshModel, id: LineId) -> Applied {
+    let key = ElementKey::Line(id);
+    let Some(line) = model.remove_line(id) else {
+        return Err(CommandError::NotFound(key));
+    };
+    Ok(ModelCommand::AddLine { id, line })
+}
+
+fn set_line(model: &mut BlockMeshModel, id: LineId, line: &Line) -> Applied {
+    let key = ElementKey::Line(id);
+    if !model.lines.contains_key(&id) {
+        return Err(CommandError::NotFound(key));
+    }
+    check_line(model, line, Some(id))?;
+    let line = model.insert_line(id, line.clone()).expect("checked above");
+    Ok(ModelCommand::SetLine { id, line })
+}
+
+fn add_face(model: &mut BlockMeshModel, id: FaceId, face: &Face) -> Applied {
+    let key = ElementKey::Face(id);
+    if model.faces.contains_key(&id) {
+        return Err(CommandError::AlreadyExists(key));
+    }
+    check_face_shape(face)?;
+    if let Some(existing) = model.find_face_by_loop(&face.vertices) {
+        return Err(CommandError::DuplicateFace(existing));
+    }
+    let n = face.vertices.len();
+    for i in 0..n {
+        let (from, to) = (face.vertices[i], face.vertices[(i + 1) % n]);
+        for v in [from, to] {
+            if !model.vertices.contains_key(&v) {
+                return Err(CommandError::MissingVertex(v));
+            }
+        }
+        if model.find_line_between(from, to).is_none() {
+            return Err(CommandError::FaceSideHasNoLine { from, to });
+        }
+    }
+    model.insert_face(id, face.clone());
+    model.reserve_raw_id(id.raw());
+    Ok(ModelCommand::RemoveFace { id })
+}
+
+fn remove_face(model: &mut BlockMeshModel, id: FaceId) -> Applied {
+    let key = ElementKey::Face(id);
+    let Some(face) = model.remove_face(id) else {
+        return Err(CommandError::NotFound(key));
+    };
+    Ok(ModelCommand::AddFace { id, face })
+}
+
+fn set_face(model: &mut BlockMeshModel, id: FaceId, face: &Face) -> Applied {
+    let key = ElementKey::Face(id);
+    if !model.faces.contains_key(&id) {
+        return Err(CommandError::NotFound(key));
+    }
+    check_face_shape(face)?;
+    let face = model.insert_face(id, face.clone()).expect("checked above");
+    Ok(ModelCommand::SetFace { id, face })
+}
+
+fn add_block(model: &mut BlockMeshModel, id: BlockId, block: &Block) -> Applied {
+    let key = ElementKey::Block(id);
+    if model.blocks.contains_key(&id) {
+        return Err(CommandError::AlreadyExists(key));
+    }
+    check_block_shape(block)?;
+    let loops = crate::model::hex_face_loops(&block.vertices);
+    let is_open = |points: &Vec<VertexId>| match points.len() {
+        2 => model.find_line_between(points[0], points[1]).is_none(),
+        3 | 4 => (model.find_face_by_loop(points))
+            .is_none_or(|f| model.face_state(f) != Some(crate::ElementState::Closed)),
+        _ => true,
+    };
+    if let Some(side) = loops.iter().position(is_open) {
+        return Err(CommandError::BlockSideNotClosed { side });
+    }
+    model.insert_block(id, block.clone());
+    model.reserve_raw_id(id.raw());
+    Ok(ModelCommand::RemoveBlock { id })
+}
+
+fn remove_block(model: &mut BlockMeshModel, id: BlockId) -> Applied {
+    let key = ElementKey::Block(id);
+    let Some(block) = model.remove_block(id) else {
+        return Err(CommandError::NotFound(key));
+    };
+    Ok(ModelCommand::AddBlock { id, block })
+}
+
+fn set_block(model: &mut BlockMeshModel, id: BlockId, block: &Block) -> Applied {
+    let key = ElementKey::Block(id);
+    if !model.blocks.contains_key(&id) {
+        return Err(CommandError::NotFound(key));
+    }
+    check_block_shape(block)?;
+    let block = (model.insert_block(id, block.clone())).expect("checked above");
+    Ok(ModelCommand::SetBlock { id, block })
+}
+
+fn add_patch(model: &mut BlockMeshModel, patch: &Patch) -> Applied {
+    let name = patch.name.clone();
+    let key = ElementKey::Patch(name.clone());
+    if name.is_empty() {
+        return Err(CommandError::EmptyPatchName);
+    }
+    if model.patches.contains_key(&name) {
+        return Err(CommandError::AlreadyExists(key));
+    }
+    model.patches.insert(name.clone(), patch.clone());
+    Ok(ModelCommand::RemovePatch { name })
+}
+
+fn remove_patch(model: &mut BlockMeshModel, name: &str) -> Applied {
+    let key = ElementKey::Patch(name.to_string());
+    let Some(patch) = model.patches.remove(name) else {
+        return Err(CommandError::NotFound(key));
+    };
+    Ok(ModelCommand::AddPatch { patch })
+}
+
+fn set_patch(model: &mut BlockMeshModel, patch: &Patch) -> Applied {
+    let key = ElementKey::Patch(patch.name.clone());
+    let Some(slot) = model.patches.get_mut(&patch.name) else {
+        return Err(CommandError::NotFound(key));
+    };
+    let patch = std::mem::replace(slot, patch.clone());
+    Ok(ModelCommand::SetPatch { patch })
 }
 
 /// Checks end points and uniqueness of a line; `own_id` is excluded from the duplicate search.

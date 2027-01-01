@@ -1,6 +1,6 @@
 # Meldungen
 
-_Erzeugt für gui4blockMesh 0.4.0_
+_Erzeugt für gui4blockMesh 0.4.1_
 
 <!-- Generated from the help texts by a test (src/user_docs.rs); do not edit by hand.
 Rewrite with `GUI4BLOCKMESH_UPDATE_DOCS=1 cargo test -p gui4blockmesh user_docs`. -->
@@ -8,11 +8,6 @@ Rewrite with `GUI4BLOCKMESH_UPDATE_DOCS=1 cargo test -p gui4blockmesh user_docs`
 Jede Meldung, die eine Erklärung hat: warum sie erscheint, was blockMesh oder OpenFOAM tun würde, und wie sie zu beheben ist. Die Meldungsleiste öffnet dieselbe Erklärung für die Meldung unter dem Zeiger.
 
 ## Blöcke
-
-<a id="report-blocks-extrusion_changed"></a>
-### Die Extrusion hat sich seitdem geändert, also lässt sich ihre Tiefe nicht mehr setzen
-
-Das Feld Tiefe wirkt nur direkt nach [Extrudieren](reference.md#command-create-extrude) (`E`). Verschieben Sie stattdessen die äußeren Flächen mit dem Verschiebewerkzeug.
 
 <a id="report-blocks-faces_not_closed"></a>
 ### Die Flächen schließen keine Hülle
@@ -177,6 +172,16 @@ Eine rotationale Transformation braucht eine Achse, um die sie dreht. Geben Sie 
 
 blockMesh baut die zwei Seiten jeder Kopplung als einfache Patches. Um sie zu koppeln, führen Sie nach blockMesh createNonConformalCouples aus; es liest das neben das blockMeshDict geschriebene Dictionary. Die Felder des Case brauchen außerdem `#includeEtc "caseDicts/setConstraintTypes"`, damit die neuen Patches ihre Bedingungen bekommen. Siehe das [Fenster Nicht-konforme Kopplungen](reference.md#couples-window).
 
+<a id="report-check-curve_is_a_point"></a>
+### Eine gekrümmte Kante hat keine Länge
+
+Die Enden und alle Punkte dieser gekrümmten Kante liegen an derselben Stelle. Machen Sie eine Linie daraus oder rücken Sie ihre Enden auseinander.
+
+<a id="report-check-curve_of_no_block"></a>
+### Eine gekrümmte Kante gehört zu keinem Block
+
+blockMesh bricht an einer gekrümmten Kante ab, die keine Kante eines Blocks ist. Der Export schreibt diese deshalb als Kommentar, den nur dieses Programm liest, oder lässt sie aus, wenn Kommentare abgeschaltet sind. Das geschieht, wenn die Blöcke an der Kante gelöscht wurden, oder solange eine Kante vor ihrem Block gezeichnet ist. Bauen Sie den Block, der sie benutzt, oder löschen Sie die Kante.
+
 <a id="report-check-curve_points_coincide"></a>
 ### Zwei benachbarte Punkte einer gekrümmten Kante liegen aufeinander
 
@@ -186,6 +191,11 @@ Eine Kurve, die zweimal hintereinander durch dieselbe Stelle geht, hat dort kein
 ### Eine gekrümmte Kante kehrt an einem ihrer Punkte in sich zurück
 
 Die Punkte der Kurve sind wahrscheinlich in falscher Reihenfolge, sodass sie an einem Punkt vorbeiläuft und zurückkommt. Zellen entlang einer solchen Kante falten sich. Prüfen Sie die Reihenfolge der Punkte im [Kanteneditor](reference.md#edit_edge-window), oder verteilen Sie sie gleichmäßig entlang der Kurve.
+
+<a id="report-check-cyclic_cells_do_not_meet"></a>
+### Die Zellen auf den beiden Seiten eines cyclic-Paars liegen sich nicht gegenüber
+
+Ein `cyclic`-Paar koppelt die erste Zellfläche des einen Patches mit der ersten des anderen, und so weiter. Beide Seiten brauchen also die gleichen Netzpunkte, nur verschoben oder gedreht: gleich viele Zellen, die gleiche Gradierung und die gleichen Kurven auf entsprechenden Kanten. Bearbeiten Sie die Kanten einer Seite im [Kanteneditor](reference.md#edit_edge-window), oder machen Sie eine Seite mit [Linear](reference.md#command-mesh-linear_pattern) aus der anderen.
 
 <a id="report-check-cyclic_face_count_mismatch"></a>
 ### Zwei cyclic-Patches haben verschieden viele Netzflächen
@@ -229,7 +239,12 @@ Jede Randfläche gehört zu einem [Patch](glossary.md#glossary-patch), und block
 <a id="report-check-face_not_used_by_block"></a>
 ### Eine projizierte oder überstrichene Fläche gehört zu keinem Block
 
-Eine Fläche wird nur geschrieben, wenn ein Block sie verwendet. Diese trägt eine Projektion oder einen Sweep, hat aber keinen Block, also wird sie ausgelassen. Bauen Sie den Block, den sie begrenzen soll, oder löschen Sie die Fläche.
+blockMesh kennt nur Flächen von Blöcken. Diese trägt eine Projektion oder einen Sweep, hat aber keinen Block; der Export schreibt sie deshalb als Kommentar, den nur dieses Programm liest, oder lässt sie aus, wenn Kommentare abgeschaltet sind. Bauen Sie den Block, den sie begrenzen soll, oder löschen Sie die Fläche.
+
+<a id="report-check-face_of_many_blocks"></a>
+### Mehr als zwei Blöcke haben dieselbe Fläche
+
+Eine Fläche liegt zwischen zwei Blöcken oder außen an einem. Ein dritter Block an ihr überschneidet sich mit einem der anderen. Entfernen Sie den überzähligen Block oder bauen Sie ihn auf einer anderen Fläche auf.
 
 <a id="report-check-grading_ratio_invalid"></a>
 ### Eine Gradierung hat ein Expansionsverhältnis von null, weniger, oder keine Zahl
@@ -277,6 +292,11 @@ Ohne Eintrag `method` nimmt OpenFOAM 14 ein mapped-Paar als konform an, Fläche 
 ### Ein mappedInternal-Patch tastet an seinen eigenen Flächen ab
 
 `mappedInternal` nimmt Werte aus den Zellen in einem Versatz von seinen Flächen. Ohne Versatz tastet er dort ab, wo er schon ist, was selten gemeint ist. Die Normalen zeigen aus dem Netz heraus, also geben Sie einen negativen Abstand an, um innen abzutasten. Setzen Sie ihn im [Patch-Editor](reference.md#patch_editor-window).
+
+<a id="report-check-merge_pair_apart"></a>
+### Zwei Patches, die blockMesh zusammenführen soll, berühren sich nicht
+
+`mergePatchPairs` verbindet Blöcke, deren Flächen aufeinander liegen, aber andere Zellen haben. Diese beiden Patches liegen zu weit auseinander oder nebeneinander. Schieben Sie die Blöcke zusammen, oder nehmen Sie das Paar aus dem Dictionary.
 
 <a id="report-check-merge_pair_unknown_patch"></a>
 ### mergePatchPairs nennt einen Patch, den es nicht gibt
@@ -360,15 +380,20 @@ Eine `sweep`-Fläche schiebt ein Paar ihrer Kanten zum anderen, und ihr Drehante
 
 blockMesh verlangt, dass alle Flächen eines `symmetryPlane`-Patches in einer Ebene liegen, und bricht sonst mit „not planar“ ab; meist liegt der Patch auf zwei Seiten des Gebiets. Teilen Sie ihn mit dem [Fenster Patch zuweisen](reference.md#patch_editor-assign_patch_window) in einen Patch je Ebene, oder geben Sie ihm den Typ `symmetry`, der jede Form erlaubt.
 
+<a id="report-check-too_many_cells"></a>
+### Das Netz hat mehr Punkte, als OpenFOAM nummerieren kann
+
+OpenFOAM nummeriert Punkte und Zellen mit 32 Bit, also bis 2147483647, und blockMesh zählt die Punkte jedes Blocks, bevor es die gemeinsamen zusammenführt. Suchen Sie eine vertippte [Zellanzahl](glossary.md#glossary-cell_count) in dem Block, den die Meldung nennt, im [Blockeditor](reference.md#edit_block-window).
+
 <a id="report-check-twisted_block"></a>
 ### Einige Ecken eines Blocks sind linkshändig: Der Block ist verdreht
 
 Die Ecken eines Blocks sollten alle rechtshändig sein. Hier sind einige linkshändig, meist weil Punkte so weit verschoben wurden, dass sich der Block über sich selbst faltet, und Zellen dort können umgestülpt herauskommen. Schieben Sie die Punkte zurück, sodass jede Fläche ungefähr eben bleibt und der Block sich nicht selbst kreuzt.
 
 <a id="report-check-twisted_block_reported"></a>
-### Ein Block ist verdreht, und blockMesh wird es melden
+### Ein Block ist so verdreht, dass blockMesh daran abbricht
 
-Einige Ecken des Blocks sind linkshändig, wie bei einem verdrehten Block, und blockMesh prüft darauf, außer `checkBlockFaceOrientation` ist ausgeschaltet. Verschieben Sie die Punkte so, dass sich der Block nicht über sich selbst faltet, oder drehen Sie ihn mit [Punkte neu ordnen](reference.md#command-mesh-reorder_vertices) richtig herum, wenn seine Ecken einfach in falscher Reihenfolge stehen.
+Einige Flächen des Blocks zeigen nach innen: Von ihnen aus gesehen liegen alle anderen Flächen außen. blockMesh bricht an einem solchen Block ab, außer `checkBlockFaceOrientation` ist ausgeschaltet. Verschieben Sie die Punkte so, dass sich der Block nicht über sich selbst faltet, oder drehen Sie ihn mit [Punkte neu ordnen](reference.md#command-mesh-reorder_vertices) richtig herum, wenn seine Ecken einfach in falscher Reihenfolge stehen.
 
 <a id="report-check-two_dimensional_cells"></a>
 ### Ein Block zwischen zwei empty- oder wedge-Flächen hat mehr als eine Zelle quer
@@ -394,6 +419,21 @@ Diese Flächen landen im [Standard-Patch](glossary.md#glossary-default_patch) de
 ### Ein Punkt gehört zu keinem Block
 
 blockMesh übergeht Punkte, die kein Block verwendet. Das ist harmlos, aber vielleicht von einer Bearbeitung übrig geblieben. Löschen Sie ihn mit [Löschen](reference.md#command-edit-delete) (`Delete`), wenn er nicht gebraucht wird.
+
+<a id="report-check-wedge_in_coordinate_plane"></a>
+### Ein wedge-Patch liegt genau in einer Koordinatenebene
+
+Die beiden `wedge`-Patches müssen gleichmäßig zu beiden Seiten einer Koordinatenebene liegen. Dieser liegt in ihr, wie es geschieht, wenn ein Keil von der Ebene aus statt um sie herum gezeichnet wird. Drehen Sie alle Blöcke mit dem Werkzeug Drehen um den halben Keilwinkel um die Achse zurück.
+
+<a id="report-check-wedge_not_flat"></a>
+### Ein wedge-Patch ist keine Ebene
+
+Alle Flächen eines `wedge`-Patches müssen in einer Ebene durch die Achse liegen. Bringen Sie die abweichenden Punkte darauf zurück, etwa indem Sie sie auf eine Bezugsebene setzen.
+
+<a id="report-check-wedge_oblique"></a>
+### Ein wedge-Patch liegt an keiner Koordinatenebene an
+
+OpenFOAM bestimmt die Achse eines achsensymmetrischen Netzes aus seinen `wedge`-Patches. Jeder muss bis auf wenige Grad an der xy-, xz- oder yz-Ebene liegen. Drehen Sie alle Blöcke mit dem Werkzeug Drehen.
 
 <a id="report-check-zero_rotation_axis"></a>
 ### Ein gekoppelter Patch dreht um eine Achse der Länge null
@@ -739,6 +779,11 @@ Dateien binden Dateien ein, die Dateien einbinden, zu viele Ebenen tief, oder im
 ### Eine Datei bindet sich selbst ein
 
 Das würde nie enden, also wurde das Einbinden übersprungen. Entfernen Sie es.
+
+<a id="report-import-macros-too_much_put_in"></a>
+### Die Variablen enthalten einander so oft, dass die Datei endlos wächst
+
+Eine Variable, die eine andere zweimal enthält, verdoppelt sie, und eine Kette solcher Variablen füllt bald den Speicher. Sehen Sie sich die Variable an, die die Meldung nennt, und woraus sie besteht.
 
 <a id="report-import-macros-undefined"></a>
 ### Ein Makrowort ist nicht definiert

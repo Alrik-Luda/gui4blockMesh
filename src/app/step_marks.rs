@@ -408,7 +408,7 @@ impl ViewportApp {
 
     /// Selects the references step `index` is about too.
     pub(super) fn select_references_of(&mut self, index: usize) {
-        let steps = self.history.steps().steps();
+        let steps = self.history.edits.steps().steps();
         let names: Vec<String> = match steps.get(index).map(|step| &step.action) {
             Some(StepAction::Transform(transform)) => transform.references.clone(),
             Some(StepAction::Mark(mark)) => match &**mark {
@@ -418,8 +418,8 @@ impl ViewportApp {
             _ => return,
         };
         for name in names {
-            if !self.selection.references().contains(&name) {
-                self.selection.toggle_reference(&name);
+            if !self.pick.selection.references().contains(&name) {
+                self.pick.selection.toggle_reference(&name);
             }
         }
     }

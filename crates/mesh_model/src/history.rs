@@ -121,16 +121,6 @@ impl History {
         Some(label)
     }
 
-    /// Label of the step `undo` would undo.
-    pub fn undo_label(&self) -> Option<&str> {
-        self.undo_steps.last().map(|s| s.label.as_str())
-    }
-
-    /// Label of the step `redo` would redo.
-    pub fn redo_label(&self) -> Option<&str> {
-        self.redo_steps.last().map(|s| s.label.as_str())
-    }
-
     /// Number of undoable steps.
     pub fn n_undo_steps(&self) -> usize {
         self.undo_steps.len()

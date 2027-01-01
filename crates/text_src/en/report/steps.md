@@ -2,9 +2,6 @@
 
 Notices of the step tree and the reasons why a step is not carried out.
 
-## not_in_tree
-{tool} was not done: it cannot be a step of the step tree.
-
 ## missing
 Not carried out: it needs {steps}.
 

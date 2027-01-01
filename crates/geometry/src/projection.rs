@@ -19,11 +19,11 @@ use glam::DVec3;
 use crate::surface::Surface;
 
 /// OpenFOAM's `great`: the largest box a search is limited to (a plane has no end).
-const GREAT: f64 = 1.0e15;
+const GREAT: f64 = 1.0 / SMALL;
 /// OpenFOAM's `small`.
-const SMALL: f64 = 1.0e-15;
+const SMALL: f64 = f64::EPSILON;
 /// OpenFOAM's `rootSmall`.
-const ROOT_SMALL: f64 = 3.0e-8;
+const ROOT_SMALL: f64 = 1.490_116_119_384_765_6e-8;
 /// Rounds of `searchableSurfacesQueries::findNearest` over several surfaces.
 const INTERSECTION_ROUNDS: usize = 20;
 /// Rounds of the edge and face projections (`maxIter`).

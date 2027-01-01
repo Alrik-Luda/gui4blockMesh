@@ -110,8 +110,9 @@ other faces the first face's area, and "Area: Ratio" keeps the second face's are
 multiple of the first's. Pick faces only; the first stays. A ratio starts at what the model
 measures and is set in the list. The area is the one blockMesh meshes: the surface spanned
 between the face's edges, curved edges and all. Only the area is held, so the sides are
-free to follow; but a face is never reshaped past the limits under the Editing page of the
-[[help::preferences::WINDOW|Preferences]] (at first a 100:1 aspect ratio, a 10° corner).
+free to follow; but a face is never reshaped past the relation's limits (at first a 100:1
+aspect ratio, a 10° corner). The dialog of its step in the step tree changes them; the Editing
+page of the [[help::preferences::WINDOW|Preferences]] has those a new relation starts with.
 An edit that would need more is refused with the face and the limit named, and can break
 the area relation like any other conflict.
 
@@ -120,12 +121,13 @@ keep, and for edges, faces and blocks the axes they may still turn about, then c
 ticked" at the end of that row. A box left empty is locked, so with no "turns about" box ticked
 the elements don't turn at all. [[help::command::mesh::LOCK]] locks in every direction at once, and
 [[help::command::mesh::UNLOCK]] takes the locks away. A [[help::glossary::LOCK|lock]] holds
-against your own edits too, and never breaks.
+against your own edits too, and never breaks: moving only what is locked makes no step.
 
 **Anchoring.** An [[help::glossary::ANCHOR|anchored]] point is one no relation moves, though
 you still can. "Anchor points" anchors the picked points, and "Release anchors" frees them.
-Points you type or snap into place are anchored as you place them, as long as the Editing
-page of the [[help::preferences::WINDOW|Preferences]] says so, which it does at first.
+Points you type or snap into place are anchored as you place them, also with `Enter` on a
+coordinate a point has already, as long as the Editing page of the
+[[help::preferences::WINDOW|Preferences]] says so, which it does at first.
 
 **The list** shows every relation and lock, whether it is met, and how free its followers
 still are ([[help::glossary::DEGREES_OF_FREEDOM|degrees of freedom]]). Select picks its

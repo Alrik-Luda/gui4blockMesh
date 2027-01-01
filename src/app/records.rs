@@ -50,6 +50,14 @@ pub(super) fn orientation_gizmo_of(setting: OrientationGizmoSetting) -> Orientat
     }
 }
 
+/// The stored preference for an orientation gizmo.
+pub(super) fn orientation_gizmo_setting_of(gizmo: OrientationGizmo) -> OrientationGizmoSetting {
+    match gizmo {
+        OrientationGizmo::Axes => OrientationGizmoSetting::Axes,
+        OrientationGizmo::ViewBall => OrientationGizmoSetting::ViewBall,
+    }
+}
+
 /// The stored preference for an up axis.
 pub(super) fn up_axis_setting_of(up_axis: UpAxis) -> UpAxisSetting {
     match up_axis {

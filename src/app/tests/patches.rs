@@ -1,6 +1,8 @@
 //! Assign patch, the face menu and the legend menus.
 
 use super::*;
+use crate::selection::ElementKind;
+use crate::selection::SelectionFilter;
 use text_src::Message;
 
 #[test]
@@ -11,32 +13,32 @@ fn p_opens_assign_patch_on_faces_and_in_the_move_tool_edits_the_pivot_only_with_
     run_frame_with(&ctx, &mut app, 10, press(egui::Key::P));
     assert!(app.is_assign_patch_open());
     assert_eq!(
-        app.mouse_tool,
+        app.pick.mouse_tool,
         MouseTool::Select,
         "selecting works as always"
     );
     assert_eq!(
-        app.selection_filter,
+        app.pick.filter,
         SelectionFilter::Only(ElementKind::Face),
         "Assign patch works on faces"
     );
     run_frame_with(&ctx, &mut app, 11, press(egui::Key::Escape));
     assert!(!app.is_assign_window_open());
     assert_eq!(
-        app.selection_filter,
+        app.pick.filter,
         SelectionFilter::Only(ElementKind::Face),
         "the filter stays"
     );
 
     run_frame_with(&ctx, &mut app, 12, press(egui::Key::M));
-    assert!(app.selection.is_empty());
+    assert!(app.pick.selection.is_empty());
     run_frame_with(&ctx, &mut app, 13, press(egui::Key::P));
     assert!(
         app.is_assign_patch_open(),
         "with nothing selected P opens Assign patch"
     );
     assert_eq!(
-        app.mouse_tool,
+        app.pick.mouse_tool,
         MouseTool::Select,
         "and leaves the move tool"
     );
@@ -45,7 +47,7 @@ fn p_opens_assign_patch_on_faces_and_in_the_move_tool_edits_the_pivot_only_with_
     app.select_explicitly(ElementKind::Face, &faces[..1]);
     run_frame_with(&ctx, &mut app, 14, press(egui::Key::M));
     run_frame_with(&ctx, &mut app, 15, press(egui::Key::P));
-    assert_eq!(app.mouse_tool, MouseTool::Move);
+    assert_eq!(app.pick.mouse_tool, MouseTool::Move);
     assert!(
         app.transform.is_pivot_editing,
         "with a selection P is the pivot"
@@ -68,7 +70,12 @@ fn the_patch_tool_assigns_picked_faces_to_a_new_patch_and_unassigns_them_again()
     let floor = model.patch("floor").expect("the new patch");
     assert_eq!(floor.faces.len(), 2);
     assert_eq!(
-        app.history.labels().last().map(Message::resolve).as_deref(),
+        app.history
+            .edits
+            .labels()
+            .last()
+            .map(Message::resolve)
+            .as_deref(),
         Some("Assign faces to floor")
     );
     assert!(
@@ -137,7 +144,7 @@ fn the_legend_deletes_a_patch_and_its_faces_fall_back_to_the_default_patch() {
 fn the_face_menu_belongs_to_the_patch_tool_and_its_pick_undoes_with_the_edit() {
     let ctx = egui::Context::default();
     let mut app = app_with_open_fixture(&ctx);
-    let rect = app.viewport_rect;
+    let rect = app.view.rect;
     // A spot over a face, away from its edges (a right-click on an edge opens the edge
     // menu).
     let candidates: Vec<egui::Pos2> = (0..40)
@@ -145,15 +152,20 @@ fn the_face_menu_belongs_to_the_patch_tool_and_its_pick_undoes_with_the_edit() {
         .map(|(i, j)| rect.min + egui::vec2(i as f32 * 30.0 + 15.0, j as f32 * 20.0 + 15.0))
         .filter(|p| app.scene.model_point_at(PaneId::Main.index(), *p).is_some())
         .collect();
-    let mut face_spot = None;
+    let mut spots = Vec::new();
     for (k, spot) in candidates.into_iter().enumerate() {
-        run_frame_with(&ctx, &mut app, 2 + k, vec![egui::Event::PointerMoved(spot)]);
-        if matches!(app.hovered, Some(crate::viewport::scene::Hovered::Face(_))) {
-            face_spot = Some(spot);
-            break;
+        // Twice, as what is under the pointer is known a frame later.
+        for frame in [2 + 2 * k, 3 + 2 * k] {
+            run_frame_with(&ctx, &mut app, frame, vec![egui::Event::PointerMoved(spot)]);
+        }
+        if matches!(
+            app.pick.hovered,
+            Some(crate::viewport::scene::Hovered::Face(_))
+        ) {
+            spots.push(spot);
         }
     }
-    let face_spot = face_spot.expect("a face on screen");
+    let face_spot = spots[spots.len() / 2];
     let right_click = |app: &mut ViewportApp, frame: usize| {
         let button = |pressed| egui::Event::PointerButton {
             pos: face_spot,
@@ -169,26 +181,27 @@ fn the_face_menu_belongs_to_the_patch_tool_and_its_pick_undoes_with_the_edit() {
         );
         run_frame_with(&ctx, app, frame + 1, vec![button(false)]);
     };
-    right_click(&mut app, 10);
+    right_click(&mut app, 3000);
     assert!(
         app.patching.menu_faces.is_none(),
         "no patch menu outside the patch tool"
     );
     assert!(
-        app.element_menu.is_some(),
+        app.windows.element_menu.is_some(),
         "the block and face menu instead"
     );
-    app.element_menu = None;
-    app.selection.clear();
+    app.windows.element_menu = None;
+    app.pick.selection.clear();
 
     run_frame_with(
         &ctx,
         &mut app,
-        12,
+        3002,
         vec![key_press(egui::Key::P, egui::Modifiers::NONE)],
     );
-    right_click(&mut app, 13);
+    right_click(&mut app, 3003);
     let picked: Vec<Vec<mesh_model::VertexId>> = app
+        .pick
         .selection
         .explicit(ElementKind::Face)
         .iter()
@@ -205,9 +218,9 @@ fn the_face_menu_belongs_to_the_patch_tool_and_its_pick_undoes_with_the_edit() {
         },
     );
     assert!(app.document().unwrap().model.patch("picked").is_some());
-    tap_and_wait(&ctx, &mut app, 16, egui::Key::Z, egui::Modifiers::COMMAND);
+    tap_and_wait(&ctx, &mut app, 3006, egui::Key::Z, egui::Modifiers::COMMAND);
     assert!(
-        app.selection.is_empty(),
+        app.pick.selection.is_empty(),
         "one undo takes back the assignment and the pick together"
     );
     assert!(app.document().unwrap().model.patch("picked").is_none());

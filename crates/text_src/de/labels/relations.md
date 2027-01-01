@@ -204,7 +204,7 @@ Flächeninhalt
 Verhältnis
 
 ## area_limits_note
-Eine Flächeninhaltsbeziehung formt ihre Fläche nur innerhalb der Grenzen unter Einstellungen > Bearbeiten um.
+Eine Flächeninhaltsbeziehung formt ihre Fläche nur innerhalb von Grenzen um, anfangs denen unter Einstellungen > Bearbeiten; der Dialog zu ihrem Schritt ändert sie.
 
 ## value_length
 Länge

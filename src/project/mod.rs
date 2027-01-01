@@ -4,6 +4,7 @@
 //! GUI project is planned; its storage lives in the `project_storage` crate.
 
 pub mod geometry;
+pub mod geometry_import;
 pub mod session;
 pub mod step_comments;
 
@@ -26,13 +27,15 @@ use text_src::{Message, ReportId, report};
 /// The last three parts of a path, enough to tell dictionaries apart:
 /// `pitzDaily/system/blockMeshDict`.
 pub fn short_path(path: &Path) -> String {
-    let parts: Vec<String> = path
-        .components()
-        .rev()
-        .take(3)
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .collect();
-    parts.into_iter().rev().collect::<Vec<_>>().join("/")
+    last_parts(path, 3)
+}
+
+/// The last `n` parts of a path, with `/` between them.
+fn last_parts(path: &Path, n: usize) -> String {
+    let parts: Vec<_> = path.components().map(|c| c.as_os_str()).collect();
+    let texts = parts.iter().map(|part| part.to_string_lossy());
+    let kept: Vec<_> = texts.skip(parts.len().saturating_sub(n)).collect();
+    kept.join("/")
 }
 
 /// The absolute form of a path with links resolved, as the recent list, the project records

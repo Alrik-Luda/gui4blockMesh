@@ -268,19 +268,33 @@ pub fn arc_by_point(start: DVec3, end: DVec3, shape: &LineShape) -> Option<LineS
     Some(LineShape::ArcThroughPoint(arc.point_at(start, 0.5)))
 }
 
-/// `current` turned into `kind`, as the menu does it: an arc through a point (keeping an
+/// What an edge's shape is turned into ([`converted`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Conversion<'a> {
+    /// The kind it gets.
+    pub kind: ShapeKind,
+    /// How many points a spline kind gets if the edge had none.
+    pub n_points: usize,
+    /// What a projection goes onto; empty to keep what it is on.
+    pub geometry: &'a [String],
+}
+
+/// `current` turned into another kind, as the menu does it: an arc through a point (keeping an
 /// arc, or through the middle of a curve, or a quarter circle along `side`); the points of a
-/// spline kind kept or `n_points` spread along the curve; straight. Projections keep or take
-/// `geometry`.
+/// spline kind kept or spread along the curve; straight. Projections keep or take their
+/// geometry.
 pub fn converted(
     start: DVec3,
     end: DVec3,
     current: &LineShape,
-    kind: ShapeKind,
-    n_points: usize,
     side: DVec3,
-    geometry: &[String],
+    to: Conversion,
 ) -> LineShape {
+    let Conversion {
+        kind,
+        n_points,
+        geometry,
+    } = to;
     match kind {
         ShapeKind::Straight => LineShape::Straight,
         ShapeKind::Arc => match current {
@@ -490,7 +504,7 @@ pub fn commands_to_copy_to_matching(
     let targets = matching_edges(model, a, b);
     let mut shaped: Vec<((VertexId, VertexId), LineShape)> = Vec::new();
     // Those sharing a side with the source first, then those sharing one with a done one.
-    let mut pending = targets.clone();
+    let mut pending = targets;
     let mut sources = vec![((a, b), shape)];
     while !pending.is_empty() {
         let before = pending.len();
@@ -601,7 +615,17 @@ mod tests {
             &model,
             &[(p0, p1)],
             |start, end, current, side| {
-                converted(start, end, current, ShapeKind::Arc, 3, side, &[])
+                converted(
+                    start,
+                    end,
+                    current,
+                    side,
+                    Conversion {
+                        kind: ShapeKind::Arc,
+                        n_points: 3,
+                        geometry: &[],
+                    },
+                )
             },
             DVec3::Z,
         );
@@ -626,14 +650,34 @@ mod tests {
         let start = DVec3::X;
         let end = -DVec3::X;
         let arc = LineShape::ArcThroughPoint(DVec3::Y);
-        let spline = converted(start, end, &arc, ShapeKind::Spline, 3, DVec3::Y, &[]);
+        let spline = converted(
+            start,
+            end,
+            &arc,
+            DVec3::Y,
+            Conversion {
+                kind: ShapeKind::Spline,
+                n_points: 3,
+                geometry: &[],
+            },
+        );
         let points = interior_points(&spline).unwrap();
         assert_eq!(points.len(), 3);
         assert!(
             points.iter().all(|p| (p.length() - 1.0).abs() < 1e-3),
             "on the circle"
         );
-        let poly = converted(start, end, &spline, ShapeKind::PolyLine, 9, DVec3::Y, &[]);
+        let poly = converted(
+            start,
+            end,
+            &spline,
+            DVec3::Y,
+            Conversion {
+                kind: ShapeKind::PolyLine,
+                n_points: 9,
+                geometry: &[],
+            },
+        );
         assert_eq!(
             interior_points(&poly).unwrap(),
             points,

@@ -195,9 +195,6 @@ pub struct EditingPreferences {
     /// True to run the check on every change while dragging (on by default); false to run
     /// it when the drag ends.
     pub has_live_check: bool,
-    /// True if a value typed in a transform tool's dialog applies when its field is left
-    /// (on by default); false to keep the typed values until Apply.
-    pub applies_typed_at_once: bool,
     /// Cells per direction of a new block where no neighbour decides (10 by default).
     pub default_block_cells: u32,
     /// What happens to an edit that the relations between edges do not allow.
@@ -226,7 +223,6 @@ impl Default for EditingPreferences {
             merges_coincident_points: false,
             anchors_placed_points: true,
             has_live_check: true,
-            applies_typed_at_once: true,
             default_block_cells: crate::preferences::DEFAULT_BLOCK_CELLS,
             relation_conflicts: RelationConflictSetting::default(),
             max_face_aspect_ratio: mesh_model::AreaLimits::default().max_aspect_ratio as u32,

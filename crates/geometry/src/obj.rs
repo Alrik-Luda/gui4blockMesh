@@ -116,6 +116,32 @@ pub fn read_obj(bytes: &[u8]) -> Result<SurfaceFile, SurfaceFileError> {
     })
 }
 
+/// A part of an OBJ file: its name, its points and its triangles.
+pub type ObjPart<'a> = (String, &'a [DVec3], &'a [[u32; 3]]);
+
+/// The OBJ text of `parts`, each a name (one word), its points and its triangles, with
+/// `comments` at the top. Every part is a group, which OpenFOAM reads as a region.
+pub fn obj_text(comments: &[String], parts: &[ObjPart<'_>]) -> String {
+    use std::fmt::Write;
+    let mut text = String::new();
+    for comment in comments {
+        let _ = writeln!(text, "# {}", comment.replace(['\n', '\r'], " "));
+    }
+    let mut n_before = 1;
+    for (name, points, triangles) in parts {
+        let _ = writeln!(text, "g {name}");
+        for p in *points {
+            let _ = writeln!(text, "v {} {} {}", p.x, p.y, p.z);
+        }
+        for t in *triangles {
+            let [a, b, c] = t.map(|i| i as usize + n_before);
+            let _ = writeln!(text, "f {a} {b} {c}");
+        }
+        n_before += points.len();
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,5 +216,16 @@ mod tests {
                 .to_string()
                 .contains("three coordinates")
         );
+    }
+
+    #[test]
+    fn what_is_written_is_read_back() {
+        let points = [DVec3::ZERO, DVec3::X * 0.1, DVec3::Y / 3.0];
+        let part = |name: &str| (name.to_string(), &points[..], &[[0, 1, 2]][..]);
+        let text = obj_text(&["two\nlines".to_string()], &[part("a"), part("b")]);
+        let read = read_obj(text.as_bytes()).expect("an OBJ file");
+        assert_eq!(read.region_names, ["a", "b"]);
+        assert_eq!(read.surface.triangles(), [[0, 1, 2], [3, 4, 5]]);
+        assert_eq!(read.surface.points()[5], points[2], "to the last digit");
     }
 }

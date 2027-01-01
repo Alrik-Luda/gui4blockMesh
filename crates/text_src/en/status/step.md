@@ -5,9 +5,6 @@ The names of undo steps, as the Edit menu, the history window and the notices sh
 ## selection
 Selection
 
-## extrude_depth
-Extrude depth
-
 ## edit_block
 Edit block
 
@@ -103,9 +100,6 @@ Reorder vertices
 
 ## move_points
 Move points
-
-## delete
-Delete
 
 ## edit_couple
 Edit couple {name}

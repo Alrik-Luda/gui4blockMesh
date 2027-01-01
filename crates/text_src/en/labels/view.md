@@ -61,3 +61,6 @@ Show in this pane
 
 ## default_view
 Default ({view})
+
+## reading_geometry
+reading the geometry…

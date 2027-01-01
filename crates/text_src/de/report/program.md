@@ -8,6 +8,9 @@ Das Programm selbst: Dateien, die nicht gelesen oder geschrieben werden konnten.
 ## store_damaged
 {path} ist beschädigt ({reason})
 
+## model_damaged
+das Netz darin nennt Elemente, die es nicht hat
+
 ## store_damaged_moved
 {path} ist beschädigt ({reason}) und wurde nach {moved_to} verschoben
 

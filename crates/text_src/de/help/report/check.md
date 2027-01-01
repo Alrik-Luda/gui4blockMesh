@@ -251,6 +251,14 @@ weit sich die geschobenen Kanten drehen, um einer Biegung des Pfades zu folgen: 
 1 ganz. blockMesh bricht bei jedem Wert außerhalb von 0 bis 1 ab. Korrigieren Sie ihn im
 Dictionary.
 
+## too_many_cells
+tip: Das Netz hat mehr Punkte, als OpenFOAM nummerieren kann
+
+OpenFOAM nummeriert Punkte und Zellen mit 32 Bit, also bis 2147483647, und blockMesh zählt die
+Punkte jedes Blocks, bevor es die gemeinsamen zusammenführt. Suchen Sie eine vertippte
+[[help::glossary::CELL_COUNT|Zellanzahl]] in dem Block, den die Meldung nennt, im
+[[help::edit_block::WINDOW|Blockeditor]].
+
 ## two_dimensional_cells
 tip: Ein Block zwischen zwei empty- oder wedge-Flächen hat mehr als eine Zelle quer
 
@@ -340,12 +348,72 @@ geschriebene Dictionary. Die Felder des Case brauchen außerdem
 `#includeEtc "caseDicts/setConstraintTypes"`, damit die neuen Patches ihre Bedingungen
 bekommen. Siehe das [[help::couples::WINDOW|Fenster Nicht-konforme Kopplungen]].
 
+## curve_is_a_point
+tip: Eine gekrümmte Kante hat keine Länge
+
+Die Enden und alle Punkte dieser gekrümmten Kante liegen an derselben Stelle. Machen Sie eine
+Linie daraus oder rücken Sie ihre Enden auseinander.
+
 ## curve_points_coincide
 tip: Zwei benachbarte Punkte einer gekrümmten Kante liegen aufeinander
 
 Eine Kurve, die zweimal hintereinander durch dieselbe Stelle geht, hat dort keine Richtung,
 was ihr einen Knick oder eine Schleife geben kann. Verschieben Sie einen der Punkte, oder
 entfernen Sie ihn im [[help::edit_edge::WINDOW|Kanteneditor]].
+
+## cyclic_cells_do_not_meet
+tip: Die Zellen auf den beiden Seiten eines cyclic-Paars liegen sich nicht gegenüber
+
+Ein `cyclic`-Paar koppelt die erste Zellfläche des einen Patches mit der ersten des anderen,
+und so weiter. Beide Seiten brauchen also die gleichen Netzpunkte, nur verschoben oder
+gedreht: gleich viele Zellen, die gleiche Gradierung und die gleichen Kurven auf
+entsprechenden Kanten. Bearbeiten Sie die Kanten einer Seite im
+[[help::edit_edge::WINDOW|Kanteneditor]], oder machen Sie eine Seite mit
+[[help::command::mesh::LINEAR_PATTERN]] aus der anderen.
+
+## wedge_oblique
+tip: Ein wedge-Patch liegt an keiner Koordinatenebene an
+
+OpenFOAM bestimmt die Achse eines achsensymmetrischen Netzes aus seinen `wedge`-Patches.
+Jeder muss bis auf wenige Grad an der xy-, xz- oder yz-Ebene liegen. Drehen Sie alle Blöcke
+mit dem Werkzeug Drehen.
+
+## wedge_in_coordinate_plane
+tip: Ein wedge-Patch liegt genau in einer Koordinatenebene
+
+Die beiden `wedge`-Patches müssen gleichmäßig zu beiden Seiten einer Koordinatenebene liegen.
+Dieser liegt in ihr, wie es geschieht, wenn ein Keil von der Ebene aus statt um sie herum
+gezeichnet wird. Drehen Sie alle Blöcke mit dem Werkzeug Drehen um den halben Keilwinkel um
+die Achse zurück.
+
+## face_of_many_blocks
+tip: Mehr als zwei Blöcke haben dieselbe Fläche
+
+Eine Fläche liegt zwischen zwei Blöcken oder außen an einem. Ein dritter Block an ihr
+überschneidet sich mit einem der anderen. Entfernen Sie den überzähligen Block oder bauen Sie
+ihn auf einer anderen Fläche auf.
+
+## wedge_not_flat
+tip: Ein wedge-Patch ist keine Ebene
+
+Alle Flächen eines `wedge`-Patches müssen in einer Ebene durch die Achse liegen. Bringen Sie
+die abweichenden Punkte darauf zurück, etwa indem Sie sie auf eine Bezugsebene setzen.
+
+## merge_pair_apart
+tip: Zwei Patches, die blockMesh zusammenführen soll, berühren sich nicht
+
+`mergePatchPairs` verbindet Blöcke, deren Flächen aufeinander liegen, aber andere Zellen
+haben. Diese beiden Patches liegen zu weit auseinander oder nebeneinander. Schieben Sie die
+Blöcke zusammen, oder nehmen Sie das Paar aus dem Dictionary.
+
+## curve_of_no_block
+tip: Eine gekrümmte Kante gehört zu keinem Block
+
+blockMesh bricht an einer gekrümmten Kante ab, die keine Kante eines Blocks ist. Der Export
+schreibt diese deshalb als Kommentar, den nur dieses Programm liest, oder lässt sie aus, wenn
+Kommentare abgeschaltet sind. Das geschieht, wenn die Blöcke an der Kante gelöscht wurden, oder
+solange eine Kante vor ihrem Block gezeichnet ist. Bauen Sie den Block, der sie benutzt, oder
+löschen Sie die Kante.
 
 ## curve_turns_back
 tip: Eine gekrümmte Kante kehrt an einem ihrer Punkte in sich zurück
@@ -385,9 +453,10 @@ passend um.
 ## face_not_used_by_block
 tip: Eine projizierte oder überstrichene Fläche gehört zu keinem Block
 
-Eine Fläche wird nur geschrieben, wenn ein Block sie verwendet. Diese trägt eine Projektion
-oder einen Sweep, hat aber keinen Block, also wird sie ausgelassen. Bauen Sie den Block, den
-sie begrenzen soll, oder löschen Sie die Fläche.
+blockMesh kennt nur Flächen von Blöcken. Diese trägt eine Projektion oder einen Sweep, hat aber
+keinen Block; der Export schreibt sie deshalb als Kommentar, den nur dieses Programm liest,
+oder lässt sie aus, wenn Kommentare abgeschaltet sind. Bauen Sie den Block, den sie begrenzen
+soll, oder löschen Sie die Fläche.
 
 ## mapped_face_count_mismatch
 tip: Ein mapped-Patch und der Patch, von dem er mappt, haben verschieden viele Flächen
@@ -442,10 +511,11 @@ dort können umgestülpt herauskommen. Schieben Sie die Punkte zurück, sodass j
 ungefähr eben bleibt und der Block sich nicht selbst kreuzt.
 
 ## twisted_block_reported
-tip: Ein Block ist verdreht, und blockMesh wird es melden
+tip: Ein Block ist so verdreht, dass blockMesh daran abbricht
 
-Einige Ecken des Blocks sind linkshändig, wie bei einem verdrehten Block, und blockMesh prüft
-darauf, außer `checkBlockFaceOrientation` ist ausgeschaltet. Verschieben Sie die Punkte so,
+Einige Flächen des Blocks zeigen nach innen: Von ihnen aus gesehen liegen alle anderen
+Flächen außen. blockMesh bricht an einem solchen Block ab, außer `checkBlockFaceOrientation`
+ist ausgeschaltet. Verschieben Sie die Punkte so,
 dass sich der Block nicht über sich selbst faltet, oder drehen Sie ihn mit
 [[help::command::mesh::REORDER_VERTICES]] richtig herum, wenn seine Ecken einfach in falscher
 Reihenfolge stehen.

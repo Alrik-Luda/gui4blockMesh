@@ -138,8 +138,6 @@ pub struct ProjectOverrides {
     pub anchors_placed_points: Option<bool>,
     /// The check while dragging.
     pub has_live_check: Option<bool>,
-    /// Typed values in the transform tools' dialogs apply at once.
-    pub applies_typed_at_once: Option<bool>,
     /// Cells per direction of a new block.
     pub default_block_cells: Option<u32>,
     /// What happens to edits the relations do not allow.
@@ -186,9 +184,6 @@ impl ProjectOverrides {
         }
         if let Some(value) = self.has_live_check {
             editing.has_live_check = value;
-        }
-        if let Some(value) = self.applies_typed_at_once {
-            editing.applies_typed_at_once = value;
         }
         if let Some(value) = self.default_block_cells {
             editing.default_block_cells = value;

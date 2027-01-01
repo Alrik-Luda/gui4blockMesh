@@ -85,11 +85,7 @@ fn value_text(value: Number) -> String {
 impl ViewportApp {
     /// Opens the Variables dialog, or closes it.
     pub(super) fn toggle_variables_window(&mut self) {
-        let is_open = self.is_variables_window_open;
-        if !is_open {
-            self.close_tool_windows();
-        }
-        self.is_variables_window_open = !is_open && self.document.is_some();
+        self.variables.is_window_open = !self.variables.is_window_open && self.document.is_some();
     }
 
     /// The Variables dialog: a row per variable (name, expression, value), add and remove.
@@ -98,77 +94,75 @@ impl ViewportApp {
         ctx: &egui::Context,
         dock: Option<&mut egui::Ui>,
     ) {
-        if !self.is_variables_window_open {
+        if !self.variables.is_window_open {
             return;
         }
         let Some(document) = &self.document else {
-            self.is_variables_window_open = false;
+            self.variables.is_window_open = false;
             return;
         };
         let rows = variable_pairs(&document.model.settings().variables);
         let results = row_results(&rows);
         let mut is_open = true;
         let mut edits = Vec::new();
-        super::side_panel::dialog_frame(
-            ctx,
-            dock,
+        super::side_panel::Dialog::new(
+            "variables_window",
             text_src::label(labels::tools::VARIABLES),
-            egui::Id::new("variables_window"),
-            &mut is_open,
-            egui::Align2::RIGHT_BOTTOM,
-            |ui| {
-                crate::ui::help::window_area(ui, help::variables::WINDOW);
-                if rows.is_empty() {
-                    ui.label(egui::RichText::new(text_src::label(labels::variables::NONE)).weak());
-                }
-                egui::Grid::new("variables_grid")
-                    .num_columns(4)
-                    .striped(true)
-                    .show(ui, |ui| {
-                        if !rows.is_empty() {
-                            ui.strong(text_src::label(labels::variables::NAME));
-                            ui.strong(text_src::label(labels::variables::EXPRESSION));
-                            ui.strong(text_src::label(labels::variables::VALUE));
-                            ui.end_row();
-                        }
-                        for (index, (name, expression)) in rows.iter().enumerate() {
-                            let (field, typed) =
-                                typed_text(ui, &format!("name.{index}"), name, 70.0, false, "");
-                            field.help(help::variables::NAME);
-                            edits.extend(typed.map(|name| VariableEdit::Name(index, name)));
-                            let key = format!("expression.{index}");
-                            let (field, typed) = typed_text(ui, &key, expression, 130.0, false, "");
-                            field.help(help::variables::EXPRESSION);
-                            edits.extend(typed.map(|text| VariableEdit::Expression(index, text)));
-                            match &results[index] {
-                                Ok(value) => {
-                                    ui.label(value_text(*value));
-                                }
-                                Err(problem) if problem.is_empty() => {
-                                    ui.label("–");
-                                }
-                                // The problem itself is listed under the table.
-                                Err(_) => {
-                                    ui.colored_label(ui.visuals().warn_fg_color, "!");
-                                }
-                            }
-                            if ui.small_button("🗑").help(help::variables::REMOVE).clicked() {
-                                edits.push(VariableEdit::Remove(index));
-                            }
-                            ui.end_row();
-                        }
-                    });
-                for problem in results.iter().filter_map(|r| r.as_ref().err()) {
-                    if !problem.is_empty() {
-                        ui.colored_label(ui.visuals().warn_fg_color, problem);
+            help::variables::WINDOW,
+        )
+        // Floating, it stays clear of the dialogs it is open beside.
+        .centred()
+        .show(ctx, dock, &mut is_open, |ui| {
+            if rows.is_empty() {
+                ui.label(egui::RichText::new(text_src::label(labels::variables::NONE)).weak());
+            }
+            egui::Grid::new("variables_grid")
+                .num_columns(4)
+                .striped(true)
+                .show(ui, |ui| {
+                    if !rows.is_empty() {
+                        ui.strong(text_src::label(labels::variables::NAME));
+                        ui.strong(text_src::label(labels::variables::EXPRESSION));
+                        ui.strong(text_src::label(labels::variables::VALUE));
+                        ui.end_row();
                     }
+                    for (index, (name, expression)) in rows.iter().enumerate() {
+                        let (field, typed) =
+                            typed_text(ui, &format!("name.{index}"), name, 70.0, false, "");
+                        field.help(help::variables::NAME);
+                        edits.extend(typed.map(|name| VariableEdit::Name(index, name)));
+                        let key = format!("expression.{index}");
+                        let (field, typed) = typed_text(ui, &key, expression, 130.0, false, "");
+                        field.help(help::variables::EXPRESSION);
+                        edits.extend(typed.map(|text| VariableEdit::Expression(index, text)));
+                        match &results[index] {
+                            Ok(value) => {
+                                ui.label(value_text(*value));
+                            }
+                            Err(problem) if problem.is_empty() => {
+                                ui.label("–");
+                            }
+                            // The problem itself is listed under the table.
+                            Err(_) => {
+                                ui.colored_label(ui.visuals().warn_fg_color, "!");
+                            }
+                        }
+                        if ui.small_button("🗑").help(help::variables::REMOVE).clicked() {
+                            edits.push(VariableEdit::Remove(index));
+                        }
+                        ui.end_row();
+                    }
+                });
+            for problem in results.iter().filter_map(|r| r.as_ref().err()) {
+                if !problem.is_empty() {
+                    ui.colored_label(ui.visuals().warn_fg_color, problem);
                 }
-                if ui.button(text_src::label(labels::variables::ADD)).clicked() {
-                    edits.push(VariableEdit::Add);
-                }
-            },
-        );
-        self.is_variables_window_open = is_open;
+            }
+            if ui.button(text_src::label(labels::variables::ADD)).clicked() {
+                edits.push(VariableEdit::Add);
+            }
+        });
+        self.variables.is_window_open = is_open;
         for edit in edits {
             self.apply_variable_edit(edit);
         }
@@ -182,7 +176,6 @@ impl ViewportApp {
         };
         let mut variables = model.settings().variables.clone();
         let values = variable_values(&variables).unwrap_or_default();
-        let mut renamed = None;
         let mut rename = None;
         // What the error calls the edit.
         let subject;
@@ -223,13 +216,12 @@ impl ViewportApp {
                     let refusal = Message::new(report::tools::VARIABLE_REFUSED)
                         .with("name", subject)
                         .with("reason", text_src::label(problem));
-                    self.notices.post(Severity::Error, refusal);
+                    self.messages.notices.post(Severity::Error, refusal);
                     return;
                 }
-                let (model, named) = rename_variable(model, index, &name);
+                let (_, named) = rename_variable(model, index, &name);
                 rename = Some((subject.clone(), name));
                 variables = named;
-                renamed = Some(model);
             }
             VariableEdit::Expression(index, text) => {
                 let Some(variable) = variables.get_mut(index).filter(|_| !text.is_empty()) else {
@@ -242,28 +234,14 @@ impl ViewportApp {
                 };
             }
         }
-        if self.has_step_tree {
-            match self.take_variables(variables, rename.as_ref()) {
-                Ok(()) => {
-                    self.work_out_variables();
-                    if let Some((old, new)) = rename {
-                        self.rename_in_editors(&old, &new);
-                    }
-                }
-                Err((name, reason)) => self.note_variable_refused(&subject, &name, &reason),
-            }
-            return;
-        }
-        let model = renamed.as_ref().unwrap_or(model);
-        match commands_to_apply_variables(model, variables, self.expression_factor()) {
-            Ok(commands) => {
-                self.apply_edit(Message::new(status::step::APPLY_VARIABLES), commands);
+        match self.take_variables(variables, rename.as_ref()) {
+            Ok(()) => {
                 self.work_out_variables();
                 if let Some((old, new)) = rename {
                     self.rename_in_editors(&old, &new);
                 }
             }
-            Err((name, message)) => self.note_variable_refused(&subject, &name, &message),
+            Err((name, reason)) => self.note_variable_refused(&subject, &name, &reason),
         }
     }
 
@@ -279,7 +257,7 @@ impl ViewportApp {
         let refusal = Message::new(report::tools::VARIABLE_REFUSED)
             .with("name", subject)
             .with("reason", reason);
-        self.notices.post(Severity::Error, refusal);
+        self.messages.notices.post(Severity::Error, refusal);
     }
 
     /// Makes `variables` those of the model before the first step and carries all steps out
@@ -298,7 +276,7 @@ impl ViewportApp {
         };
         let model = &document.model;
         let factor = self.expression_factor();
-        let mut steps = self.history.steps().clone();
+        let mut steps = self.history.edits.steps().clone();
         let has_steps = !steps.steps().is_empty();
         let base = steps.base().filter(|_| has_steps).unwrap_or(model);
         let mut base = base.clone();
@@ -344,7 +322,7 @@ impl ViewportApp {
         let n_lost = before.saturating_sub(super::step_tree::n_active(&redone.0));
         let label = Message::new(status::step::APPLY_VARIABLES);
         if self.take_redone_steps(label, redone) && n_lost > 0 {
-            self.notices.post(
+            self.messages.notices.post(
                 Severity::Warning,
                 Message::new(report::steps::STEPS_LOST).with("n", n_lost),
             );

@@ -9,34 +9,32 @@
 //! to every block that shares an edge with it (`block_changes`), and Apply makes all of it
 //! one undo step.
 
+mod grading_fields;
+
 use std::collections::BTreeMap;
 
 use crate::editing::variables::{cell_links, command_to_link_cells};
 use crate::ui::help::HelpHover;
-use crate::ui::number_field::NumberField;
+use crate::ui::widgets::remark;
 use glam::DVec3;
 use mesh_model::{
-    Block, BlockId, BlockMeshModel, GradingEntry, GradingSegment, HEX_EDGE_CORNERS, ModelCommand,
-    VertexId,
+    Block, BlockId, BlockMeshModel, GradingEntry, HEX_EDGE_CORNERS, ModelCommand, VertexId,
 };
 
+pub(super) use self::grading_fields::{
+    CountField, DirectionGrading, GradingFields, cell_count_field,
+};
 use super::ViewportApp;
-use super::tool_dialog::field_text;
 use crate::editing::blocks::block_changes;
 use crate::editing::edges::edge_changes;
-use crate::editing::grading::{Walls, wall_layout};
-use crate::editing::regions::region_name_problem;
 use crate::editing::steps::StepValue;
 use crate::reports::severity_colour;
 use crate::selection::{ElementKind, element_key};
 use crate::viewport::camera::CameraState;
 use crate::viewport::screen_position;
 use diagnostics::Severity;
-use dialects::openfoam14::{STEEP_GRADING_FACTOR, steepest_step};
-use text_src::{HelpMessage, Message, ReportId, help, labels, report, status};
+use text_src::{Message, ReportId, help, labels, report, status};
 
-/// The most cells the block editor takes in one direction.
-pub(super) const MAX_CELLS: u32 = 100_000;
 /// The smallest and largest expansion ratio the block editor takes.
 const RATIO_RANGE: std::ops::RangeInclusive<f64> = 0.001..=1000.0;
 /// The smallest and largest length or cell share of a segment (blockMesh scales the shares
@@ -46,66 +44,6 @@ const SHARE_RANGE: std::ops::RangeInclusive<f64> = 0.0001..=1_000_000.0;
 const DIRECTION_MARK_SHARE: f64 = 0.6;
 /// Width of a direction mark, in pixels (its dark halo is twice as wide).
 const DIRECTION_MARK_WIDTH_PX: f32 = 2.0;
-
-/// How one direction of the block is graded in the window.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum DirectionGrading {
-    /// One expansion ratio along the whole direction, the same on all four edges.
-    Ratio(f64),
-    /// Segments (multi-grading) as typed, the same on all four edges.
-    Segments(Vec<GradingSegment>),
-    /// The four edges are graded differently (`edgeGrading`): kept as it is.
-    EdgeByEdge,
-}
-
-impl DirectionGrading {
-    /// How the four edge `entries` of one direction are graded (one entry: one edge).
-    pub(super) fn of(entries: &[GradingEntry]) -> Self {
-        let first = &entries[0];
-        if !entries.iter().all(|entry| entry.is_close_to(first)) {
-            return DirectionGrading::EdgeByEdge;
-        }
-        match first {
-            GradingEntry::Single(ratio) => DirectionGrading::Ratio(*ratio),
-            GradingEntry::Multi(segments) => DirectionGrading::Segments(segments.clone()),
-        }
-    }
-
-    /// The grading of every edge of the direction, unless it is graded edge by edge.
-    pub(super) fn entry(&self) -> Option<GradingEntry> {
-        match self {
-            DirectionGrading::Ratio(ratio) => Some(GradingEntry::Single(*ratio)),
-            DirectionGrading::Segments(segments) => Some(GradingEntry::Multi(segments.clone())),
-            DirectionGrading::EdgeByEdge => None,
-        }
-    }
-
-    /// The same grading seen from the other end: a ratio inverted, segments in reverse
-    /// order with their ratios inverted.
-    pub(super) fn reversed(&self) -> Self {
-        match self.entry() {
-            Some(entry) => DirectionGrading::of(&[entry.reversed()]),
-            None => DirectionGrading::EdgeByEdge,
-        }
-    }
-
-    /// A short text of the grading for the direction marks and the notice: empty for a
-    /// ratio of 1.
-    pub(super) fn summary(&self) -> String {
-        match self {
-            DirectionGrading::Ratio(ratio) if (ratio - 1.0).abs() <= 1e-12 => String::new(),
-            DirectionGrading::Ratio(ratio) => Message::new(status::window::edit_block::RATIO)
-                .with("ratio", text_src::numbers::significant(*ratio, 4))
-                .resolve(),
-            DirectionGrading::Segments(segments) => Message::new(report::count::SEGMENTS)
-                .with("n", segments.len())
-                .resolve(),
-            DirectionGrading::EdgeByEdge => {
-                Message::new(status::window::edit_block::EDGE_BY_EDGE).resolve()
-            }
-        }
-    }
-}
 
 /// The block editor: the block it edits, and its counts and grading as typed.
 #[derive(Clone, Debug, PartialEq)]
@@ -136,10 +74,6 @@ pub(super) struct BlockWindow {
     opening_edge_gradings: [DirectionGrading; 12],
     /// The first cell of each edge's wall presets, as `wall_cells`.
     pub(super) edge_wall_cells: [f64; 12],
-    /// The region (cell zone) as typed; empty for none.
-    pub(super) region: String,
-    /// The region when the window opened.
-    opening_region: Option<String>,
 }
 
 impl BlockWindow {
@@ -165,14 +99,7 @@ impl BlockWindow {
             opening_edge_gradings: edge_gradings.clone(),
             edge_gradings,
             edge_wall_cells: [0.0; 12],
-            region: block.zone.clone().unwrap_or_default(),
-            opening_region: block.zone.clone(),
         }
-    }
-
-    /// The region as typed: `None` for an empty field.
-    fn typed_region(&self) -> Option<String> {
-        Some(self.region.trim().to_string()).filter(|r| !r.is_empty())
     }
 
     /// Switches between directions and edges, carrying what was edited over: a changed
@@ -202,14 +129,12 @@ impl BlockWindow {
         }
     }
 
-    /// True while nothing is edited: counts, gradings and region as the editor opened with
-    /// them. The preset fields and the edge grading toggle do not count.
+    /// True while nothing is edited: counts and gradings as the editor opened with them. The preset fields and the edge grading toggle do not count.
     pub(super) fn is_untouched(&self) -> bool {
         self.counts == self.opening_counts
             && self.links == self.opening_links
             && self.gradings == self.opening_gradings
             && self.edge_gradings == self.opening_edge_gradings
-            && self.typed_region() == self.opening_region
     }
 
     /// Takes over from `old`, the editor on the same block before it was filled from the
@@ -258,383 +183,45 @@ pub(super) fn changed_count(
     })
 }
 
-/// The ratio a typed `value` stands for: a negative number is the inverse of its size
-/// (-2 gives 0.5), so shrinking cells can be typed as easily as growing ones; the result
-/// is kept within the ratio range (0 gives the smallest ratio).
-fn ratio_from_input(value: f64) -> f64 {
-    let ratio = if value < 0.0 { 1.0 / -value } else { value };
-    ratio.clamp(*RATIO_RANGE.start(), *RATIO_RANGE.end())
-}
-
-/// A field for an expansion ratio: dragging stays within the ratio range, a typed number
-/// goes through [`ratio_from_input`].
-fn ratio_field(ui: &mut egui::Ui, ratio: &mut f64) -> egui::Response {
-    let mut shown = *ratio;
-    let response = ui
-        .add(
-            NumberField::new(&mut shown)
-                .range(-*RATIO_RANGE.end()..=*RATIO_RANGE.end())
-                .speed(0.01)
-                .max_decimals(4),
-        )
-        .help(help::edit_block::RATIO);
-    if response.changed() {
-        *ratio = if response.dragged() {
-            shown.clamp(*RATIO_RANGE.start(), *RATIO_RANGE.end())
-        } else {
-            ratio_from_input(shown)
-        };
-    }
-    response
-}
-
-/// "a to b unit", or "a unit" when both are the same: the first and last of `sizes`.
-fn size_range_text(sizes: &[f64], unit: &str) -> String {
-    match (sizes.first(), sizes.last()) {
-        (Some(first), Some(last)) if (first - last).abs() > 1e-9 * first.abs().max(last.abs()) => {
-            Message::new(labels::edit_block::SIZE_RANGE)
-                .with("first", text_src::numbers::significant(*first, 4))
-                .with("last", text_src::numbers::significant(*last, 4))
-                .with("unit", unit)
-                .resolve()
-        }
-        (Some(first), _) => format!("{} {unit}", text_src::numbers::significant(*first, 4)),
-        _ => text_src::label(labels::edit_block::NO_CELLS).to_string(),
-    }
-}
-
-/// The cell count shown at the head of a grading row.
-pub(super) enum CountField<'a> {
-    /// Editable (a direction of Edit block), with the expression that gives it, if one does.
-    Editable(&'a mut u32, &'a mut Option<String>),
-    /// Shown only (an edge: its count belongs to the direction).
-    Shown(u32),
-    /// Not shown (an edge row under its direction).
-    Hidden(u32),
-}
-
-impl CountField<'_> {
-    /// The count.
-    fn value(&self) -> u32 {
-        match self {
-            CountField::Editable(count, _) => **count,
-            CountField::Shown(count) | CountField::Hidden(count) => *count,
-        }
-    }
-}
-
-/// A grading row: its head (title, count, one ratio or segments, the ratio), what it gives
-/// (length, cell sizes, steepest step), and for segments the segment table with its
-/// presets. Shared by the directions and edges of Edit block and by Edit edge. A problem to
-/// post as a warning (a preset that does not fit) comes back.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn grading_ui(
+/// The count of one direction of `block` and the grading of each of its four edges, which
+/// are `lengths` long; the problems to post.
+fn show_edges_of_direction(
     ui: &mut egui::Ui,
-    salt: (&str, usize),
-    title: &str,
-    mut count: CountField<'_>,
-    grading: &mut DirectionGrading,
-    wall_cell: &mut f64,
-    length: f64,
+    window: &mut BlockWindow,
+    block: &Block,
+    direction: usize,
+    lengths: &[f64],
     unit: &str,
-) -> Option<Message<ReportId>> {
-    let mut problem = None;
-    let warning = severity_colour(ui.visuals(), Severity::Warning);
+) -> Vec<Message<ReportId>> {
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(title).strong());
-        match &mut count {
-            CountField::Editable(count, link) => {
-                ui.add(
-                    NumberField::new(*count)
-                        .link(link)
-                        .range(1..=MAX_CELLS)
-                        .speed(0.25)
-                        .suffix(format!(
-                            " {}",
-                            text_src::label(labels::edit_block::CELLS_SUFFIX)
-                        )),
-                );
-            }
-            CountField::Shown(count) => {
-                ui.label(
-                    egui::RichText::new(
-                        Message::new(report::count::CELLS)
-                            .with("n", count)
-                            .resolve(),
-                    )
-                    .weak(),
-                )
-                .help(help::edit_block::CELLS_BELONG_TO_DIRECTION);
-            }
-            CountField::Hidden(_) => {}
+        ui.label(egui::RichText::new(format!("x{}", direction + 1)).strong());
+        let link = &mut window.links[direction];
+        cell_count_field(ui, &mut window.counts[direction], link);
+    });
+    let mut problems = Vec::new();
+    for (edge, length) in (direction * 4..).zip(lengths) {
+        let [a, b] = HEX_EDGE_CORNERS[edge];
+        if block.vertices[a] == block.vertices[b] {
+            continue;
         }
-        let label = match grading {
-            DirectionGrading::Ratio(_) => text_src::label(labels::edit_block::ONE_RATIO),
-            DirectionGrading::Segments(_) => text_src::label(labels::edit_block::SEGMENTS),
-            DirectionGrading::EdgeByEdge => text_src::label(labels::edit_block::EDGE_BY_EDGE),
+        let title = Message::new(labels::edit_block::EDGE_FROM_TO)
+            .with("first", a)
+            .with("last", b);
+        let row = GradingFields {
+            salt: ("edit_block_edge", edge),
+            title: &title.resolve(),
+            count: CountField::Hidden(window.counts[direction]),
+            grading: &mut window.edge_gradings[edge],
+            wall_cell: &mut window.edge_wall_cells[edge],
+            length: *length,
+            unit,
         };
-        let count = count.value();
-        egui::ComboBox::from_id_salt(("grading_mode", salt))
-            .selected_text(label)
-            .width(96.0)
-            .show_ui(ui, |ui| {
-                let is_ratio = matches!(grading, DirectionGrading::Ratio(_));
-                if ui
-                    .selectable_label(is_ratio, text_src::label(labels::edit_block::ONE_RATIO))
-                    .clicked()
-                    && !is_ratio
-                {
-                    *grading = DirectionGrading::Ratio(match &*grading {
-                        DirectionGrading::Segments(segments) => {
-                            let sizes =
-                                GradingEntry::Multi(segments.clone()).cell_sizes(1.0, count);
-                            match (sizes.first(), sizes.last()) {
-                                (Some(first), Some(last)) if *first > 0.0 => last / first,
-                                _ => 1.0,
-                            }
-                        }
-                        _ => 1.0,
-                    });
-                }
-                let is_segments = matches!(grading, DirectionGrading::Segments(_));
-                if ui
-                    .selectable_label(is_segments, text_src::label(labels::edit_block::SEGMENTS))
-                    .clicked()
-                    && !is_segments
-                {
-                    let ratio = match &*grading {
-                        DirectionGrading::Ratio(ratio) => *ratio,
-                        _ => 1.0,
-                    };
-                    *grading = DirectionGrading::Segments(vec![GradingSegment {
-                        fraction: 1.0,
-                        cells: 1.0,
-                        expansion: ratio,
-                    }]);
-                }
-                if matches!(grading, DirectionGrading::EdgeByEdge) {
-                    ui.add_enabled(
-                        false,
-                        egui::Button::selectable(
-                            true,
-                            text_src::label(labels::edit_block::EDGE_BY_EDGE),
-                        ),
-                    )
-                    .disabled_help(help::edit_block::EDGE_BY_EDGE);
-                }
-            });
-        if let DirectionGrading::Ratio(ratio) = grading {
-            ratio_field(ui, ratio);
-        }
-    });
-
-    let count = count.value();
-    let sizes = grading
-        .entry()
-        .map(|entry| entry.cell_sizes(length, count))
-        .unwrap_or_default();
-    let length_text = field_text(length);
-    let long = Message::new(status::window::edit_block::LONG)
-        .with("length", &length_text)
-        .with("unit", unit);
-    let detail = if matches!(grading, DirectionGrading::Segments(_)) {
-        let smallest = sizes.iter().copied().fold(f64::INFINITY, f64::min);
-        let largest = sizes.iter().copied().fold(0.0, f64::max);
-        if smallest.is_finite() {
-            Message::new(status::window::edit_block::LONG_CELLS_FROM)
-                .with("length", &length_text)
-                .with("unit", unit)
-                .with("sizes", size_range_text(&[smallest, largest], unit))
-        } else {
-            long
-        }
-    } else if !sizes.is_empty() {
-        Message::new(status::window::edit_block::LONG_CELLS)
-            .with("length", &length_text)
-            .with("unit", unit)
-            .with("sizes", size_range_text(&sizes, unit))
-    } else {
-        long
-    };
-    let detail = detail.resolve();
-    let steepest = steepest_step(&sizes);
-    ui.horizontal(|ui| {
-        ui.add_space(18.0);
-        ui.label(egui::RichText::new(detail).small().weak());
-        if steepest > STEEP_GRADING_FACTOR * (1.0 + 1e-9) {
-            ui.label(
-                egui::RichText::new(
-                    Message::new(status::window::edit_block::STEPS_UP_TO)
-                        .with("factor", text_src::numbers::decimals(steepest, 2))
-                        .resolve(),
-                )
-                .small()
-                .color(warning),
-            )
-            .help_message(
-                &HelpMessage::new(help::edit_block::STEEP_GRADING)
-                    .with("factor", STEEP_GRADING_FACTOR),
-            );
-        }
-    });
-
-    let DirectionGrading::Segments(segments) = grading else {
-        return problem;
-    };
-    let section_cells = GradingEntry::Multi(segments.clone()).section_cells(count);
-    let mut removed = None;
-    ui.horizontal(|ui| {
-        ui.add_space(18.0);
-        egui::Grid::new(("grading_segments", salt))
-            .num_columns(5)
-            .spacing([6.0, 2.0])
-            .show(ui, |ui| {
-                ui.label(
-                    egui::RichText::new(text_src::label(labels::edit_block::LENGTH))
-                        .small()
-                        .weak(),
-                )
-                .help(help::edit_block::SEGMENT_LENGTH);
-                ui.label(
-                    egui::RichText::new(text_src::label(labels::edit_block::CELLS))
-                        .small()
-                        .weak(),
-                )
-                .help(help::edit_block::SEGMENT_CELLS);
-                ui.label(
-                    egui::RichText::new(text_src::label(labels::edit_block::RATIO))
-                        .small()
-                        .weak(),
-                )
-                .help(help::edit_block::RATIO);
-                ui.label("");
-                ui.label("");
-                ui.end_row();
-                let mut start = 0;
-                let n_segments = segments.len();
-                for (index, segment) in segments.iter_mut().enumerate() {
-                    ui.add(
-                        NumberField::new(&mut segment.fraction)
-                            .range(SHARE_RANGE)
-                            .speed(0.005)
-                            .max_decimals(4),
-                    );
-                    ui.add(
-                        NumberField::new(&mut segment.cells)
-                            .range(SHARE_RANGE)
-                            .speed(0.005)
-                            .max_decimals(4),
-                    );
-                    ratio_field(ui, &mut segment.expansion);
-                    let n_cells = section_cells.get(index).copied().unwrap_or(0) as usize;
-                    let own = sizes.get(start..start + n_cells).unwrap_or(&[]);
-                    start += n_cells;
-                    if n_cells == 0 {
-                        ui.label(
-                            egui::RichText::new(text_src::label(labels::edit_block::NO_CELLS))
-                                .small()
-                                .color(warning),
-                        )
-                        .help(help::edit_block::SEGMENT_NO_CELLS);
-                    } else {
-                        ui.label(
-                            egui::RichText::new(
-                                Message::new(status::window::edit_block::SEGMENT_CELLS)
-                                    .with_text(
-                                        "cells",
-                                        Message::new(report::count::CELLS).with("n", n_cells),
-                                    )
-                                    .with("sizes", size_range_text(own, unit))
-                                    .resolve(),
-                            )
-                            .small()
-                            .weak(),
-                        );
-                    }
-                    if n_segments > 1
-                        && ui
-                            .small_button("🗑")
-                            .help(help::edit_block::SEGMENT_REMOVE)
-                            .clicked()
-                    {
-                        removed = Some(index);
-                    }
-                    ui.end_row();
-                }
-            });
-    });
-    if let Some(index) = removed {
-        segments.remove(index);
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            ui.vertical(|ui| problems.extend(row.show(ui)));
+        });
     }
-    let length_per_cell = length / f64::from(count.max(1));
-    if *wall_cell <= 0.0 {
-        *wall_cell = length_per_cell / 10.0;
-    }
-    let mut preset = None;
-    ui.horizontal(|ui| {
-        ui.add_space(18.0);
-        if ui
-            .small_button(text_src::label(labels::edit_block::SEGMENT))
-            .help(help::edit_block::SEGMENT_ADD)
-            .clicked()
-            && let Some(last) = segments.last().cloned()
-        {
-            segments.push(last);
-        }
-        ui.separator();
-        ui.label(
-            egui::RichText::new(text_src::label(labels::edit_block::REFINE_WITH_FIRST_CELL))
-                .small()
-                .weak(),
-        );
-        ui.add(
-            NumberField::new(wall_cell)
-                .range(0.0..=length)
-                .speed(length_per_cell / 200.0)
-                .max_decimals(6)
-                .suffix(format!(" {unit}"))
-                .length(),
-        );
-        for (text, walls, hint_id) in [
-            (
-                labels::edit_block::AT_START,
-                Walls::Start,
-                help::edit_block::PRESET_START,
-            ),
-            (
-                labels::edit_block::AT_BOTH,
-                Walls::Both,
-                help::edit_block::PRESET_BOTH,
-            ),
-            (
-                labels::edit_block::AT_END,
-                Walls::End,
-                help::edit_block::PRESET_END,
-            ),
-        ] {
-            if ui
-                .small_button(text_src::label(text))
-                .help(hint_id)
-                .clicked()
-            {
-                preset = Some(walls);
-            }
-        }
-    });
-    if let Some(walls) = preset {
-        match wall_layout(length, count, *wall_cell, walls) {
-            Ok(GradingEntry::Multi(laid_out)) => *segments = laid_out,
-            Ok(GradingEntry::Single(ratio)) => {
-                *segments = vec![GradingSegment {
-                    fraction: 1.0,
-                    cells: 1.0,
-                    expansion: ratio,
-                }]
-            }
-            Err(text) => problem = Some(text),
-        }
-    }
-    problem
+    problems
 }
 
 /// Puts `block` as the change of `id` into `changes`, replacing an earlier one.
@@ -647,8 +234,7 @@ fn upsert(changes: &mut Vec<(BlockId, Block)>, id: BlockId, block: Block) {
 
 /// Everything the block editor changes, carried over to the blocks sharing edges: the
 /// counts and the changed direction gradings (`block_changes`), else the changed edges one by
-/// one (`edge_changes`, with the toggle on), and the region of its one block. An error when
-/// linked directions disagree or the region name is not one word.
+/// one (`edge_changes`, with the toggle on). An error when linked directions disagree.
 pub(super) fn window_changes(
     model: &BlockMeshModel,
     window: &BlockWindow,
@@ -688,17 +274,6 @@ pub(super) fn window_changes(
             }
         }
     }
-    let region = window.typed_region();
-    if region != window.opening_region {
-        if let Some(problem) = region.as_deref().and_then(region_name_problem) {
-            return Err(problem);
-        }
-        if let Some(block) = scratch.block(window.block) {
-            let mut changed = block.clone();
-            changed.zone = region;
-            upsert(&mut changes, window.block, changed);
-        }
-    }
     changes.retain(|(id, block)| model.block(*id) != Some(block));
     Ok(changes)
 }
@@ -714,9 +289,9 @@ impl ViewportApp {
             .iter_blocks()
             .find(|(_, block)| block.vertices == vertices)
         {
-            self.block_window = Some(BlockWindow::of(&document.model, id, block));
-            self.edge_window = None;
-            self.face_window = None;
+            self.windows.block = Some(BlockWindow::of(&document.model, id, block));
+            self.windows.edge = None;
+            self.windows.face = None;
         }
     }
 
@@ -727,6 +302,7 @@ impl ViewportApp {
             return;
         };
         let picked: Vec<Vec<VertexId>> = self
+            .pick
             .selection
             .explicit(ElementKind::Block)
             .iter()
@@ -736,13 +312,13 @@ impl ViewportApp {
             self.scene
                 .elements_of(ElementKind::Block)
                 .into_iter()
-                .filter(|key| self.selection.contains_all(key))
+                .filter(|key| self.pick.selection.contains_all(key))
                 .collect()
         } else {
             picked
         };
         let [key] = candidates.as_slice() else {
-            self.notices.post(
+            self.messages.notices.post(
                 Severity::Note,
                 Message::new(report::blocks::SELECT_ONE_BLOCK).with_text(
                     "blocks",
@@ -756,9 +332,9 @@ impl ViewportApp {
             .iter_blocks()
             .find(|(_, block)| element_key(&block.vertices) == *key)
         {
-            self.block_window = Some(BlockWindow::of(&document.model, id, block));
-            self.edge_window = None;
-            self.face_window = None;
+            self.windows.block = Some(BlockWindow::of(&document.model, id, block));
+            self.windows.edge = None;
+            self.windows.face = None;
         }
     }
 
@@ -801,9 +377,9 @@ impl ViewportApp {
     /// follow a change, and Apply and Cancel while something is pending. Closes by itself
     /// when its block is gone (an undo).
     pub(super) fn show_block_editor(&mut self, ui: &mut egui::Ui) {
-        let is_pending = self.is_editor_pending;
+        let is_pending = self.section.is_pending;
         let unit = self.unit_label();
-        let Some(block_id) = self.block_window.as_ref().map(|window| window.block) else {
+        let Some(block_id) = self.windows.block.as_ref().map(|window| window.block) else {
             return;
         };
         let Some(block) = self
@@ -812,15 +388,15 @@ impl ViewportApp {
             .and_then(|document| document.model.block(block_id))
             .cloned()
         else {
-            self.block_window = None;
+            self.windows.block = None;
             return;
         };
         let lengths = self.direction_lengths(&block);
         let edge_lengths = self.edge_lengths(&block);
-        let Some(window) = &mut self.block_window else {
+        let Some(window) = &mut self.windows.block else {
             return;
         };
-        let shows_preview = &mut self.shows_grading_preview;
+        let shows_preview = &mut self.preview.is_wanted;
         let model = &self.document.as_ref().expect("checked above").model;
         let preview = window_changes(model, window);
         let mut problems = Vec::new();
@@ -843,78 +419,35 @@ impl ViewportApp {
             });
             ui.add_space(4.0);
             // The side panel scrolls, so the directions take the height they need.
-            ui.scope(|ui| {
-                for (direction, length) in lengths.into_iter().enumerate() {
-                    let title = format!("x{}", direction + 1);
-                    if window.is_edge_grading {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(&title).strong());
-                            ui.add(
-                                NumberField::new(&mut window.counts[direction])
-                                    .link(&mut window.links[direction])
-                                    .range(1..=MAX_CELLS)
-                                    .speed(0.25)
-                                    .suffix(format!(
-                                        " {}",
-                                        text_src::label(labels::edit_block::CELLS_SUFFIX)
-                                    )),
-                            );
-                        });
-                        for edge in direction * 4..direction * 4 + 4 {
-                            let [a, b] = HEX_EDGE_CORNERS[edge];
-                            if block.vertices[a] == block.vertices[b] {
-                                continue;
-                            }
-                            ui.horizontal(|ui| {
-                                ui.add_space(14.0);
-                                ui.vertical(|ui| {
-                                    problems.extend(grading_ui(
-                                        ui,
-                                        ("edit_block_edge", edge),
-                                        &Message::new(labels::edit_block::EDGE_FROM_TO)
-                                            .with("first", a)
-                                            .with("last", b)
-                                            .resolve(),
-                                        CountField::Hidden(window.counts[direction]),
-                                        &mut window.edge_gradings[edge],
-                                        &mut window.edge_wall_cells[edge],
-                                        edge_lengths[edge],
-                                        &unit,
-                                    ));
-                                });
-                            });
-                        }
-                    } else {
-                        problems.extend(grading_ui(
-                            ui,
-                            ("edit_block_direction", direction),
-                            &title,
-                            CountField::Editable(
-                                &mut window.counts[direction],
-                                &mut window.links[direction],
-                            ),
-                            &mut window.gradings[direction],
-                            &mut window.wall_cells[direction],
-                            length,
-                            &unit,
-                        ));
-                    }
-                    ui.add_space(4.0);
+            for (direction, length) in lengths.into_iter().enumerate() {
+                if window.is_edge_grading {
+                    let edges = &edge_lengths[direction * 4..direction * 4 + 4];
+                    problems.extend(show_edges_of_direction(
+                        ui, window, &block, direction, edges, &unit,
+                    ));
+                } else {
+                    let row = GradingFields {
+                        salt: ("edit_block_direction", direction),
+                        title: &format!("x{}", direction + 1),
+                        count: CountField::Editable(
+                            &mut window.counts[direction],
+                            &mut window.links[direction],
+                        ),
+                        grading: &mut window.gradings[direction],
+                        wall_cell: &mut window.wall_cells[direction],
+                        length,
+                        unit: &unit,
+                    };
+                    problems.extend(row.show(ui));
                 }
-            });
+                ui.add_space(4.0);
+            }
             match &preview {
                 Ok(changes) => {
                     let n_others = changes.iter().filter(|(id, _)| *id != block_id).count();
                     if n_others > 0 {
-                        ui.label(
-                            egui::RichText::new(
-                                Message::new(status::window::edit_block::OTHERS_FOLLOW)
-                                    .with("n", n_others)
-                                    .resolve(),
-                            )
-                            .small()
-                            .weak(),
-                        );
+                        let follow = status::window::edit_block::OTHERS_FOLLOW;
+                        remark(ui, Message::new(follow).with("n", n_others).resolve());
                     }
                 }
                 Err(problem) => {
@@ -932,10 +465,10 @@ impl ViewportApp {
             }
         });
         for problem in problems {
-            self.notices.post(Severity::Warning, problem);
+            self.messages.notices.post(Severity::Warning, problem);
         }
         if is_cancelled {
-            self.block_window = None;
+            self.windows.block = None;
             return;
         }
         if is_applied {
@@ -947,7 +480,7 @@ impl ViewportApp {
     /// blocks sharing edges, as one undo step; the window closes. A conflict leaves it open
     /// with a warning.
     pub(super) fn apply_block_window(&mut self) {
-        let (Some(window), Some(document)) = (self.block_window.clone(), &self.document) else {
+        let (Some(window), Some(document)) = (self.windows.block.clone(), &self.document) else {
             return;
         };
         let changed: [bool; 3] = if window.is_edge_grading {
@@ -961,30 +494,22 @@ impl ViewportApp {
         let changes = match window_changes(&document.model, &window) {
             Ok(changes) => changes,
             Err(problem) => {
-                self.notices.post(Severity::Warning, problem);
+                self.messages.notices.post(Severity::Warning, problem);
                 return;
             }
         };
         let link =
             command_to_link_cells(&document.model, window.block, &window.links, window.counts);
         if changes.is_empty() && link.is_none() {
-            self.block_window = None;
+            self.windows.block = None;
             return;
         }
         let n_others = changes.iter().filter(|(id, _)| *id != window.block).count();
-        let blocks = changes
-            .into_iter()
-            .map(|(id, block)| ModelCommand::set_block(id, block));
-        let commands: Vec<ModelCommand> = link.into_iter().chain(blocks).collect();
-        let is_done = if self.has_step_tree {
-            self.take_block_window(&window)
-        } else {
-            self.apply_edit(Message::new(status::step::EDIT_BLOCK), commands)
-        };
+        let is_done = self.take_block_window(&window);
         if is_done {
-            self.block_window = None;
+            self.windows.block = None;
             let [x1, x2, x3] = window.counts;
-            let mut graded: Vec<Message<ReportId>> = (0..3)
+            let graded: Vec<Message<ReportId>> = (0..3)
                 .filter(|d| changed[*d])
                 .map(|d| {
                     let summary = window.gradings[d].summary();
@@ -998,14 +523,6 @@ impl ViewportApp {
                     item.with("direction", d + 1)
                 })
                 .collect();
-            let region = window.typed_region();
-            if region != window.opening_region {
-                let item = match region {
-                    Some(name) => Message::new(report::common::REGION_NAMED).with("name", name),
-                    None => Message::new(report::common::NO_REGION),
-                };
-                graded.push(item);
-            }
             let message_id = match (graded.is_empty(), n_others > 0) {
                 (true, false) => report::blocks::BLOCK_SET,
                 (false, false) => report::blocks::BLOCK_SET_GRADED,
@@ -1028,7 +545,7 @@ impl ViewportApp {
                     Message::new(report::count::BLOCKS).with("n", n_others),
                 );
             }
-            self.notices.post(Severity::Note, message);
+            self.messages.notices.post(Severity::Note, message);
         }
     }
 
@@ -1053,7 +570,7 @@ impl ViewportApp {
                 format!("x{} · {count} · {summary}", direction + 1)
             }
         };
-        if let Some(window) = &self.block_window
+        if let Some(window) = &self.windows.block
             && let Some(block) = document.model.block(window.block)
         {
             let marks: Vec<(usize, String)> = (0..3)
@@ -1074,7 +591,7 @@ impl ViewportApp {
                 .collect();
             self.draw_direction_marks(painter, camera, rect, ink, window.block, &marks);
         }
-        if let Some(window) = &self.face_window
+        if let Some(window) = &self.windows.face
             && let Some(side) = &window.side
         {
             let marks: Vec<(usize, String)> = (0..2)
@@ -1156,6 +673,9 @@ impl ViewportApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::block_window::grading_fields::ratio_from_input;
+    use crate::app::block_window::grading_fields::size_range_text;
+    use mesh_model::GradingSegment;
 
     #[test]
     fn sizes_show_four_significant_digits() {

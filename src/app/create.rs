@@ -35,11 +35,14 @@ const POINTER_LOG_VARIABLE: &str = "GUI4BLOCKMESH_LOG_POINTER";
 impl ViewportApp {
     /// The middle of `pane` on screen as drawn last; half its size before the first frame.
     fn pane_centre(&self, pane: PaneId) -> DVec2 {
-        self.panes
-            .shown_panes(self.viewport_rect)
+        self.view
+            .panes
+            .shown_panes(self.view.rect)
             .into_iter()
             .find(|(shown, rect)| *shown == pane && rect.is_positive())
-            .map_or(self.panes.size(pane) / 2.0, |(_, rect)| rect_centre(rect))
+            .map_or(self.view.panes.size(pane) / 2.0, |(_, rect)| {
+                rect_centre(rect)
+            })
     }
 
     /// The default size of new geometry at `at` seen by `camera`, in metres: what shows as
@@ -59,14 +62,14 @@ impl ViewportApp {
     /// default size there. `None` without a dictionary.
     pub(super) fn create_frame(&self) -> Option<CreateFrame> {
         self.document.as_ref()?;
-        let (pane, cursor) = match self.pointer_in_pane.or(self.remembered_pointer) {
+        let (pane, cursor) = match self.view.pointer.or(self.view.remembered_pointer) {
             Some((pane, at)) => (pane, Some(at)),
-            None => (self.panes.active(), None),
+            None => (self.view.panes.active(), None),
         };
-        let camera = *self.panes.camera(pane);
+        let camera = *self.view.panes.camera(pane);
         let basis = camera.compute_basis();
         let centre = self.pane_centre(pane);
-        let focus = self.panes.main().world_target;
+        let focus = self.view.panes.main().world_target;
         let mut frame = CreateFrame {
             right: basis.right,
             up: basis.up,
@@ -108,8 +111,8 @@ impl ViewportApp {
         if std::env::var_os(POINTER_LOG_VARIABLE).is_some() {
             eprintln!(
                 "pointer log: live {:?}, remembered {:?}, pivot {:?}, placed at {:?}",
-                self.pointer_in_pane,
-                self.remembered_pointer,
+                self.view.pointer,
+                self.view.remembered_pointer,
                 self.resting_pivot(),
                 frame.point
             );
@@ -126,10 +129,10 @@ impl ViewportApp {
         latest: Option<egui::Pos2>,
         pane_rects: &[egui::Rect],
     ) {
-        if self.pointer_in_pane.is_some() {
-            self.remembered_pointer = self.pointer_in_pane;
+        if self.view.pointer.is_some() {
+            self.view.remembered_pointer = self.view.pointer;
         } else if latest.is_some_and(|at| !pane_rects.iter().any(|rect| rect.contains(at))) {
-            self.remembered_pointer = None;
+            self.view.remembered_pointer = None;
         }
     }
 
@@ -138,7 +141,8 @@ impl ViewportApp {
         let Some(document) = &self.document else {
             return Vec::new();
         };
-        self.selection
+        self.pick
+            .selection
             .points()
             .iter()
             .filter_map(|id| {
@@ -182,7 +186,7 @@ impl ViewportApp {
                     self.take_step(StepAction::Edge { corners });
                 }
             }
-            Err(note) => self.notices.post(Severity::Note, note),
+            Err(note) => self.messages.notices.post(Severity::Note, note),
         }
     }
 
@@ -193,16 +197,17 @@ impl ViewportApp {
         let Some(frame) = self.create_frame() else {
             return;
         };
-        if !self.selection.explicit(ElementKind::Face).is_empty()
-            || !self.selection.explicit(ElementKind::Block).is_empty()
+        if !self.pick.selection.explicit(ElementKind::Face).is_empty()
+            || !self.pick.selection.explicit(ElementKind::Block).is_empty()
         {
-            self.notices.post(
+            self.messages.notices.post(
                 Severity::Note,
                 Message::new(report::create::CREATE_FACE_WRONG_PICK),
             );
             return;
         }
         let edges: Vec<(VertexId, VertexId)> = self
+            .pick
             .selection
             .explicit(ElementKind::Line)
             .iter()
@@ -213,13 +218,14 @@ impl ViewportApp {
             .collect();
         let has_loose_points = !edges.is_empty()
             && self
+                .pick
                 .selection
                 .explicit(ElementKind::Point)
                 .iter()
                 .flatten()
                 .any(|point| !edges.iter().any(|(a, b)| a == point || b == point));
         if has_loose_points {
-            self.notices.post(
+            self.messages.notices.post(
                 Severity::Note,
                 Message::new(report::create::CREATE_FACE_MIXED_PICK),
             );
@@ -229,7 +235,7 @@ impl ViewportApp {
         let plan = plan_face(&points, &edges, |a, b| self.are_joined(a, b), &frame);
         match plan {
             Ok(corners) => self.create_face_through(&corners, &edges),
-            Err(note) => self.notices.post(Severity::Note, note),
+            Err(note) => self.messages.notices.post(Severity::Note, note),
         }
     }
 
@@ -245,7 +251,8 @@ impl ViewportApp {
         let loop_ids: Vec<VertexId> = corners.iter().map(|c| c.point).collect();
         if document.model.find_face_by_loop(&loop_ids).is_some() {
             self.select_explicitly(ElementKind::Face, &[loop_ids]);
-            self.notices
+            self.messages
+                .notices
                 .post(Severity::Note, Message::new(report::create::FACE_EXISTS));
             return;
         }
@@ -324,16 +331,12 @@ impl ViewportApp {
         if !self.apply_steps(label, new, selection) {
             return false;
         }
-        if self.selection_filter == SelectionFilter::Auto {
-            self.active_kind = kind;
+        if self.pick.filter == SelectionFilter::Auto {
+            self.pick.active_kind = kind;
         }
-        if self.has_step_tree {
-            self.open_step(self.history.steps().steps().len() - 1);
-        } else if let Ok(corners) = <[VertexId; 8]>::try_from(elements[0].as_slice()) {
-            self.open_block_window_on(corners);
-        }
+        self.open_step(self.history.edits.steps().steps().len() - 1);
         if n_left_out > 0 {
-            self.notices.post(
+            self.messages.notices.post(
                 Severity::Note,
                 Message::new(report::create::SHARED_FACES_LEFT_OUT).with_text(
                     "faces",
@@ -355,7 +358,7 @@ impl ViewportApp {
         .map(|(id, n)| Message::new(id).with("n", n))
         .collect();
         if let Some(closed) = text_src::joined(closed, report::common::LIST_COMMA) {
-            self.notices.post(
+            self.messages.notices.post(
                 Severity::Note,
                 Message::new(report::create::CLOSED_AUTOMATICALLY).with_text("made", closed),
             );

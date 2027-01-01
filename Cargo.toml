@@ -4,7 +4,7 @@ members = [".", "crates/*"]
 default-members = [".", "crates/*"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 license = "GPL-3.0-only"
 authors = ["Alrik Luda"]
@@ -49,8 +49,10 @@ diagnostics = { path = "crates/diagnostics" }
 foam_dict = { path = "crates/foam_dict" }
 foam_io = { path = "crates/foam_io" }
 geometry = { path = "crates/geometry" }
+step = { path = "crates/step" }
 mesh_model = { path = "crates/mesh_model" }
 dialects = { path = "crates/dialects" }
+mesh_quality = { path = "crates/mesh_quality" }
 text_src = { path = "crates/text_src" }
 project_storage = { path = "crates/project_storage" }
 glam.workspace = true

@@ -9,6 +9,7 @@
 //! commands remove blocks, then faces, then edges, then points, so each removal finds
 //! nothing left that needs it.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use mesh_model::{
@@ -73,159 +74,146 @@ pub fn commands_to_delete(
     faces: &[Vec<VertexId>],
     blocks: &[Vec<VertexId>],
 ) -> Deletion {
-    let picked_points: BTreeSet<VertexId> = points.iter().flatten().copied().collect();
-    let picked_lines: BTreeSet<(VertexId, VertexId)> = lines
-        .iter()
-        .filter_map(|key| match key.as_slice() {
-            [a, b] => Some(pair(*a, *b)),
-            _ => None,
-        })
-        .collect();
-    let picked_faces: BTreeSet<Vec<VertexId>> = faces.iter().map(|k| element_key(k)).collect();
-    let picked_blocks: BTreeSet<Vec<VertexId>> = blocks.iter().map(|k| element_key(k)).collect();
+    let keys = |picked: &[Vec<VertexId>]| picked.iter().map(|k| element_key(k)).collect();
+    let picked = Picked {
+        points: points.iter().flatten().copied().collect(),
+        lines: (lines.iter())
+            .filter_map(|key| match key.as_slice() {
+                [a, b] => Some(pair(*a, *b)),
+                _ => None,
+            })
+            .collect(),
+        faces: keys(faces),
+        blocks: keys(blocks),
+    };
+    let mut gone = Gone::with(model, &picked);
+    gone.take_unused(model, &picked);
+    gone.into_deletion(model)
+}
 
-    let mut gone_lines: BTreeSet<LineId> = model
-        .iter_lines()
-        .filter(|(_, l)| {
-            picked_points.contains(&l.start)
-                || picked_points.contains(&l.end)
-                || picked_lines.contains(&pair(l.start, l.end))
-        })
-        .map(|(id, _)| id)
-        .collect();
-    let gone_line_pairs: BTreeSet<(VertexId, VertexId)> = gone_lines
-        .iter()
-        .filter_map(|id| model.line(*id).map(|l| pair(l.start, l.end)))
-        .collect();
-    let mut gone_faces: BTreeSet<FaceId> = model
-        .iter_faces()
-        .filter(|(_, f)| {
-            picked_faces.contains(&element_key(&f.vertices))
-                || f.vertices.iter().any(|v| picked_points.contains(v))
-                || sides(&f.vertices)
-                    .iter()
-                    .any(|s| gone_line_pairs.contains(s))
-        })
-        .map(|(id, _)| id)
-        .collect();
-    let gone_face_keys: BTreeSet<Vec<VertexId>> = gone_faces
-        .iter()
-        .filter_map(|id| model.face(*id).map(|f| element_key(&f.vertices)))
-        .collect();
-    let gone_blocks: BTreeSet<BlockId> = model
-        .iter_blocks()
-        .filter(|(_, b)| {
-            picked_blocks.contains(&element_key(&b.vertices))
-                || b.vertices.iter().any(|v| picked_points.contains(v))
-                || block_edges(&b.vertices)
-                    .iter()
-                    .any(|e| gone_line_pairs.contains(e))
-                || hex_face_loops(&b.vertices)
-                    .iter()
-                    .any(|l| l.len() >= 3 && gone_face_keys.contains(&element_key(l)))
-        })
-        .map(|(id, _)| id)
-        .collect();
+/// What was picked for deletion.
+struct Picked {
+    points: BTreeSet<VertexId>,
+    lines: BTreeSet<(VertexId, VertexId)>,
+    faces: BTreeSet<Vec<VertexId>>,
+    blocks: BTreeSet<Vec<VertexId>>,
+}
 
-    // What the picked blocks leave unused goes too.
-    let remaining_blocks: Vec<[VertexId; 8]> = model
-        .iter_blocks()
-        .filter(|(id, _)| !gone_blocks.contains(id))
-        .map(|(_, b)| b.vertices)
-        .collect();
-    let faces_of_remaining_blocks: BTreeSet<Vec<VertexId>> = remaining_blocks
-        .iter()
-        .flat_map(hex_face_loops)
-        .filter(|l| l.len() >= 3)
-        .map(|l| element_key(&l))
-        .collect();
-    let gone_block_corners: Vec<[VertexId; 8]> = model
-        .iter_blocks()
-        .filter(|(_, b)| picked_blocks.contains(&element_key(&b.vertices)))
-        .map(|(_, b)| b.vertices)
-        .collect();
-    for corners in &gone_block_corners {
-        for loop_ids in hex_face_loops(corners) {
-            let key = element_key(&loop_ids);
-            if loop_ids.len() >= 3
-                && !faces_of_remaining_blocks.contains(&key)
-                && let Some(face) = model.find_face_by_loop(&loop_ids)
-            {
-                gone_faces.insert(face);
-            }
+/// What a deletion takes away.
+struct Gone {
+    points: BTreeSet<VertexId>,
+    lines: BTreeSet<LineId>,
+    faces: BTreeSet<FaceId>,
+    blocks: BTreeSet<BlockId>,
+}
+
+impl Gone {
+    /// What was picked, and what cannot be there without it: edges without their ends, faces
+    /// without their sides, blocks without their faces.
+    fn with(model: &BlockMeshModel, picked: &Picked) -> Self {
+        let has_picked_point =
+            |points: &[VertexId]| (points.iter()).any(|point| picked.points.contains(point));
+        let lines: BTreeMap<LineId, (VertexId, VertexId)> = (model.iter_lines())
+            .map(|(id, line)| (id, pair(line.start, line.end)))
+            .filter(|(_, (a, b))| has_picked_point(&[*a, *b]) || picked.lines.contains(&(*a, *b)))
+            .collect();
+        let gone_pairs: BTreeSet<(VertexId, VertexId)> = lines.values().copied().collect();
+        let faces: BTreeMap<FaceId, Vec<VertexId>> = (model.iter_faces())
+            .map(|(id, face)| (id, face, element_key(&face.vertices)))
+            .filter(|(_, face, key)| {
+                picked.faces.contains(key)
+                    || has_picked_point(&face.vertices)
+                    || (sides(&face.vertices).iter()).any(|side| gone_pairs.contains(side))
+            })
+            .map(|(id, _, key)| (id, key))
+            .collect();
+        let gone_keys: BTreeSet<&Vec<VertexId>> = faces.values().collect();
+        let blocks = (model.iter_blocks())
+            .filter(|(_, block)| {
+                picked.blocks.contains(&element_key(&block.vertices))
+                    || has_picked_point(&block.vertices)
+                    || (block_edges(&block.vertices).iter()).any(|edge| gone_pairs.contains(edge))
+                    || (face_keys(&block.vertices).iter()).any(|key| gone_keys.contains(key))
+            })
+            .map(|(id, _)| id)
+            .collect();
+        Self {
+            points: (picked.points.iter().copied())
+                .filter(|v| model.vertex(*v).is_some())
+                .collect(),
+            lines: lines.into_keys().collect(),
+            faces: faces.into_keys().collect(),
+            blocks,
         }
     }
-    let used_pairs: BTreeSet<(VertexId, VertexId)> = remaining_blocks
-        .iter()
-        .flat_map(block_edges)
-        .chain(
-            model
-                .iter_faces()
-                .filter(|(id, _)| !gone_faces.contains(id))
-                .flat_map(|(_, f)| sides(&f.vertices)),
-        )
-        .collect();
-    for corners in &gone_block_corners {
-        for edge in block_edges(corners) {
-            if !used_pairs.contains(&edge)
+
+    /// Takes what the picked blocks leave unused too: their faces, edges and points that
+    /// nothing else needs.
+    fn take_unused(&mut self, model: &BlockMeshModel, picked: &Picked) {
+        let staying: Vec<[VertexId; 8]> = (model.iter_blocks())
+            .filter(|(id, _)| !self.blocks.contains(id))
+            .map(|(_, block)| block.vertices)
+            .collect();
+        let going: Vec<[VertexId; 8]> = (model.iter_blocks())
+            .filter(|(_, block)| picked.blocks.contains(&element_key(&block.vertices)))
+            .map(|(_, block)| block.vertices)
+            .collect();
+        let used: BTreeSet<Vec<VertexId>> = staying.iter().flat_map(face_keys).collect();
+        for points in going.iter().flat_map(hex_face_loops) {
+            if !used.contains(&element_key(&points))
+                && let Some(face) = model.find_face_by_loop(&points)
+            {
+                self.faces.insert(face);
+            }
+        }
+        let loops: Vec<&Vec<VertexId>> = (model.iter_faces())
+            .filter(|(id, _)| !self.faces.contains(id))
+            .map(|(_, face)| &face.vertices)
+            .collect();
+        let used: BTreeSet<(VertexId, VertexId)> = (staying.iter().flat_map(block_edges))
+            .chain(loops.iter().flat_map(|points| sides(points)))
+            .collect();
+        for edge in going.iter().flat_map(block_edges) {
+            if !used.contains(&edge)
                 && let Some(line) = model.find_line_between(edge.0, edge.1)
             {
-                gone_lines.insert(line);
+                self.lines.insert(line);
             }
         }
-    }
-    let mut gone_points: BTreeSet<VertexId> = picked_points
-        .iter()
-        .copied()
-        .filter(|v| model.vertex(*v).is_some())
-        .collect();
-    let used_points: BTreeSet<VertexId> = model
-        .iter_lines()
-        .filter(|(id, _)| !gone_lines.contains(id))
-        .flat_map(|(_, l)| [l.start, l.end])
-        .chain(remaining_blocks.iter().flatten().copied())
-        .chain(
-            model
-                .iter_faces()
-                .filter(|(id, _)| !gone_faces.contains(id))
-                .flat_map(|(_, f)| f.vertices.clone()),
-        )
-        .collect();
-    for corner in gone_block_corners.iter().flatten() {
-        if !used_points.contains(corner) {
-            gone_points.insert(*corner);
-        }
+        let used: BTreeSet<VertexId> = (model.iter_lines())
+            .filter(|(id, _)| !self.lines.contains(id))
+            .flat_map(|(_, line)| [line.start, line.end])
+            .chain(staying.iter().flatten().copied())
+            .chain(loops.iter().flat_map(|points| points.iter().copied()))
+            .collect();
+        let corners = going.iter().flatten().copied();
+        self.points.extend(corners.filter(|v| !used.contains(v)));
     }
 
-    let face_list: Vec<(FaceId, bool)> = gone_faces.iter().map(|f| (*f, false)).collect();
-    let mut commands = commands_to_unassign(model, &face_list).commands;
-    commands.extend(
-        gone_blocks
-            .iter()
-            .map(|id| ModelCommand::RemoveBlock { id: *id }),
-    );
-    commands.extend(
-        gone_faces
-            .iter()
-            .map(|id| ModelCommand::RemoveFace { id: *id }),
-    );
-    commands.extend(
-        gone_lines
-            .iter()
-            .map(|id| ModelCommand::RemoveLine { id: *id }),
-    );
-    commands.extend(
-        gone_points
-            .iter()
-            .map(|id| ModelCommand::RemoveVertex { id: *id }),
-    );
-    Deletion {
-        commands,
-        n_points: gone_points.len(),
-        n_lines: gone_lines.len(),
-        n_faces: gone_faces.len(),
-        n_blocks: gone_blocks.len(),
+    /// The commands that take it all away, blocks first.
+    fn into_deletion(self, model: &BlockMeshModel) -> Deletion {
+        let faces: Vec<(FaceId, bool)> = self.faces.iter().map(|id| (*id, false)).collect();
+        let mut commands = commands_to_unassign(model, &faces).commands;
+        commands.extend((self.blocks.iter()).map(|id| ModelCommand::RemoveBlock { id: *id }));
+        commands.extend((self.faces.iter()).map(|id| ModelCommand::RemoveFace { id: *id }));
+        commands.extend((self.lines.iter()).map(|id| ModelCommand::RemoveLine { id: *id }));
+        commands.extend((self.points.iter()).map(|id| ModelCommand::RemoveVertex { id: *id }));
+        Deletion {
+            commands,
+            n_points: self.points.len(),
+            n_lines: self.lines.len(),
+            n_faces: self.faces.len(),
+            n_blocks: self.blocks.len(),
+        }
     }
+}
+
+/// The keys of a block's faces (those collapsed to an edge left out).
+fn face_keys(corners: &[VertexId; 8]) -> Vec<Vec<VertexId>> {
+    (hex_face_loops(corners).iter())
+        .filter(|points| points.len() >= 3)
+        .map(|points| element_key(points))
+        .collect()
 }
 
 #[cfg(test)]

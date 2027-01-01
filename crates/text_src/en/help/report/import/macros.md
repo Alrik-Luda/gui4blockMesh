@@ -30,6 +30,12 @@ tip: Includes are nested too deeply
 Files include files that include files, too many levels down, or in a circle. Check the
 chain of `#include`s.
 
+## too_much_put_in
+tip: The variables hold each other so often that the file grows without end
+
+A variable that holds another one twice doubles it, and a chain of such variables soon fills
+the memory. Look at the variable the message names and what it is made of.
+
 ## calc_failed
 tip: A #calc or #eval expression could not be worked out
 

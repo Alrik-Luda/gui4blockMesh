@@ -1,9 +1,83 @@
 # Changelog
 
-_Last changed: 2026-12-25_
+_Last changed: 2027-01-01_
 
 All notable changes, newest first. Versions follow [semantic versioning](https://semver.org);
 before 1.0, minor versions may change behaviour.
+
+## [Unreleased]
+
+## [0.4.1] - 2027-01-01
+
+Fixes for 0.4.0, a set of tutorials, and two additions: importing geometry, which one of the
+tutorials uses, and the mesh quality. Files of 0.4.0 open as before. Work of
+0.4.1 that was saved but not exported cannot be recovered with 0.4.0.
+
+### Fixed
+
+- A file opens with all its steps and with everything in the order it was written. Before, about
+  3 in 100 files with many edits opened with blocks or patch faces in another order, without
+  their steps, or with a suppressed step on again. With an area relation a file can still open
+  with one step more, which puts points back where the file has them.
+- New patches stay in the order they were made; those of a template or of Split went to their
+  alphabetical place until the file was opened again.
+- A new dictionary takes the write-back unit of the preferences as its own while it is empty, so
+  variables are in the unit that will be written. Before, `L` with `20` in a new file in
+  millimetres was 20 metres.
+- A point typed in the step that creates it (Create > Vertex, Edge, Face, Block) is anchored, as
+  one typed anywhere else.
+- Cutting a spline, poly-line or B-spline edge keeps its curve.
+- A region typed in the block editor is taken over when the field is left.
+- Split leaves the shapes of edges alone that belong to faces of the other side.
+- Join blocks turned the grading of one block round when the blocks were picked in the other
+  order.
+- Merge points takes every face that vanishes out of its patch.
+- A lock on a projected face of no block is there again after opening the file.
+- A block blockMesh would refuse is reported as an error before the export.
+- A curved edge or a projected face that belongs to no block is kept in a comment of the
+  dictionary. blockMesh stopped at such an edge.
+- Moving only what is locked no longer makes a step that does nothing.
+- The notice about how far an area relation may reshape a face names the place where that is
+  changed: the dialog of the relation's step.
+- `Esc` during a drag takes it back.
+- Damaged files no longer stop the program or fill the memory: variables that double each
+  other, arcs of huge angles, autosaves whose mesh does not fit together. More than 100 000
+  cells along an edge are reported as an error.
+- German: the filters of the reports panel and a few other texts.
+- Cyclic pairs whose cells do not meet, `wedge` patches that are not flat, askew or in a
+  coordinate plane, and `mergePatchPairs` whose patches do not touch are reported before the
+  export.
+- So are a face that belongs to more than two blocks and a curved edge without any length.
+- Edits with relations of areas, picking many faces and redrawing large meshes are faster.
+- On Linux, the D-Bus library is updated: messages from other programs could cut the connection or
+  use up memory (RUSTSEC-2026-0724, -0740, -0741, -0752).
+
+### Tutorials and documentation
+
+- Eight tutorials, in English and German, each with pictures in its language: a backward-facing
+  step, a pipe bend with wall layers, flow past a cylinder, an aerofoil in a C-grid, a nozzle
+  with variables, repairing a dictionary, a CAD part, and the small turbine, rewritten for
+  today's tools. Their cases are in `docs/user/examples`; each was meshed with OpenFOAM 14.
+- Getting started and the workflows are there in German too, and all German pages show German
+  pictures.
+
+### New
+
+- Mesh > Mesh quality… shows what checkMesh would report for the mesh, without running OpenFOAM:
+  non-orthogonality, skewness, aspect ratio and cell volumes, with what is beyond checkMesh's
+  limits. It follows every edit, lists the worst cells and outlines them in the view.
+- File > Import geometry… reads STEP, STL and OBJ files. The view shows the file's sharp edges
+  where it will be, and the window its size, before anything is added.
+- STEP files, assemblies included, are converted to triangles as finely as you ask and go into
+  the case as an OBJ file, since blockMesh projects onto triangles.
+- STL and OBJ files: choose the unit they were drawn in. If it is not the dictionary's, the entry
+  gets a `scale`.
+- Fit all shows the geometry while there is no mesh yet.
+- The list of steps stays with the newest one.
+- A control point of a curved edge picked on its own shows its position, in the Element section
+  and in the options of the Move tool; typing another moves it there.
+- The Variables dialog stays open while others come and go.
+- `Enter` on a coordinate a point has already anchors the point there.
 
 ## [0.4.0] - 2026-12-25
 

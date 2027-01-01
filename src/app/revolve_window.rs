@@ -17,19 +17,16 @@ use super::replicate_window::{
 };
 use crate::editing::replicate::axis_of_edge;
 use crate::editing::revolve::{MAX_SEGMENT_DEG, Revolution, RevolveSource, commands_to_revolve};
-use crate::editing::step_builds::picks_after_revolve;
-use crate::selection::{ElementKind, Selection, SelectionFilter};
+use crate::selection::ElementKind;
 use crate::ui::help::HelpHover;
 use crate::ui::number_field::NumberField;
 use crate::viewport::scene::SELECTION_COLOUR;
 use crate::viewport::screen_position;
 use diagnostics::Severity;
-use text_src::{Message, ReportId, help, labels, report, status};
+use text_src::{Message, ReportId, help, labels, report};
 
 /// Most segments a revolve makes.
 const MAX_SEGMENTS: u32 = 360;
-/// Most cells along one segment.
-const MAX_CELLS: u32 = 10_000;
 /// How many points each ghost arc is drawn with per segment.
 const ARC_SAMPLES: usize = 8;
 
@@ -85,8 +82,9 @@ impl ViewportApp {
         let Some(document) = self.document.as_ref() else {
             return;
         };
-        if !self.selection.explicit(ElementKind::Block).is_empty() {
-            self.notices
+        if !self.pick.selection.explicit(ElementKind::Block).is_empty() {
+            self.messages
+                .notices
                 .post(Severity::Note, Message::new(report::revolve::NO_BLOCKS));
             return;
         }
@@ -100,13 +98,14 @@ impl ViewportApp {
         };
         let mut source = RevolveSource {
             points: self
+                .pick
                 .selection
                 .explicit(ElementKind::Point)
                 .iter()
                 .flatten()
                 .copied()
                 .collect(),
-            edges: pairs(self.selection.explicit(ElementKind::Line)),
+            edges: pairs(self.pick.selection.explicit(ElementKind::Line)),
             faces: self.picked_faces().into_iter().map(|(id, _)| id).collect(),
         };
         let axis_edge = match source.edges.as_slice() {
@@ -117,7 +116,7 @@ impl ViewportApp {
             source.edges.clear();
         }
         if source.is_empty() {
-            self.notices.post(
+            self.messages.notices.post(
                 Severity::Note,
                 Message::new(report::create::PICK_TO_REVOLVE),
             );
@@ -144,96 +143,95 @@ impl ViewportApp {
             window.axis_edge = Some((a, b));
         }
         self.close_tool_windows();
-        self.revolve_window = Some(window);
+        self.windows.revolve = Some(window);
     }
 
     /// The Revolve dialog: the axis, the turn, its segments and cells, Apply and Cancel.
     pub(super) fn show_revolve_window(&mut self, ctx: &egui::Context, dock: Option<&mut egui::Ui>) {
-        let Some(mut window) = self.revolve_window.clone() else {
+        let Some(mut window) = self.windows.revolve.clone() else {
             return;
         };
         let unit = self.unit_label();
         let factor = self.metres_per_unit();
         let pivot = self.resting_pivot();
         let (mut is_open, mut is_applied, mut is_cancelled) = (true, false, false);
-        super::side_panel::dialog_frame(
-            ctx,
-            dock,
+        super::side_panel::Dialog::new(
+            "revolve_window",
             text_src::label(labels::tools::REVOLVE),
-            egui::Id::new("revolve_window"),
-            &mut is_open,
-            egui::Align2::RIGHT_BOTTOM,
-            |ui| {
-                crate::ui::help::window_area(ui, help::revolve::WINDOW);
-                ui.label(
-                    egui::RichText::new(
-                        Message::new(labels::revolve::TURNS)
-                            .with_text("what", source_text(&window.source))
-                            .resolve(),
-                    )
-                    .small()
-                    .weak(),
-                );
-                ui.separator();
-                axis_rows(
-                    ui,
-                    AxisRows {
-                        point: &mut window.point,
-                        direction: &mut window.direction,
-                        axis_edge: &mut window.axis_edge,
-                        is_picking: &mut window.is_picking_axis,
-                        is_edge_kept_on_move: false,
-                    },
-                    pivot,
-                    factor,
-                    &unit,
-                );
-                ui.separator();
-                // A full rotation needs segments of under MAX_SEGMENT_DEG each.
-                let fewest = if window.is_full_rotation {
-                    Revolution::fewest_segments(std::f64::consts::TAU)
-                } else {
-                    1
-                };
-                ui.horizontal(|ui| {
-                    ui.label(text_src::label(labels::revolve::SEGMENTS));
-                    ui.add(NumberField::new(&mut window.segments).range(fewest..=MAX_SEGMENTS))
-                        .help(help::revolve::SEGMENTS);
-                });
-                window.segments = window.segments.max(fewest);
-                turn_rows(
-                    ui,
-                    TurnRows {
-                        is_full_rotation: &mut window.is_full_rotation,
-                        angle_deg: &mut window.angle_deg,
-                        count: window.segments,
-                        full_angle_deg: 360.0 / f64::from(window.segments),
-                        max_angle_deg: MAX_SEGMENT_DEG,
-                        between: labels::revolve::ANGLE_BETWEEN_SEGMENTS,
-                        to_last: labels::revolve::ANGLE_TO_LAST_SEGMENT,
-                    },
-                );
-                window.segments = window.segments.max(if window.is_full_rotation {
-                    Revolution::fewest_segments(std::f64::consts::TAU)
-                } else {
-                    1
-                });
-                ui.horizontal(|ui| {
-                    ui.label(text_src::label(labels::revolve::CELLS_PER_SEGMENT));
-                    ui.add(NumberField::new(&mut window.cells_per_segment).range(1..=MAX_CELLS))
-                        .help(help::revolve::CELLS_PER_SEGMENT);
-                });
-                ui.horizontal(|ui| {
-                    is_applied = ui.button(text_src::label(labels::common::APPLY)).clicked();
-                    is_cancelled = ui.button(text_src::label(labels::common::CANCEL)).clicked();
-                });
-            },
-        );
+            help::revolve::WINDOW,
+        )
+        .show(ctx, dock, &mut is_open, |ui| {
+            ui.label(
+                egui::RichText::new(
+                    Message::new(labels::revolve::TURNS)
+                        .with_text("what", source_text(&window.source))
+                        .resolve(),
+                )
+                .small()
+                .weak(),
+            );
+            ui.separator();
+            axis_rows(
+                ui,
+                AxisRows {
+                    point: &mut window.point,
+                    direction: &mut window.direction,
+                    axis_edge: &mut window.axis_edge,
+                    is_picking: &mut window.is_picking_axis,
+                    is_edge_kept_on_move: false,
+                },
+                pivot,
+                factor,
+                &unit,
+            );
+            ui.separator();
+            // A full rotation needs segments of under MAX_SEGMENT_DEG each.
+            let fewest = if window.is_full_rotation {
+                Revolution::fewest_segments(std::f64::consts::TAU)
+            } else {
+                1
+            };
+            ui.horizontal(|ui| {
+                ui.label(text_src::label(labels::revolve::SEGMENTS));
+                ui.add(NumberField::new(&mut window.segments).range(fewest..=MAX_SEGMENTS))
+                    .help(help::revolve::SEGMENTS);
+            });
+            window.segments = window.segments.max(fewest);
+            turn_rows(
+                ui,
+                TurnRows {
+                    is_full_rotation: &mut window.is_full_rotation,
+                    angle_deg: &mut window.angle_deg,
+                    count: window.segments,
+                    full_angle_deg: 360.0 / f64::from(window.segments),
+                    max_angle_deg: MAX_SEGMENT_DEG,
+                    between: labels::revolve::ANGLE_BETWEEN_SEGMENTS,
+                    to_last: labels::revolve::ANGLE_TO_LAST_SEGMENT,
+                },
+            );
+            window.segments = window.segments.max(if window.is_full_rotation {
+                Revolution::fewest_segments(std::f64::consts::TAU)
+            } else {
+                1
+            });
+            ui.horizontal(|ui| {
+                ui.label(text_src::label(labels::revolve::CELLS_PER_SEGMENT));
+                ui.add(
+                    NumberField::new(&mut window.cells_per_segment)
+                        .range(1..=mesh_model::MOST_CELLS_ALONG),
+                )
+                .help(help::revolve::CELLS_PER_SEGMENT);
+            });
+            ui.horizontal(|ui| {
+                is_applied = ui.button(text_src::label(labels::common::APPLY)).clicked();
+                is_cancelled = ui.button(text_src::label(labels::common::CANCEL)).clicked();
+            });
+        });
         if !is_open || is_cancelled {
-            self.revolve_window = None;
+            self.windows.revolve = None;
             return;
         }
-        self.revolve_window = Some(window);
+        self.windows.revolve = Some(window);
         if is_applied {
             self.apply_revolve_window();
         }
@@ -242,7 +240,7 @@ impl ViewportApp {
     /// Makes the blocks the Revolve dialog describes, as one undo step, and picks the end
     /// faces (the new blocks after a full turn); the dialog closes. A note leaves it open.
     pub(super) fn apply_revolve_window(&mut self) {
-        let (Some(window), Some(document)) = (self.revolve_window.clone(), &self.document) else {
+        let (Some(window), Some(document)) = (self.windows.revolve.clone(), &self.document) else {
             return;
         };
         let default_cells = self.default_block_cells();
@@ -254,29 +252,15 @@ impl ViewportApp {
         ) {
             Ok(revolved) => revolved,
             Err(note) => {
-                self.notices.post(Severity::Warning, note);
+                self.messages.notices.post(Severity::Warning, note);
                 return;
             }
         };
-        if self.has_step_tree {
-            let step = window.step(&document.model, default_cells);
-            if !self.take_step(step) {
-                return;
-            }
-        } else {
-            let (selection, kind) = selection_after(&revolved);
-            if !self.apply_edit_selecting(
-                Message::new(status::step::REVOLVE),
-                revolved.commands,
-                selection,
-            ) {
-                return;
-            }
-            if self.selection_filter == SelectionFilter::Auto {
-                self.active_kind = kind;
-            }
+        let step = window.step(&document.model, default_cells);
+        if !self.take_step(step) {
+            return;
         }
-        self.revolve_window = None;
+        self.windows.revolve = None;
         let made: Vec<Message<ReportId>> = [
             (report::count::BLOCKS, revolved.blocks.len()),
             (report::count::FACES, revolved.faces.len()),
@@ -302,9 +286,9 @@ impl ViewportApp {
                 Message::new(report::revolve::WEDGES).with("n", revolved.n_wedges),
             );
         }
-        self.notices.post(Severity::Note, done);
+        self.messages.notices.post(Severity::Note, done);
         if revolved.n_skipped > 0 {
-            self.notices.post(
+            self.messages.notices.post(
                 Severity::Note,
                 Message::new(report::revolve::SKIPPED).with("n", revolved.n_skipped),
             );
@@ -320,7 +304,7 @@ impl ViewportApp {
         camera: &crate::viewport::camera::CameraState,
         rect: egui::Rect,
     ) {
-        let (Some(window), Some(document)) = (&self.revolve_window, &self.document) else {
+        let (Some(window), Some(document)) = (&self.windows.revolve, &self.document) else {
             return;
         };
         let model = &document.model;
@@ -393,7 +377,7 @@ impl ViewportApp {
                 .collect();
             painter.add(egui::Shape::line(points, ghost));
         }
-        let half = self.replicate_tip_length(super::replicate_window::ReplicateMode::Polar);
+        let half = self.replicate_tip_length(crate::input::shortcuts::ReplicateKind::Polar);
         let guide = egui::Stroke::new(1.5 * self.gizmo_scale(), SELECTION_COLOUR);
         if let (Some(a), Some(b)) = (
             screen(revolution.point - axis * half),
@@ -418,23 +402,4 @@ fn source_text(source: &RevolveSource) -> Message<ReportId> {
     .collect();
     text_src::joined(parts, report::common::LIST_AND)
         .unwrap_or_else(|| Message::new(report::count::ELEMENTS).with("n", 0))
-}
-
-/// What is picked after a revolve, and its kind: the ends of a partial turn (end faces, end
-/// edges and end points), or what a full turn made (blocks, faces, arcs); the highest kind
-/// becomes the active one.
-fn selection_after(revolved: &crate::editing::revolve::Revolved) -> (Selection, ElementKind) {
-    let mut selection = Selection::default();
-    let mut kind = None;
-    for (part_kind, elements) in picks_after_revolve(revolved) {
-        if kind.is_none() {
-            selection.replace_all(part_kind, &elements);
-            kind = Some(part_kind);
-        } else {
-            for element in &elements {
-                selection.add(part_kind, element);
-            }
-        }
-    }
-    (selection, kind.unwrap_or(ElementKind::Block))
 }

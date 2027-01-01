@@ -1,11 +1,11 @@
 # Werkzeuge
 
-_Erzeugt für gui4blockMesh 0.4.0_
+_Erzeugt für gui4blockMesh 0.4.1_
 
 <!-- Generated from the help texts by a test (src/user_docs.rs); do not edit by hand.
 Rewrite with `GUI4BLOCKMESH_UPDATE_DOCS=1 cargo test -p gui4blockmesh user_docs`. -->
 
-Was jeder Teil von gui4blockMesh tut, mit seinen Befehlen und deren Tasten in der Standard-Tastenbelegung. Jedes Fenster und jeder Befehl hat seinen vollen Text in der [Referenz](reference.md); die Begriffe werden im [Glossar](glossary.md) erklärt und jede Meldung unter [Meldungen](reports.md). Schritt-für-Schritt-Wege durch häufige Aufgaben beschreiben die [Arbeitsabläufe](../en/workflows.md) (bisher nur auf Englisch); jede Taste steht unter [Tasten und Menüs](keys.md).
+Was jeder Teil von gui4blockMesh tut, mit seinen Befehlen und deren Tasten in der Standard-Tastenbelegung. Jedes Fenster und jeder Befehl hat seinen vollen Text in der [Referenz](reference.md); die Begriffe werden im [Glossar](glossary.md) erklärt und jede Meldung unter [Meldungen](reports.md). Ganze Netze vom Anfang bis zum Ende zeigen die [Tutorials](tutorials/README.md); Wege durch häufige Aufgaben beschreiben die [Arbeitsabläufe](workflows.md); jede Taste steht unter [Tasten und Menüs](keys.md).
 
 ## Dateien und Verlauf
 
@@ -76,6 +76,7 @@ Ein Wert gilt, sobald Sie sein Feld verlassen, jeder als eigener Schritt zum Rü
 | [Neues blockMeshDict…](reference.md#command-file-new_dictionary) | `Ctrl+N` | Ein leeres blockMeshDict beginnen und wählen, wohin es geschrieben wird |
 | [blockMeshDict öffnen…](reference.md#command-file-open_dictionary) | `Ctrl+O` | Eine blockMeshDict-Datei öffnen |
 | [Case-Ordner öffnen…](reference.md#command-file-open_case) | `Ctrl+Shift+O` | Das blockMeshDict eines OpenFOAM-Case-Ordners öffnen |
+| [Geometrie importieren…](reference.md#command-file-import_geometry) | – | Eine STEP-, STL- oder OBJ-Datei lesen und zur Geometrie hinzufügen |
 | [blockMeshDict exportieren…](reference.md#command-file-export) | `Ctrl+E` | Das Netz prüfen und als blockMeshDict schreiben |
 | [Dictionary schließen](reference.md#command-file-close) | `Ctrl+W` | Das Dictionary schließen und zum Startbildschirm zurückkehren |
 | [Beenden](reference.md#command-file-quit) | `Ctrl+Q` | gui4blockMesh schließen |
@@ -83,19 +84,19 @@ Ein Wert gilt, sobald Sie sein Feld verlassen, jeder als eigener Schritt zum Rü
 | [Wiederherstellen](reference.md#command-edit-redo) | `Ctrl+Shift+Z`, `Ctrl+Y` | Erneut ausführen, was zuletzt zurückgenommen wurde |
 | [Verlauf… (Rückgängig-Taste halten)](reference.md#command-edit-history) | – | Jeden aufbewahrten Schritt zeigen, um zu einem davon zurück- oder vorzugehen |
 
-![Der Startbildschirm](../images/tools/files-start-screen.png)
+![Der Startbildschirm](../images/de/tools/files-start-screen.png)
 
-![Wahl unter den Dictionarys eines Case](../images/tools/files-case-choice.png)
+![Wahl unter den Dictionarys eines Case](../images/de/tools/files-case-choice.png)
 
-![Der Exportdialog](../images/tools/files-export.png)
+![Der Exportdialog](../images/de/tools/files-export.png)
 
-![Das Verlaufsfenster](../images/tools/files-history.png)
+![Das Verlaufsfenster](../images/de/tools/files-history.png)
 
-![Nicht exportierte Arbeit wiederherstellen](../images/tools/files-recovery.png)
+![Nicht exportierte Arbeit wiederherstellen](../images/de/tools/files-recovery.png)
 
-![Ein Muster aus Blöcken und die Schritte, mit denen es entstand](../images/tools/step-tree.png)
+![Ein Muster aus Blöcken und die Schritte, mit denen es entstand](../images/de/tools/step-tree.png)
 
-![Ein geöffnetes Dictionary, bei dem ein Block unterdrückt ist](../images/tools/step-tree-opened.png)
+![Ein geöffnetes Dictionary, bei dem ein Block unterdrückt ist](../images/de/tools/step-tree-opened.png)
 
 ## Die Ansicht
 
@@ -164,21 +165,21 @@ Die Legende führt die [Patches](glossary.md#glossary-patch) mit den Farben ihre
 | [Animierte Ansichtswechsel (nur Tasten)](reference.md#command-window-transitions) | – | Kamerabewegungen animieren, oder direkt zur neuen Ansicht springen |
 | [Allein gezeigte Seitenansichten bleiben fest (nur Tasten)](reference.md#command-window-side_views_fixed) | – | Eine allein gezeigte Seitenansicht fest halten, oder beim Drehen zur 3D-Ansicht wechseln |
 
-![Ein geöffnetes Dictionary, mit einem Punkt unter dem Zeiger](../images/tools/view-opened.png)
+![Ein geöffnetes Dictionary, mit einem Punkt unter dem Zeiger](../images/de/tools/view-opened.png)
 
-![Die Viereransicht](../images/tools/view-quad.png)
+![Die Viereransicht](../images/de/tools/view-quad.png)
 
-![Die Viereransicht, deren Bereich Oben die Referenzebene Plane1 von vorne zeigt, gewählt aus dem Menü des Bereichsnamens](../images/tools/view-quad-plane.png)
+![Die Viereransicht, deren Bereich Oben die Referenzebene Plane1 von vorne zeigt, gewählt aus dem Menü des Bereichsnamens](../images/de/tools/view-quad-plane.png)
 
-![Skelett](../images/tools/view-skeleton.png)
+![Skelett](../images/de/tools/view-skeleton.png)
 
-![Röntgen](../images/tools/view-xray.png)
+![Röntgen](../images/de/tools/view-xray.png)
 
-![Zellunterteilungen](../images/tools/view-divisions.png)
+![Zellunterteilungen](../images/de/tools/view-divisions.png)
 
-![Nach Region färben](../images/tools/view-colour-by-region.png)
+![Nach Region färben](../images/de/tools/view-colour-by-region.png)
 
-![Die Ansichtskugel](../images/tools/view-ball.png)
+![Die Ansichtskugel](../images/de/tools/view-ball.png)
 
 ## Auswählen
 
@@ -202,11 +203,11 @@ Ein Klick wählt, was unter dem Zeiger ist, ein Rahmen wählt, was darin liegt, 
 | [Auswählen > Auswahl umkehren](reference.md#command-selection-invert) | `I` | Die nicht ausgewählten Elemente der aktuellen Art wählen und den Rest loslassen |
 | [Auswählen > Mitgewählte ausdrücklich wählen](reference.md#command-selection-make_explicit) | `Shift+I` | Die mitgewählten Elemente der aktuellen Art zu gewählten machen |
 
-![Flächen gewählt, eine weitere unter dem Zeiger](../images/tools/select-faces.png)
+![Flächen gewählt, eine weitere unter dem Zeiger](../images/de/tools/select-faces.png)
 
-![Punkte, die Flächen und einen Block mitwählen](../images/tools/select-implied.png)
+![Punkte, die Flächen und einen Block mitwählen](../images/de/tools/select-implied.png)
 
-![Rahmenauswahl](../images/tools/select-box.png)
+![Rahmenauswahl](../images/de/tools/select-box.png)
 
 ## Verschieben, Drehen, Skalieren
 
@@ -217,7 +218,6 @@ Der Werkzeugdialog nimmt eingegebene Werte für die Transformationswerkzeuge: im
 #### Optionen im Fenster
 
 - **In den Ursprung verschieben**: Setzt den Bezugspunkt in den Ursprung (0, 0, 0), sodass die Auswahl um ihn dreht und skaliert. Nur der Bezugspunkt bewegt sich.
-- **Anwenden**: Wendet die oben eingegebenen Werte an: ein Verschieben oder Skalieren als ein Schritt, eine Drehung um jede eingegebene Achse nacheinander
 - **Lokale Koordinaten**: Entlang der eigenen Achsen der gewählten Fläche, Ebene oder Kante arbeiten statt der Weltachsen (L)
 - **auf Geometrieoberflächen**: Auf einen Eckpunkt, sonst eine Kante, sonst die Fläche einer Geometrieoberfläche unter dem Zeiger. Punkte des Modells gehen vor.
 
@@ -246,21 +246,19 @@ Der Werkzeugdialog nimmt eingegebene Werte für die Transformationswerkzeuge: im
 | [Transformieren > Drehen](reference.md#command-transform-rotate) | Wie [Verschieben](reference.md#command-transform-move) (`M`). |
 | [Transformieren > Skalieren](reference.md#command-transform-scale) | Wie [Verschieben](reference.md#command-transform-move) (`M`). Referenzebenen und Referenzachsen allein haben keine Größe zum Skalieren. |
 
-![Das Verschiebewerkzeug](../images/tools/transform-move.png)
+![Das Verschiebewerkzeug](../images/de/tools/transform-move.png)
 
-![Mit ausgeschalteter Einstellung Eingegebene Werkzeugwerte: sofort anwenden warten eingegebene Werte in ihren Feldern auf Anwenden](../images/tools/transform-move-apply.png)
+![Transformationsmodus Bezugspunkt: Der Verschiebedialog setzt den Bezugspunkt, mit In den Ursprung verschieben](../images/de/tools/transform-pivot.png)
 
-![Transformationsmodus Bezugspunkt: Der Verschiebedialog setzt den Bezugspunkt, mit In den Ursprung verschieben](../images/tools/transform-pivot.png)
+![Das Drehwerkzeug, auf z gesperrt](../images/de/tools/transform-rotate-locked.png)
 
-![Das Drehwerkzeug, auf z gesperrt](../images/tools/transform-rotate-locked.png)
+![Das Skalierwerkzeug](../images/de/tools/transform-scale.png)
 
-![Das Skalierwerkzeug](../images/tools/transform-scale.png)
+![Ein im Werkzeugdialog eingegebener Wert](../images/de/tools/transform-tool-dialog.png)
 
-![Ein im Werkzeugdialog eingegebener Wert](../images/tools/transform-tool-dialog.png)
+![Einen Punkt mit gehaltener Ctrl-Taste ziehen](../images/de/tools/transform-snap.png)
 
-![Einen Punkt mit gehaltener Ctrl-Taste ziehen](../images/tools/transform-snap.png)
-
-![Das Verschiebewerkzeug in lokalen Koordinaten auf einer schrägen Fläche: das Gizmo entlang der eigenen Achsen der Fläche, sein y auf der Normalen, der Bezugspunkt in der Mitte der Fläche](../images/tools/transform-local.png)
+![Das Verschiebewerkzeug in lokalen Koordinaten auf einer schrägen Fläche: das Gizmo entlang der eigenen Achsen der Fläche, sein y auf der Normalen, der Bezugspunkt in der Mitte der Fläche](../images/de/tools/transform-local.png)
 
 ## Erstellen
 
@@ -268,7 +266,7 @@ Neue Punkte, Kanten, Flächen und Blöcke entstehen aus dem Ausgewählten, oder 
 
 ### Extrudieren
 
-Direkt nach [Extrudieren](reference.md#command-create-extrude) (`E`) zeigt der Dialog Extrudieren die Tiefe der neuen [Blöcke](glossary.md#glossary-block) und ihre [Zellen](glossary.md#glossary-cell_count) entlang der Extrusion. Ein Wert gilt, sobald Sie sein Feld verlassen (oder ein Ziehen loslassen), jeder als eigener Schritt zum Rückgängigmachen: Eine neue Tiefe verschiebt die äußeren Flächen entlang der Extrusion, eine neue Anzahl geht durch jeden Block, der diese Richtung teilt. Der Dialog bleibt, solange die neuen äußeren Flächen gewählt sind, sodass ein Transformationswerkzeug sie ebenfalls verschieben kann, und schließt sich, wenn Sie etwas anderes wählen, wenn ein Rückgängig die Extrusion zurücknimmt, oder mit seiner Schließen-Schaltfläche. [Mehr](reference.md#extrude-window)
+Nach [Extrudieren](reference.md#command-create-extrude) (`E`) zeigt der Dialog des Schritts die Tiefe der neuen [Blöcke](glossary.md#glossary-block) und ihre [Zellen](glossary.md#glossary-cell_count) entlang der Extrusion. Er öffnet sich wieder mit einem Klick auf den Schritt im [Schrittbaum](reference.md#step_tree-window). Ein Wert gilt, sobald Sie sein Feld verlassen, als Änderung des Schritts: Eine neue Tiefe verschiebt die äußeren Flächen entlang der Extrusion, eine neue Anzahl geht durch jeden Block, der diese Richtung teilt, und alle späteren Schritte folgen. Die neuen äußeren Flächen sind gewählt, sodass ein Transformationswerkzeug sie ebenfalls verschieben kann. [Mehr](reference.md#extrude-window)
 
 #### Optionen im Fenster
 
@@ -326,17 +324,17 @@ Netz > Referenzgeometrie öffnet diesen Dialog. Eine Referenzebene oder -achse w
 | [Auf Ebene sperren](reference.md#command-mesh-lock_to_plane) | Gewählte Punkte und eine Referenzebene. Der Schritt geht mit den übrigen Punkten weiter, braucht aber die Ebene. |
 | [Löschen](reference.md#command-edit-delete) | Eine Auswahl. Der Schritt geht mit dem weiter, was von der Auswahl übrig ist, und mit allen Teilen von zuvor Zerteiltem. |
 
-![Ein neuer Block und der Blockeditor](../images/tools/create-block.png)
+![Ein neuer Block und der Blockeditor](../images/de/tools/create-block.png)
 
-![Extrudierte Flächen](../images/tools/create-extrude.png)
+![Extrudierte Flächen](../images/de/tools/create-extrude.png)
 
-![Die Flächen des Auslasses, bereit, um eine Vierteldrehung in drei Segmenten rotiert zu werden; ihre untere Kante liegt auf der Achse, also werden die Blöcke Keile](../images/tools/create-revolve.png)
+![Die Flächen des Auslasses, bereit, um eine Vierteldrehung in drei Segmenten rotiert zu werden; ihre untere Kante liegt auf der Achse, also werden die Blöcke Keile](../images/de/tools/create-revolve.png)
 
-![Der Dialog Referenzgeometrie mit gewählter Auslassfläche: eine versetzte Ebene in der Vorschau, und eine zuvor erstellte Achse entlang x](../images/tools/reference-geometry.png)
+![Der Dialog Referenzgeometrie mit gewählter Auslassfläche: eine versetzte Ebene in der Vorschau, und eine zuvor erstellte Achse entlang x](../images/de/tools/reference-geometry.png)
 
-![Eine um 30° um x gedrehte Referenzebene als Arbeitsebene: ihr Raster, jede fünfte Linie stärker und ihre Achsen am stärksten](../images/tools/work-plane.png)
+![Eine um 30° um x gedrehte Referenzebene als Arbeitsebene: ihr Raster, jede fünfte Linie stärker und ihre Achsen am stärksten](../images/de/tools/work-plane.png)
 
-![Ansicht > Standard-Kamerawinkel > Arbeitsebene: gerader Blick auf die geneigte Arbeitsebene, orthografisch, mit ihren Achsen nach rechts und oben](../images/tools/work-plane-view.png)
+![Ansicht > Standard-Kamerawinkel > Arbeitsebene: gerader Blick auf die geneigte Arbeitsebene, orthografisch, mit ihren Achsen nach rechts und oben](../images/de/tools/work-plane-view.png)
 
 ## Elemente bearbeiten
 
@@ -438,13 +436,13 @@ Der Kanteneditor im Abschnitt Element der [Seitenleiste](reference.md#side_panel
 | [Fläche bearbeiten…](reference.md#command-mesh-edit_face) | Eine Fläche. Zerteilt sie ein früherer Schritt, bekommen alle Teile das Patch; ihre Zellen und Gradierungen brauchen den ganzen Block. |
 | [Kante bearbeiten…](reference.md#command-mesh-edit_edge) | Eine Kante. Zerteilt sie ein früherer Schritt, bekommen alle Teile eine gerade oder projizierte Form; eine Kurve oder eine Gradierung braucht die ganze Kante. |
 
-![Block bearbeiten mit Segmenten](../images/tools/edit-block.png)
+![Block bearbeiten mit Segmenten](../images/de/tools/edit-block.png)
 
-![Eine geänderte, noch nicht angewendete Anzahl: Die Ansicht zeigt die Vorschau, Anwenden und Abbrechen warten darunter](../images/tools/edit-block-pending.png)
+![Eine geänderte, noch nicht angewendete Anzahl: Die Ansicht zeigt die Vorschau, Anwenden und Abbrechen warten darunter](../images/de/tools/edit-block-pending.png)
 
-![Fläche bearbeiten](../images/tools/edit-face.png)
+![Fläche bearbeiten](../images/de/tools/edit-face.png)
 
-![Kante bearbeiten an einem Bogen](../images/tools/edit-edge-arc.png)
+![Kante bearbeiten an einem Bogen](../images/de/tools/edit-edge-arc.png)
 
 ## Kantenformen
 
@@ -476,19 +474,19 @@ Das Fenster Kanten projizieren wählt die [Geometrie](glossary.md#glossary-geome
 | [Kantenform > Auf Geometrie projizieren…](reference.md#command-mesh-edge_project) | Gewählte Kanten und eine oder zwei Geometrien. Der Schritt geht mit dem weiter, was von der Auswahl übrig ist, und mit allen Teilen von zuvor Zerteiltem. |
 | [Kantenform > Auf die passenden Kanten übertragen](reference.md#command-mesh-edge_copy_shape) | Eine gewählte Kante eines Blocks. Der Schritt braucht die ganze Kante. |
 
-![Das Menü einer Kante](../images/tools/edge-menu.png)
+![Das Menü einer Kante](../images/de/tools/edge-menu.png)
 
-![Ein neuer Spline mit seinen Rauten](../images/tools/edge-spline.png)
+![Ein neuer Spline mit seinen Rauten](../images/de/tools/edge-spline.png)
 
-![Ein Spline, geformt durch Verschieben seines mittleren Punktes](../images/tools/edge-spline-shaped.png)
+![Ein Spline, geformt durch Verschieben seines mittleren Punktes](../images/de/tools/edge-spline-shaped.png)
 
-![Ein Bogen in Kante bearbeiten, der an die passenden Kanten gegeben werden soll](../images/tools/edge-arc-copy.png)
+![Ein Bogen in Kante bearbeiten, der an die passenden Kanten gegeben werden soll](../images/de/tools/edge-arc-copy.png)
 
-![Der Bogen an allen vier Kanten der Richtung](../images/tools/edge-arcs-copied.png)
+![Der Bogen an allen vier Kanten der Richtung](../images/de/tools/edge-arcs-copied.png)
 
-![Das Fenster Kanten projizieren](../images/tools/edge-project.png)
+![Das Fenster Kanten projizieren](../images/de/tools/edge-project.png)
 
-![Eine auf eine Kugel projizierte Kante](../images/tools/edge-projected.png)
+![Eine auf eine Kugel projizierte Kante](../images/de/tools/edge-projected.png)
 
 ## Beziehungen, Sperren und Anker
 
@@ -543,13 +541,13 @@ Netz > Variablen öffnet diesen Dialog. Eine Variable ist ein Name mit einer Zah
 | [Beziehungen > An Ort und Stelle sperren](reference.md#command-mesh-lock) | Gewählte Punkte, Kanten, Flächen oder Blöcke. Der Schritt geht mit dem weiter, was von der Auswahl übrig ist, und mit allen Teilen von zuvor Zerteiltem. |
 | [Beziehungen > Entsperren](reference.md#command-mesh-unlock) | Gewählte Elemente. Der Schritt geht mit dem weiter, was von der Auswahl übrig ist, und mit allen Teilen von zuvor Zerteiltem. |
 
-![Das Fenster Beziehungen und Sperren mit zwei parallelen Kanten](../images/tools/relations-window.png)
+![Das Fenster Beziehungen und Sperren mit zwei parallelen Kanten](../images/de/tools/relations-window.png)
 
-![Ein Verschieben eines gesperrten Punktes, mit dem Grund abgelehnt](../images/tools/relations-refused.png)
+![Ein Verschieben eines gesperrten Punktes, mit dem Grund abgelehnt](../images/de/tools/relations-refused.png)
 
-![Treibende Bemaßungen in der Ansicht: ein Abstand über den ersten Block, seine Länge entlang x, und der Winkel an der Ecke der Verjüngung; ein Doppelklick auf einen Wert ändert ihn](../images/tools/dimensions.png)
+![Treibende Bemaßungen in der Ansicht: ein Abstand über den ersten Block, seine Länge entlang x, und der Winkel an der Ecke der Verjüngung; ein Doppelklick auf einen Wert ändert ihn](../images/de/tools/dimensions.png)
 
-![Der Dialog Variablen mit zwei Zahlen und einem Ausdruck, und einer gewählten Ecke des Auslasses: ihr x durch die Variable L gegeben](../images/tools/variables.png)
+![Der Dialog Variablen mit zwei Zahlen und einem Ausdruck, und einer gewählten Ecke des Auslasses: ihr x durch die Variable L gegeben](../images/de/tools/variables.png)
 
 ## Patches und Regionen
 
@@ -638,17 +636,17 @@ Nicht-konforme Kopplungen verbinden zwei [Patches](glossary.md#glossary-patch), 
 | [Zuweisen > Region](reference.md#command-mesh-assign_region) | Gewählte Blöcke und den Namen der Region. Der Schritt geht mit dem weiter, was von der Auswahl übrig ist, und mit allen Teilen von zuvor Zerteiltem. |
 | [Nicht-konforme Kopplungen…](reference.md#command-mesh-non_conformal_couples) | Zwei verschiedene Patches und einen freien Namen. Der Schritt braucht beide Patches. |
 
-![Das Fenster Patch zuweisen](../images/tools/patches-assign.png)
+![Das Fenster Patch zuweisen](../images/de/tools/patches-assign.png)
 
-![Das Fenster Region zuweisen](../images/tools/patches-assign-region.png)
+![Das Fenster Region zuweisen](../images/de/tools/patches-assign-region.png)
 
-![Das Menü eines Patches in der Legende](../images/tools/patches-legend-menu.png)
+![Das Menü eines Patches in der Legende](../images/de/tools/patches-legend-menu.png)
 
-![Ein cyclic-Patch im Patch-Editor](../images/tools/patches-editor-cyclic.png)
+![Ein cyclic-Patch im Patch-Editor](../images/de/tools/patches-editor-cyclic.png)
 
-![Zwei cyclic-Seiten, die nicht mehr zusammenpassen](../images/tools/patches-cyclic-mismatch.png)
+![Zwei cyclic-Seiten, die nicht mehr zusammenpassen](../images/de/tools/patches-cyclic-mismatch.png)
 
-![Das Fenster Nicht-konforme Kopplungen](../images/tools/patches-couples.png)
+![Das Fenster Nicht-konforme Kopplungen](../images/de/tools/patches-couples.png)
 
 ## Netzwerkzeuge
 
@@ -735,21 +733,21 @@ Punkte neu ordnen nimmt die acht Ecken eines [Blocks](glossary.md#glossary-block
 | [Punkte neu ordnen](reference.md#command-mesh-reorder_vertices) | Gewählte Blöcke. Der Schritt geht mit dem weiter, was von der Auswahl übrig ist, und mit allen Teilen von zuvor Zerteiltem. |
 | [Punkte neu ordnen (erweitert)…](reference.md#command-mesh-reorder_vertices_advanced) | Einen Block und zwei verschiedene Achsen für x1 und x2. |
 
-![Muster, polar](../images/tools/tools-replicate-polar.png)
+![Muster, polar](../images/de/tools/tools-replicate-polar.png)
 
-![Eine Spiegelung, deren Kopie den Kern an einer Fläche mit anderen Zellanzahlen treffen würde: die drei Wege](../images/tools/tools-pattern-cells-differ.png)
+![Eine Spiegelung, deren Kopie den Kern an einer Fläche mit anderen Zellanzahlen treffen würde: die drei Wege](../images/de/tools/tools-pattern-cells-differ.png)
 
-![Punkte zusammenführen](../images/tools/tools-merge-points.png)
+![Punkte zusammenführen](../images/de/tools/tools-merge-points.png)
 
-![Unterteilen](../images/tools/tools-subdivide.png)
+![Unterteilen](../images/de/tools/tools-subdivide.png)
 
-![Trennen](../images/tools/tools-split.png)
+![Trennen](../images/de/tools/tools-split.png)
 
-![Vorlagen](../images/tools/tools-templates.png)
+![Vorlagen](../images/de/tools/tools-templates.png)
 
-![Ein Quader aus den Vorlagen](../images/tools/templates-inserted.png)
+![Ein Quader aus den Vorlagen](../images/de/tools/templates-inserted.png)
 
-![Punkte neu ordnen](../images/tools/tools-reorder.png)
+![Punkte neu ordnen](../images/de/tools/tools-reorder.png)
 
 ## Geometrie
 
@@ -759,7 +757,18 @@ Das Geometriefenster führt die Oberflächen der [Geometrie](glossary.md#glossar
 
 #### Optionen im Fenster
 
-- **Oberflächendatei hinzufügen…**: Eine STL- oder OBJ-Datei wählen: Sie wird ein Eintrag triSurface. Eine Datei von außerhalb des Case wird in seinen Geometrieordner kopiert, wo blockMesh sie sucht.
+- **Datei importieren…**: Eine STEP-, STL- oder OBJ-Datei wählen: Sie wird ein Eintrag triSurface. Eine Datei von außerhalb des Case wird in seinen Geometrieordner kopiert, wo blockMesh sie sucht.
+
+### Geometrie importieren
+
+Kanten lassen sich auf [Geometrie](glossary.md#glossary-geometry) projizieren, und Punkte fangen darauf. *Datei > Geometrie importieren* liest eine Datei dafür; bis Sie auf Importieren klicken, zeigt die Ansicht ihre scharfen Kanten dort, wo sie sein wird. [Mehr](reference.md#geometry-import_window)
+
+#### Optionen im Fenster
+
+- **Einheit der Datei**: Die Einheit, in der die Datei gezeichnet wurde; sie sagt es nicht selbst. Achten Sie auf die Größe darunter: Sie muss die des echten Teils sein
+- **Größe**: Der Quader um die Datei, so groß, wie sie im Netz sein wird
+- **Größte Abweichung**: Wie weit die Dreiecke von den ursprünglichen Flächen entfernt sein dürfen. Kleiner ist genauer und gibt mehr Dreiecke; bleiben Sie deutlich unter der Höhe der ersten Zelle an einer Wand
+- **Importieren**: Die Datei in den Geometrieordner des Case legen und zur Geometrie des Dictionarys hinzufügen
 
 ### Befehle
 
@@ -772,9 +781,11 @@ Das Geometriefenster führt die Oberflächen der [Geometrie](glossary.md#glossar
 
 | Werkzeug | Braucht |
 |---|---|
-| [Geometrie](reference.md#geometry-window) | Die Datei der Oberfläche und einen freien Namen. |
+| [Geometrie importieren](reference.md#geometry-import_window) | Die Datei der Oberfläche, ihre Einheit und einen freien Namen. |
 
-![Das Geometriefenster](../images/tools/geometry-window.png)
+![Das Geometriefenster](../images/de/tools/geometry-window.png)
+
+![Eine STEP-Datei vor dem Import, ihre Kanten in der Ansicht](../images/de/tools/geometry-import.png)
 
 ## Prüfungen und Meldungen
 
@@ -801,15 +812,33 @@ Das Modell wird beim Bearbeiten geprüft, und die Meldungsleiste führt auf, was
 
   Die Ansichten stehen aufrecht um sie. Im Drehteller-Orbit ist sie auch die Achse, um die sich die Ansicht dreht. Die Achsen in der Ecke der Ansicht bieten dasselbe Menü.
 
+### Netzqualität
+
+Netz > Netzqualität öffnet diesen Dialog. Er rechnet die Zellen so aus, wie blockMesh sie erzeugen würde, ohne OpenFOAM zu starten, und zeigt die Werte, die checkMesh für sie melden würde. Solange er offen ist, folgen die Werte jeder Änderung einen Moment später; blasse Werte sind die von vor der letzten Änderung. [Mehr](reference.md#mesh_quality-window)
+
+#### Optionen im Fenster
+
+- **Schlechteste Zellen zeigen**: Die schlechtesten Zellen in der Ansicht über dem Modell umranden
+- **Berechnen**: Dieses Netz trotz seiner Größe ausrechnen; das kann dauern und viel Speicher brauchen
+
 ### Befehle
 
 | Befehl | Tasten | Wirkung |
 |---|---|---|
 | [Meldungsleiste](reference.md#command-window-reports) | `F9` | Die Meldungsleiste zeigen oder verbergen |
+| [Netzqualität…](reference.md#command-mesh-quality) | – | Den Dialog Netzqualität öffnen oder schließen: was checkMesh zu diesem Netz sagen würde |
 
-![Die Meldungsleiste](../images/tools/reports-panel.png)
+### Was die Werkzeuge brauchen
 
-![Der Block einer Meldung, ausgewählt und in Sicht](../images/tools/reports-focused.png)
+| Werkzeug | Braucht |
+|---|---|
+| [Netzqualität…](reference.md#command-mesh-quality) | Blöcke, deren Zellen zusammenpassen. Ein Netz mit mehr als 5 Millionen Zellen wird nur auf Wunsch ausgerechnet. |
+
+![Die Meldungsleiste](../images/de/tools/reports-panel.png)
+
+![Der Block einer Meldung, ausgewählt und in Sicht](../images/de/tools/reports-focused.png)
+
+![Der Dialog Netzqualität an einem Kanal, dessen Oberseite seitlich verzogen ist, und die schlechtesten Zellen umrandet](../images/de/tools/mesh-quality.png)
 
 ## Die Seitenleiste
 
@@ -832,11 +861,11 @@ Der Abschnitt Inventar unten in der Seitenleiste führt das ganze Modell auf, da
 |---|---|---|
 | [Seitenleiste](reference.md#command-window-side_panel) | – | Die Seitenleiste zeigen oder verbergen |
 
-![Der Abschnitt Element mit einem gewählten Punkt: seine Position und wovon er Teil ist](../images/tools/element-point.png)
+![Der Abschnitt Element mit einem gewählten Punkt: seine Position und wovon er Teil ist](../images/de/tools/element-point.png)
 
-![Das Inventar nach Typ, mit der Punktliste geöffnet beim gerade gewählten Punkt](../images/tools/inventory-by-type.png)
+![Das Inventar nach Typ, mit der Punktliste geöffnet beim gerade gewählten Punkt](../images/de/tools/inventory-by-type.png)
 
-![Das Inventar nach Hierarchie: der Weg von der Region über einen Block, eine Fläche und eine Kante zum gerade gewählten Punkt](../images/tools/inventory-tree.png)
+![Das Inventar nach Hierarchie: der Weg von der Region über einen Block, eine Fläche und eine Kante zum gerade gewählten Punkt](../images/de/tools/inventory-tree.png)
 
 ## Einstellungen
 
@@ -865,7 +894,6 @@ Das Einstellungsfenster legt fest, wie gui4blockMesh aussieht und arbeitet. Jede
 - **Zusammenfallende Punkte zusammenführen**: Ein Punkt, der genau auf einen anderen fällt (wie beim Fangen mit Ctrl), wird mit dem schon vorhandenen zusammengeführt
 - **Platzierte Punkte verankern**: Ein Punkt, den Sie eingeben oder fangen, wird verankert: Beziehungen bewegen ihn nie, nur Sie. Verankern und lösen von Hand im Fenster Beziehungen
 - **Prüfen beim Ziehen**: Aus: Die Prüfung läuft, wenn das Ziehen endet (schneller bei großen Modellen)
-- **Eingegebene Werkzeugwerte**: An: Ein im Dialog Verschieben, Drehen oder Skalieren eingegebener Wert gilt, wenn Sie sein Feld verlassen. Aus: Eingegebene Werte warten bis Anwenden, der nächsten Station für Tab nach dem letzten Feld
 - **Zellen eines neuen Blocks**: Je Richtung, wo kein Nachbarblock entscheidet
 - **Bearbeitungen, die Beziehungen widersprechen**: Wenn die Beziehungen zwischen Kanten einer Bearbeitung nicht nachgeben können. Eine aufgehobene Beziehung wird entfernt (Rückgängig bringt sie zurück), und der Hinweis nennt sie. Sperren werden nie aufgehoben.
 - **Flächeninhaltsbeziehungen: größtes Seitenverhältnis**: Wie weit eine Flächeninhaltsbeziehung (fest, gleich oder Verhältnis) eine Fläche strecken darf, um ihren Flächeninhalt zu halten: die mittlere Länge eines Paars gegenüberliegender Seiten über die des anderen. Eine Bearbeitung, die eine Fläche weiter strecken würde, wird abgelehnt, und der Hinweis nennt die Fläche; eine Fläche, die schon über der Grenze liegt, darf so bleiben
@@ -881,13 +909,13 @@ Das Einstellungsfenster legt fest, wie gui4blockMesh aussieht und arbeitet. Jede
 |---|---|---|
 | [Einstellungen…](reference.md#command-edit-preferences) | `Ctrl+Comma` | Die Einstellungen öffnen oder schließen: Darstellung, Einheiten, Tasten und Sprache |
 
-![Die Einstellungen](../images/tools/preferences.png)
+![Die Einstellungen](../images/de/tools/preferences.png)
 
-![Der Reiter Navigation der Einstellungen](../images/tools/preferences-navigation.png)
+![Der Reiter Navigation der Einstellungen](../images/de/tools/preferences-navigation.png)
 
-![Der Reiter Bearbeiten der Einstellungen](../images/tools/preferences-editing.png)
+![Der Reiter Bearbeiten der Einstellungen](../images/de/tools/preferences-editing.png)
 
-![Der Reiter Tasten der Einstellungen](../images/tools/preferences-keys.png)
+![Der Reiter Tasten der Einstellungen](../images/de/tools/preferences-keys.png)
 
 ## Hilfe
 
@@ -900,6 +928,6 @@ Das Hilfefenster zeigt den vollen Text dessen, was unter dem Zeiger ist, oder se
 | [Hilfe zu dem, was unter dem Zeiger ist (nur Tasten)](reference.md#command-help-show) | `F1` | Die Dokumentation dessen zeigen, was unter dem Zeiger ist |
 | [Hilfe-Inhalt](reference.md#command-help-contents) | – | Den Inhalt der Hilfe zeigen: das Glossar und jeden Befehl |
 
-![Das Hilfefenster](../images/tools/help-window.png)
+![Das Hilfefenster](../images/de/tools/help-window.png)
 
-![Die Erklärung einer Meldung](../images/tools/help-report-explanation.png)
+![Die Erklärung einer Meldung](../images/de/tools/help-report-explanation.png)

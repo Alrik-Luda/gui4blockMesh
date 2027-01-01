@@ -36,7 +36,7 @@ Open a case folder
 Write the new blockMeshDict to
 
 ## add_surface_file_stl_or
-Add a surface file (STL or OBJ)
+Import geometry (STEP, STL or OBJ)
 
 ## open
 Open

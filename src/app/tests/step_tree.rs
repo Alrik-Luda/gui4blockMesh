@@ -4,6 +4,8 @@
 use super::*;
 use crate::app::step_tree::{Typed, row_id};
 use crate::editing::steps::{Origin, StepAction, StepCells, StepCorner, StepOutcome};
+use crate::input::shortcuts::InputAction;
+use crate::selection::ElementKind;
 use mesh_model::VertexId;
 
 /// The app with the step tree on and an empty dictionary open.
@@ -16,7 +18,7 @@ pub(super) fn app_with_tree(ctx: &egui::Context, name: &str) -> ViewportApp {
          vertices (); edges (); blocks (); boundary ();\n",
     )
     .unwrap();
-    let mut app = ViewportApp::default().with_step_tree();
+    let mut app = ViewportApp::default();
     assert!(app.open_path(&path), "{:?}", app.notice_text());
     super::variables::set_variables(&mut app, &[("L", "2"), ("n", "7")]);
     run_frames(ctx, &mut app, 2);
@@ -42,7 +44,7 @@ pub(super) fn edge(app: &mut ViewportApp, a: VertexId, b: VertexId) {
 
 /// A square drawn as four vertices and four edges, closed automatically: nine steps.
 pub(super) fn draw_square(app: &mut ViewportApp) -> [VertexId; 4] {
-    app.project_overrides.closes_automatically = Some(true);
+    app.settings.overrides.closes_automatically = Some(true);
     let ids =
         [DVec3::ZERO, DVec3::X, DVec3::new(1.0, 1.0, 0.0), DVec3::Y].map(|at| vertex(app, at));
     for i in 0..4 {
@@ -53,7 +55,7 @@ pub(super) fn draw_square(app: &mut ViewportApp) -> [VertexId; 4] {
 
 /// The active steps, by place.
 pub(super) fn active(app: &ViewportApp) -> Vec<usize> {
-    (app.history.steps().steps().iter().enumerate())
+    (app.history.edits.steps().steps().iter().enumerate())
         .filter(|(_, step)| step.outcome == StepOutcome::Active)
         .map(|(index, _)| index)
         .collect()
@@ -62,7 +64,7 @@ pub(super) fn active(app: &ViewportApp) -> Vec<usize> {
 /// Every step carried out again gives the model as it is.
 pub(super) fn assert_steps_give_the_model(app: &ViewportApp) {
     let model = &app.document().unwrap().model;
-    let (tree, made) = app.history.steps().redone(model);
+    let (tree, made) = app.history.edits.steps().redone(model);
     let elements = |m: &mesh_model::BlockMeshModel| {
         format!(
             "{:?}\n{:?}\n{:?}\n{:?}\n{:?}",
@@ -74,7 +76,7 @@ pub(super) fn assert_steps_give_the_model(app: &ViewportApp) {
         )
     };
     assert_eq!(elements(model), elements(&made));
-    assert_eq!(tree.steps(), app.history.steps().steps());
+    assert_eq!(tree.steps(), app.history.edits.steps().steps());
 }
 
 #[test]
@@ -82,10 +84,10 @@ fn a_square_is_nine_steps_and_suppressing_takes_only_what_is_missing() {
     let ctx = egui::Context::default();
     let mut app = app_with_tree(&ctx, "square_steps");
     draw_square(&mut app);
-    assert_eq!(app.history.steps().steps().len(), 9);
+    assert_eq!(app.history.edits.steps().steps().len(), 9);
     assert_eq!(element_counts(&app), (4, 4, 1));
-    assert!(app.history.steps().steps()[8].is_automatic);
-    let origins = app.history.steps().origins();
+    assert!(app.history.edits.steps().steps()[8].is_automatic);
+    let origins = app.history.edits.steps().origins();
     assert!(origins[0].is_empty(), "a vertex starts a branch");
     assert_eq!(
         origins[4].iter().copied().collect::<Vec<_>>(),
@@ -140,14 +142,14 @@ fn undo_takes_back_suppressing_and_editing_and_the_steps_with_the_model() {
     assert_eq!(element_counts(&app), (4, 4, 1));
     tap_and_wait(&ctx, &mut app, 30, egui::Key::Z, egui::Modifiers::COMMAND);
     assert_eq!(
-        app.history.steps().steps().len(),
+        app.history.edits.steps().steps().len(),
         7,
         "the last edge and the face it closed go together"
     );
     assert_eq!(element_counts(&app), (4, 3, 0));
     assert_steps_give_the_model(&app);
     tap_and_wait(&ctx, &mut app, 40, egui::Key::Y, egui::Modifiers::COMMAND);
-    assert_eq!(app.history.steps().steps().len(), 9);
+    assert_eq!(app.history.edits.steps().steps().len(), 9);
     assert_steps_give_the_model(&app);
 }
 
@@ -195,7 +197,7 @@ fn a_new_value_carries_the_later_steps_along_and_an_impossible_one_is_refused() 
     assert_eq!(active(&app).len(), 9, "and it comes back by itself");
 
     // A face step of its own refuses what makes no face.
-    app.project_overrides.closes_automatically = Some(false);
+    app.settings.overrides.closes_automatically = Some(false);
     let corners = [
         DVec3::new(0.0, 0.0, 5.0),
         DVec3::new(1.0, 0.0, 5.0),
@@ -299,11 +301,14 @@ fn hidden_steps_stay_in_the_mesh_but_are_neither_drawn_nor_picked() {
     let mut app = app_with_tree(&ctx, "hide_steps");
     draw_square(&mut app);
     app.open_step(8);
-    assert_eq!(app.selection.explicit(ElementKind::Face).len(), 1);
+    assert_eq!(app.pick.selection.explicit(ElementKind::Face).len(), 1);
     app.hide_step(8, true);
     assert!(app.scene.elements_of(ElementKind::Face).is_empty());
     assert_eq!(app.scene.elements_of(ElementKind::Line).len(), 4);
-    assert!(app.selection.is_empty(), "what is hidden is not picked");
+    assert!(
+        app.pick.selection.is_empty(),
+        "what is hidden is not picked"
+    );
     assert_eq!(element_counts(&app).2, 1, "it is in the mesh");
     app.suppress_step(0, true);
     app.suppress_step(0, false);
@@ -322,7 +327,7 @@ fn a_click_opens_the_step_and_an_edit_that_is_no_step_is_refused() {
     let ids = draw_square(&mut app);
     run_frames_from(&ctx, &mut app, 10, 2);
     app.step_tree.open = None;
-    app.selection.clear();
+    app.pick.selection.clear();
     let row = ctx.read_response(row_id(1)).unwrap().rect;
     let at = egui::pos2(row.left() + 24.0, row.center().y);
     let button = |button, pressed| egui::Event::PointerButton {
@@ -337,35 +342,34 @@ fn a_click_opens_the_step_and_an_edit_that_is_no_step_is_refused() {
     run_frame_with(&ctx, &mut app, 16, vec![button(left, false)]);
     assert!(app.is_dialog_open(side_panel::DockedDialog::Step));
     assert_eq!(
-        app.selection.explicit(ElementKind::Point).iter().next(),
+        app.pick
+            .selection
+            .explicit(ElementKind::Point)
+            .iter()
+            .next(),
         Some(&vec![ids[1]])
     );
     run_frames_from(&ctx, &mut app, 20, 2);
 
     assert!(app.is_action_enabled(InputAction::Variables));
     assert!(app.is_action_enabled(InputAction::ShowRelations));
-    assert_eq!(app.mouse_tool, MouseTool::Select);
+    assert_eq!(app.pick.mouse_tool, MouseTool::Select);
     assert!(app.is_action_enabled(InputAction::CreateFace));
-    let before = app.document().unwrap().model.clone();
-    let commands = crate::editing::commands_to_move(&before, app.selection.points(), DVec3::X);
-    app.apply_edit(crate::editing::test_step("Merge"), commands);
-    assert_eq!(app.document().unwrap().model, before, "no way around");
-    assert!(app.notice_text().unwrap().contains("cannot be a step"));
 }
 
 #[test]
 fn an_opened_file_is_where_steps_on_its_elements_come_from() {
     let ctx = egui::Context::default();
     let mut app = app_with_open_fixture(&ctx);
-    app.has_step_tree = true;
     let key = app.scene.elements_of(ElementKind::Point)[0].clone();
     let new = vertex(&mut app, DVec3::splat(9.0));
     edge(&mut app, key[0], new);
-    let tree = app.history.steps();
-    assert!(tree.has_opened_elements());
+    let tree = app.history.edits.steps();
+    let n = tree.n_opened();
+    assert!(n > 0, "its elements are steps");
     assert_eq!(
-        tree.origins()[1].iter().copied().collect::<Vec<_>>(),
-        [Origin::OpenedFile, Origin::Step(0)]
+        tree.origins()[n + 1].iter().copied().collect::<Vec<_>>(),
+        [Origin::Step(0), Origin::Step(n)]
     );
     assert_steps_give_the_model(&app);
     run_frames_from(&ctx, &mut app, 10, 3);
@@ -406,12 +410,12 @@ fn measure_doing_many_steps_again() {
                 },
             }));
         }
-        let tree = app.history.steps().with_new(&model, steps);
+        let tree = app.history.edits.steps().with_new(&model, steps);
         let start = std::time::Instant::now();
         let (_, made) = tree.redone(&model);
         eprintln!("{n} blocks: {:?}", start.elapsed());
         assert_eq!(made.iter_blocks().count(), n as usize);
-        app.selection.clear();
+        app.pick.selection.clear();
     }
 }
 
@@ -451,7 +455,7 @@ fn type_cells(app: &mut ViewportApp, index: usize, direction: usize, text: &str)
 /// The dictionary `app` would write now.
 pub(super) fn exported(app: &mut ViewportApp) -> String {
     app.begin_export(None);
-    let preview = app.export_preview.take();
+    let preview = app.export.preview.take();
     preview.expect("it can be exported").text
 }
 
@@ -459,7 +463,7 @@ pub(super) fn exported(app: &mut ViewportApp) -> String {
 pub(super) fn reopened(ctx: &egui::Context, name: &str, text: &str) -> ViewportApp {
     let path = scratch_folder(name).join("blockMeshDict");
     std::fs::write(&path, text).unwrap();
-    let mut app = ViewportApp::default().with_step_tree();
+    let mut app = ViewportApp::default();
     assert!(app.open_path(&path), "{:?}", app.notice_text());
     run_frames(ctx, &mut app, 2);
     app
@@ -486,11 +490,11 @@ fn the_steps_travel_with_the_file_and_come_back_as_they_were() {
     let mut back = reopened(&ctx, "steps_back", &text);
     assert!(says(&back, "10 steps read"));
     assert_eq!(active(&back), active(&app));
-    let steps = back.history.steps().steps();
+    let steps = back.history.edits.steps().steps();
     assert!(steps[4].is_suppressed && steps[8].is_automatic);
     assert_eq!(
-        back.history.steps().origins(),
-        app.history.steps().origins()
+        back.history.edits.steps().origins(),
+        app.history.edits.steps().origins()
     );
     assert_steps_give_the_model(&back);
     assert_eq!(
@@ -517,15 +521,15 @@ fn a_clean_export_has_no_comment_of_the_program_and_numbers_only_no_expression()
     let mut app = app_with_tree(&ctx, "clean_export");
     draw_box(&mut app);
     type_coordinate(&mut app, 9, 4, 2, "L");
-    app.exports_without_comments = Some(true);
+    app.export.leaves_out_comments = Some(true);
     let text = exported(&mut app);
     assert!(!text.contains("gui4blockMesh"), "{text}");
     let back = reopened(&ctx, "clean_back", &text);
-    let steps = back.history.steps();
+    let steps = back.history.edits.steps();
     assert_eq!(steps.n_opened(), steps.steps().len());
 
-    app.exports_without_comments = None;
-    app.evaluates_expressions = Some(true);
+    app.export.leaves_out_comments = None;
+    app.export.evaluates_expressions = Some(true);
     let text = exported(&mut app);
     assert!(!text.contains('L') || !text.contains("=L"), "{text}");
     let back = reopened(&ctx, "numbers_back", &text);
@@ -549,11 +553,11 @@ fn every_fixture_keeps_its_own_mesh_under_the_steps() {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         let file = scratch_folder(&format!("under_{name}")).join("blockMeshDict");
         std::fs::write(&file, text).unwrap();
-        let mut app = ViewportApp::default().with_step_tree();
+        let mut app = ViewportApp::default();
         if !app.open_path(&file) || app.document().unwrap().model.iter_blocks().count() == 0 {
             continue;
         }
-        let n_opened = app.history.steps().n_opened();
+        let n_opened = app.history.edits.steps().n_opened();
         assert!(n_opened > 0, "{name}");
         let first = app.scene.elements_of(ElementKind::Point)[0][0];
         let new = vertex(&mut app, DVec3::splat(3.0));
@@ -562,30 +566,35 @@ fn every_fixture_keeps_its_own_mesh_under_the_steps() {
         // One face of its mesh that can grow.
         let outer = (app.scene.elements_of(ElementKind::Face).into_iter()).find(|key| {
             app.select_explicitly(ElementKind::Face, std::slice::from_ref(key));
-            let n = app.history.steps().steps().len();
+            let n = app.history.edits.steps().steps().len();
             app.extrude_faces();
-            app.history.steps().steps().len() > n
+            app.history.edits.steps().steps().len() > n
         });
         assert!(outer.is_some(), "{name}: {:?}", app.notice_text());
         // What grew is moved, turned and scaled; then a block of the file goes.
-        super::step_moves::type_in_tool(&mut app, MouseTool::Move, 1, "0.25");
-        super::step_moves::type_in_tool(&mut app, MouseTool::Rotate, 2, "5");
-        super::step_moves::type_in_tool(&mut app, MouseTool::Scale, 0, "1.5");
-        assert_eq!(app.history.steps().steps().len() - n_opened, 6, "{name}");
+        app.type_in_tool(MouseTool::Move, 1, "0.25");
+        app.type_in_tool(MouseTool::Rotate, 2, "5");
+        app.type_in_tool(MouseTool::Scale, 0, "1.5");
+        assert_eq!(
+            app.history.edits.steps().steps().len() - n_opened,
+            6,
+            "{name}"
+        );
         // A block of it copied far away, one of its edges cut, and a face turned about an axis.
         let first = app.scene.elements_of(ElementKind::Block)[0].clone();
         app.select_explicitly(ElementKind::Block, std::slice::from_ref(&first));
-        app.open_replicate_window(crate::app::replicate_window::ReplicateMode::Linear);
-        let window = app.replicate_window.as_mut().unwrap();
+        app.open_replicate_window(crate::input::shortcuts::ReplicateKind::Linear);
+        let window = app.windows.replicate.as_mut().unwrap();
         (window.is_one_instance, window.spacing) = (false, 1e3);
         app.apply_replicate_window();
         assert_eq!(
-            app.history.steps().steps().len() - n_opened,
+            app.history.edits.steps().steps().len() - n_opened,
             7,
             "{name}: {:?}",
             app.notice_text()
         );
         let copy = app
+            .pick
             .selection
             .explicit(ElementKind::Block)
             .iter()
@@ -599,7 +608,7 @@ fn every_fixture_keeps_its_own_mesh_under_the_steps() {
         let (a, b) = (block.vertices[0], block.vertices[1]);
         app.cut_edge(a, b, 0.4);
         assert_eq!(
-            app.history.steps().steps().len() - n_opened,
+            app.history.edits.steps().steps().len() - n_opened,
             8,
             "{name}: {:?}",
             app.notice_text()
@@ -615,7 +624,7 @@ fn every_fixture_keeps_its_own_mesh_under_the_steps() {
         let curve = crate::input::shortcuts::EdgeShapeChoice::BSpline;
         app.handle_action(InputAction::SetEdgeShape(curve), &ctx);
         app.open_block_window_on(block.vertices);
-        let window = app.block_window.as_mut().unwrap();
+        let window = app.windows.block.as_mut().unwrap();
         window.counts[1] += 3;
         window.set_edge_grading(true);
         window.edge_gradings[5] = crate::app::block_window::DirectionGrading::Ratio(1.5);
@@ -641,7 +650,7 @@ fn every_fixture_keeps_its_own_mesh_under_the_steps() {
             &[crate::selection::element_key(&block.vertices)],
         );
         app.open_reorder_window();
-        let window = app.reorder_window.as_mut().unwrap();
+        let window = app.windows.reorder.as_mut().unwrap();
         (window.x1, window.x2) = ((window.x1 + 2) % 6, window.x1);
         app.apply_reorder(false);
         app.select_explicitly(ElementKind::Face, &[crate::selection::element_key(&face)]);
@@ -719,7 +728,7 @@ fn steps_follow_a_file_that_was_changed_outside() {
     assert!(says(&back, "1 point moved"), "{:?}", back.notice_text());
     assert_eq!(active(&back).len(), 11);
     assert!(matches!(
-        back.history.steps().steps()[10].action,
+        back.history.edits.steps().steps()[10].action,
         StepAction::Outside { .. }
     ));
     assert_steps_give_the_model(&back);
@@ -796,7 +805,7 @@ fn steps_follow_a_file_that_was_changed_outside() {
     );
     let back = reopened(&ctx, "outside_projected", &projected);
     assert!(says(&back, "cannot follow yet"), "{:?}", back.notice_text());
-    let steps = back.history.steps();
+    let steps = back.history.edits.steps();
     assert_eq!(
         steps.n_opened(),
         steps.steps().len(),
@@ -829,7 +838,8 @@ fn an_autosave_brings_the_steps_back() {
         significant_digits: Some(17),
         ..Default::default()
     };
-    let steps = crate::project::step_comments::write(app.history.steps(), &model, &options, "");
+    let steps =
+        crate::project::step_comments::write(app.history.edits.steps(), &model, &options, "");
     let before = active(&app);
     app.restore(
         crate::project::session::Recovery {
@@ -841,7 +851,7 @@ fn an_autosave_brings_the_steps_back() {
         "",
     );
     assert_eq!(active(&app), before);
-    assert_eq!(app.history.steps().steps().len(), 9);
+    assert_eq!(app.history.edits.steps().steps().len(), 9);
     app.suppress_step(2, false);
     assert_eq!(active(&app).len(), 9);
 }
@@ -855,13 +865,6 @@ pub(super) fn extrude(app: &mut ViewportApp, faces: &[Vec<VertexId>]) {
     app.extrude_faces();
 }
 
-/// Types `text` as the depth of the extrusion of step `index`.
-pub(super) fn type_depth(app: &mut ViewportApp, index: usize, text: &str) {
-    let unit = crate::ui::number_field::FieldUnit::Length;
-    let input = crate::ui::number_field::read(&app.field_variables(), text, unit).unwrap();
-    app.take_typed(index, Typed::Depth(input));
-}
-
 /// Types `text` as the cells along the extrusion of step `index`.
 fn type_along(app: &mut ViewportApp, index: usize, text: &str) {
     let unit = crate::ui::number_field::FieldUnit::Plain;
@@ -871,7 +874,7 @@ fn type_along(app: &mut ViewportApp, index: usize, text: &str) {
 
 /// The corners of the block step `index` makes, in order.
 pub(super) fn corners_of(app: &ViewportApp, index: usize) -> Vec<VertexId> {
-    let step = &app.history.steps().steps()[index];
+    let step = &app.history.edits.steps().steps()[index];
     step.action.corners().iter().map(|c| c.point).collect()
 }
 
@@ -889,12 +892,12 @@ fn an_extrusion_follows_its_face_its_depth_and_its_cells() {
     let block = corners_of(&app, 9);
     extrude(&mut app, &[block[4..].to_vec()]);
     assert_eq!(active(&app).len(), 11);
-    assert_eq!(app.history.steps().origins()[10].len(), 1);
+    assert_eq!(app.history.edits.steps().origins()[10].len(), 1);
     assert_eq!(app.step_tree.open, Some(10), "its dialog is open");
-    assert_eq!(app.selection.explicit(ElementKind::Face).len(), 1);
+    assert_eq!(app.pick.selection.explicit(ElementKind::Face).len(), 1);
     assert_steps_give_the_model(&app);
 
-    type_depth(&mut app, 10, "L");
+    app.type_depth(10, "L");
     assert_eq!(top(&app), 3.0);
     type_along(&mut app, 10, "n");
     let cells = |app: &ViewportApp| -> Vec<[u32; 3]> {
@@ -903,14 +906,14 @@ fn an_extrusion_follows_its_face_its_depth_and_its_cells() {
             .collect()
     };
     assert_eq!(cells(&app), [[10, 10, 10], [10, 10, 7]]);
-    type_depth(&mut app, 10, "0");
+    app.type_depth(10, "0");
     assert!(app.notice_text().unwrap().contains("above 0"));
     assert_eq!(top(&app), 3.0, "the old depth stays");
 
     // Built on the extrusion: a second one on its outer face, then the block below grows.
-    let outer = app.history.steps().steps()[10].made.outer[0].clone();
+    let outer = app.history.edits.steps().steps()[10].made.outer[0].clone();
     extrude(&mut app, std::slice::from_ref(&outer));
-    type_depth(&mut app, 11, "1");
+    app.type_depth(11, "1");
     assert_eq!(top(&app), 4.0);
     for corner in 4..8 {
         type_coordinate(&mut app, 9, corner, 2, "5");
@@ -928,7 +931,7 @@ fn an_extrusion_follows_its_face_its_depth_and_its_cells() {
     assert_eq!(top(&back), 5.0, "the second extrusion goes with the first");
     back.suppress_step(10, false);
     assert_eq!(top(&back), 8.0);
-    type_depth(&mut back, 10, "0.5");
+    back.type_depth(10, "0.5");
     assert_eq!(top(&back), 6.5);
     assert_steps_give_the_model(&back);
 }
@@ -961,16 +964,16 @@ fn an_extrusion_goes_on_with_the_faces_that_are_left() {
     app.suppress_step(10, true);
     let right = vec![b[1], b[2], b[6], b[5]];
     extrude(&mut app, &[b[4..].to_vec(), right]);
-    type_depth(&mut app, 11, "1");
+    app.type_depth(11, "1");
     let n_blocks = |app: &ViewportApp| app.document().unwrap().model.iter_blocks().count();
     assert_eq!(n_blocks(&app), 3, "the box and two extruded blocks");
     // A vertex joined to a copy of a corner that only the upper face has.
-    let copy = app.history.steps().steps()[11].made.copies[&b[4]];
+    let copy = app.history.edits.steps().steps()[11].made.copies[&b[4]];
     let loose = vertex(&mut app, DVec3::new(0.0, 0.0, 9.0));
     edge(&mut app, copy, loose);
 
     app.suppress_step(10, false);
-    let step = &app.history.steps().steps()[11];
+    let step = &app.history.edits.steps().steps()[11];
     assert_eq!((step.n_left_out, step.made.outer.len()), (1, 1));
     assert_eq!(
         n_blocks(&app),
@@ -986,6 +989,6 @@ fn an_extrusion_goes_on_with_the_faces_that_are_left() {
     assert!(says(&back, "14 steps read"), "{:?}", back.notice_text());
     back.suppress_step(10, true);
     assert_eq!(n_blocks(&back), 3);
-    assert_eq!(back.history.steps().steps()[11].n_left_out, 0);
+    assert_eq!(back.history.edits.steps().steps()[11].n_left_out, 0);
     assert_eq!(active(&back).len(), 13);
 }

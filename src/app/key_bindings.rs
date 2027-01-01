@@ -12,6 +12,8 @@ use super::preferences::PreferencesWindow;
 use crate::input::keymap::{KeyChord, Keymap, KeymapPreset};
 use crate::input::shortcuts::{InputAction, MENU_ENTRIES};
 use crate::ui::help::HelpHover;
+use crate::ui::widgets::button_if;
+use crate::ui::widgets::remark;
 use diagnostics::Severity;
 use text_src::{Message, help, labels, report, status};
 
@@ -85,50 +87,9 @@ pub(super) fn show_keys_tab(
     keymap: &mut Keymap,
     window: &mut PreferencesWindow,
 ) {
-    ui.horizontal(|ui| {
-        ui.label(text_src::label(labels::key_bindings::KEYMAP));
-        let mut preset = keymap.preset();
-        egui::ComboBox::from_id_salt("keymap_preset")
-            .selected_text(preset.label())
-            .width(140.0)
-            .show_ui(ui, |ui| {
-                for option in KeymapPreset::ALL {
-                    ui.selectable_value(&mut preset, option, option.label());
-                }
-            });
-        if preset != keymap.preset() {
-            keymap.set_preset(preset);
-            window.capturing = None;
-        }
-        if keymap.preset() == KeymapPreset::Custom {
-            ui.label(text_src::label(labels::key_bindings::BASED_ON));
-            let mut base = keymap.custom_base();
-            egui::ComboBox::from_id_salt("keymap_base")
-                .selected_text(base.label())
-                .width(120.0)
-                .show_ui(ui, |ui| {
-                    for option in KeymapPreset::ALL
-                        .into_iter()
-                        .filter(|p| *p != KeymapPreset::Custom)
-                    {
-                        ui.selectable_value(&mut base, option, option.label());
-                    }
-                });
-            if base != keymap.custom_base() {
-                keymap.set_custom_base(base);
-            }
-            if ui
-                .add_enabled(
-                    !keymap.custom_keys().is_empty(),
-                    egui::Button::new(text_src::label(labels::key_bindings::RESET_ALL)),
-                )
-                .help(help::key_bindings::RESET_ALL)
-                .clicked()
-            {
-                keymap.reset_all_custom_keys();
-            }
-        }
-    });
+    ui.horizontal(|ui| show_preset(ui, keymap, window));
+    let clashes = keymap.clashes();
+    let warn_colour = crate::reports::severity_colour(ui.visuals(), Severity::Warning);
     ui.horizontal(|ui| {
         ui.label(text_src::label(labels::key_bindings::FIND));
         ui.add(
@@ -136,121 +97,146 @@ pub(super) fn show_keys_tab(
                 .hint_text(text_src::label(labels::key_bindings::ACTION_OR_KEY))
                 .desired_width(200.0),
         );
-        let n_clashes = keymap.clashes().len();
-        if n_clashes > 0 {
-            let colour = crate::reports::severity_colour(ui.visuals(), Severity::Warning);
-            ui.label(
-                egui::RichText::new(
-                    Message::new(status::window::key_bindings::BOUND_TWICE)
-                        .with("n", n_clashes)
-                        .resolve(),
-                )
-                .color(colour),
-            );
+        if !clashes.is_empty() {
+            let twice = Message::new(status::window::key_bindings::BOUND_TWICE);
+            ui.colored_label(warn_colour, twice.with("n", clashes.len()).resolve());
         }
     });
-    ui.label(
-        egui::RichText::new(text_src::label(
-            labels::key_bindings::CLICK_ACTION_S_KEYS_AND,
-        ))
-        .small()
-        .weak(),
+    remark(
+        ui,
+        text_src::label(labels::key_bindings::CLICK_ACTION_S_KEYS_AND),
     );
     ui.separator();
-    let clashes = keymap.clashes();
     let filter = window.key_filter.to_lowercase();
-    let mut change: Option<(InputAction, Option<Vec<KeyChord>>)> = None;
+    let mut change = None;
     egui::ScrollArea::vertical()
         .max_height(KEY_LIST_HEIGHT)
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            egui::Grid::new("key_list")
+            let grid = egui::Grid::new("key_list")
                 .num_columns(4)
                 .striped(true)
-                .spacing([10.0, 4.0])
-                .show(ui, |ui| {
-                    for entry in MENU_ENTRIES {
-                        let action = entry.action;
-                        let path = menu_path_text(action);
-                        let keys = keys_text(keymap, action);
-                        if !filter.is_empty()
-                            && !path.to_lowercase().contains(&filter)
-                            && !keys.to_lowercase().contains(&filter)
-                        {
-                            continue;
-                        }
-                        ui.label(path);
-                        let is_capturing = window.capturing == Some(action);
-                        let shown = if is_capturing {
-                            text_src::label(labels::key_bindings::PRESS_KEY).to_string()
-                        } else {
-                            keys
-                        };
-                        if ui
-                            .add(egui::Button::selectable(is_capturing, shown))
-                            .help(help::key_bindings::CAPTURE_KEY)
-                            .clicked()
-                        {
-                            window.capturing = if is_capturing { None } else { Some(action) };
-                        }
-                        ui.horizontal(|ui| {
-                            if ui
-                                .small_button(text_src::label(labels::common::NONE_2))
-                                .help(help::key_bindings::NO_KEY)
-                                .clicked()
-                            {
-                                change = Some((action, Some(Vec::new())));
-                            }
-                            if keymap.preset() == KeymapPreset::Custom
-                                && keymap.is_custom_changed(action)
-                                && ui
-                                    .small_button(text_src::label(labels::key_bindings::RESET))
-                                    .help(help::key_bindings::RESET_KEY)
-                                    .clicked()
-                            {
-                                change = Some((action, None));
-                            }
-                        });
-                        let others: Vec<&str> = clashes
-                            .iter()
-                            .filter(|c| c.actions.contains(&action))
-                            .flat_map(|c| c.actions.iter().filter(|a| **a != action))
-                            .map(|a| a.menu_item())
-                            .collect();
-                        if others.is_empty() {
-                            ui.label("");
-                        } else {
-                            let colour =
-                                crate::reports::severity_colour(ui.visuals(), Severity::Warning);
-                            ui.label(
-                                egui::RichText::new(
-                                    Message::new(labels::key_bindings::ALSO)
-                                        .with_text(
-                                            "keys",
-                                            text_src::joined_names(
-                                                &others,
-                                                report::common::LIST_COMMA,
-                                            )
-                                            .expect("not empty"),
-                                        )
-                                        .resolve(),
-                                )
-                                .small()
-                                .color(colour),
-                            );
-                        }
-                        ui.end_row();
+                .spacing([10.0, 4.0]);
+            grid.show(ui, |ui| {
+                for action in MENU_ENTRIES.iter().map(|entry| entry.action) {
+                    let (path, keys) = (menu_path_text(action), keys_text(keymap, action));
+                    let is_found = |text: &str| text.to_lowercase().contains(&filter);
+                    if !is_found(&path) && !is_found(&keys) {
+                        continue;
                     }
-                });
+                    ui.label(path);
+                    let changed = show_keys_of(ui, keymap, &mut window.capturing, action, keys);
+                    change = changed.map(|to| (action, to)).or(change.take());
+                    let others: Vec<&str> = (clashes.iter())
+                        .filter(|c| c.actions.contains(&action))
+                        .flat_map(|c| c.actions.iter().filter(|a| **a != action))
+                        .map(|a| a.menu_item())
+                        .collect();
+                    match text_src::joined_names(&others, report::common::LIST_COMMA) {
+                        Some(names) => {
+                            let also = Message::new(labels::key_bindings::ALSO);
+                            let text = also.with_text("keys", names).resolve();
+                            ui.label(egui::RichText::new(text).small().color(warn_colour));
+                        }
+                        None => {
+                            ui.label("");
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
         });
     match change {
-        Some((action, Some(chords))) => {
+        Some((action, KeyChange::Bind(chords))) => {
             keymap.rebind(action, chords);
             window.capturing = None;
         }
-        Some((action, None)) => keymap.reset_custom_keys(action),
+        Some((action, KeyChange::Reset)) => keymap.reset_custom_keys(action),
         None => {}
     }
+}
+
+/// What a button in the list of keys does to an action's keys.
+enum KeyChange {
+    /// Binds these keys, or none.
+    Bind(Vec<KeyChord>),
+    /// Puts back those of the keymap the custom one is based on.
+    Reset,
+}
+
+/// The preset, and for the custom keymap what it is based on, with a button that resets it.
+fn show_preset(ui: &mut egui::Ui, keymap: &mut Keymap, window: &mut PreferencesWindow) {
+    ui.label(text_src::label(labels::key_bindings::KEYMAP));
+    let mut preset = keymap.preset();
+    egui::ComboBox::from_id_salt("keymap_preset")
+        .selected_text(preset.label())
+        .width(140.0)
+        .show_ui(ui, |ui| {
+            for option in KeymapPreset::ALL {
+                ui.selectable_value(&mut preset, option, option.label());
+            }
+        });
+    if preset != keymap.preset() {
+        keymap.set_preset(preset);
+        window.capturing = None;
+    }
+    if keymap.preset() != KeymapPreset::Custom {
+        return;
+    }
+    ui.label(text_src::label(labels::key_bindings::BASED_ON));
+    let mut base = keymap.custom_base();
+    egui::ComboBox::from_id_salt("keymap_base")
+        .selected_text(base.label())
+        .width(120.0)
+        .show_ui(ui, |ui| {
+            let presets = KeymapPreset::ALL.into_iter();
+            for option in presets.filter(|p| *p != KeymapPreset::Custom) {
+                ui.selectable_value(&mut base, option, option.label());
+            }
+        });
+    if base != keymap.custom_base() {
+        keymap.set_custom_base(base);
+    }
+    let has_changes = !keymap.custom_keys().is_empty();
+    let reset = button_if(ui, has_changes, labels::key_bindings::RESET_ALL);
+    if reset.help(help::key_bindings::RESET_ALL).clicked() {
+        keymap.reset_all_custom_keys();
+    }
+}
+
+/// The keys of an action as a button that waits for a new one, and the buttons that take them
+/// away or put them back.
+fn show_keys_of(
+    ui: &mut egui::Ui,
+    keymap: &Keymap,
+    capturing: &mut Option<InputAction>,
+    action: InputAction,
+    keys: String,
+) -> Option<KeyChange> {
+    let is_capturing = *capturing == Some(action);
+    let shown = if is_capturing {
+        text_src::label(labels::key_bindings::PRESS_KEY).to_string()
+    } else {
+        keys
+    };
+    let button = ui.add(egui::Button::selectable(is_capturing, shown));
+    if button.help(help::key_bindings::CAPTURE_KEY).clicked() {
+        *capturing = (!is_capturing).then_some(action);
+    }
+    let mut change = None;
+    ui.horizontal(|ui| {
+        let none = ui.small_button(text_src::label(labels::common::NONE_2));
+        if none.help(help::key_bindings::NO_KEY).clicked() {
+            change = Some(KeyChange::Bind(Vec::new()));
+        }
+        if keymap.preset() == KeymapPreset::Custom && keymap.is_custom_changed(action) {
+            let reset = ui.small_button(text_src::label(labels::key_bindings::RESET));
+            if reset.help(help::key_bindings::RESET_KEY).clicked() {
+                change = Some(KeyChange::Reset);
+            }
+        }
+    });
+    change
 }
 
 impl ViewportApp {
@@ -258,7 +244,8 @@ impl ViewportApp {
     /// input and binds it (`Esc` cancels). True while it waits, so no key acts meanwhile.
     pub(super) fn capture_key_for_binding(&mut self, ctx: &egui::Context) -> bool {
         let Some(action) = self
-            .preferences_window
+            .settings
+            .window
             .as_ref()
             .and_then(|window| window.capturing)
         else {
@@ -285,7 +272,7 @@ impl ViewportApp {
         let Some((key, modifiers)) = pressed else {
             return true;
         };
-        if let Some(window) = &mut self.preferences_window {
+        if let Some(window) = &mut self.settings.window {
             window.capturing = None;
         }
         if is_unbindable(key) {
@@ -293,7 +280,7 @@ impl ViewportApp {
         }
         let chord = chord_of(key, modifiers);
         self.change_keymap(|keymap| keymap.rebind(action, vec![chord]));
-        self.notices.post(
+        self.messages.notices.post(
             Severity::Note,
             Message::new(report::keys::KEY_ASSIGNED)
                 .with("action", action.menu_item())

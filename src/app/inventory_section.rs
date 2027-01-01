@@ -51,11 +51,6 @@ impl Outcome {
         }
     }
 
-    /// True if the element to reveal is of the kind `is_kind` accepts.
-    fn reveals_kind(&self, is_kind: fn(&ElementKey) -> bool) -> bool {
-        self.reveal.as_ref().is_some_and(is_kind)
-    }
-
     /// True if `node` is the one to open at `depth` on the way to the revealed element.
     fn is_on_path(&self, depth: usize, node: &Node) -> bool {
         self.reveal.is_some() && self.path.get(depth) == Some(node)
@@ -183,13 +178,13 @@ impl ViewportApp {
             return;
         }
         let mut outcome = Outcome::default();
-        let mut is_by_hierarchy = self.is_inventory_by_hierarchy;
-        let reveal = self.inventory_reveal.take();
-        let scroll_to = self.inventory_scroll_to.take();
+        let mut is_by_hierarchy = self.inventory.is_by_hierarchy;
+        let reveal = self.inventory.reveal.take();
+        let scroll_to = self.inventory.scroll_to.take();
         // Collapsed until opened: a long list would push the panel's dialogs down. Only the
         // drawing stops: the list is built from the model each frame it shows, so it is
         // current the moment it opens.
-        let is_open = self.is_inventory_open;
+        let is_open = self.inventory.is_open;
         let header = egui::CollapsingHeader::new(
             egui::RichText::new(text_src::label(labels::inventory::INVENTORY)).strong(),
         )
@@ -234,19 +229,19 @@ impl ViewportApp {
                 && !(view.top()..=view.bottom() - row_height).contains(&top)
             {
                 let in_content = top - view.top() + shown.state.offset.y;
-                self.inventory_scroll_to = Some((in_content - 2.0 * row_height).max(0.0));
+                self.inventory.scroll_to = Some((in_content - 2.0 * row_height).max(0.0));
             }
         });
         if header.header_response.clicked() {
-            self.is_inventory_open = !is_open;
+            self.inventory.is_open = !is_open;
             // Opening shows the element picked while it was collapsed.
             if !is_open {
-                self.inventory_reveal = self.last_element_subject;
+                self.inventory.reveal = self.section.last_subject;
             }
         }
         ui.add_space(6.0);
-        self.is_inventory_by_hierarchy = is_by_hierarchy;
-        self.inventory_met = outcome.met;
+        self.inventory.is_by_hierarchy = is_by_hierarchy;
+        self.inventory.met = outcome.met;
         if let Some(member) = outcome.clicked {
             let is_shift_held = ctx.input(|i| i.modifiers.shift);
             self.pick_member(member, is_shift_held);
@@ -262,10 +257,10 @@ impl ViewportApp {
                 .is_some_and(|(kind, elements)| {
                     elements
                         .iter()
-                        .all(|element| self.selection.is_covered(kind, element))
+                        .all(|element| self.pick.selection.is_covered(kind, element))
                 }),
             Member::Region(_) => false,
-            Member::Reference(name) => self.selection.references().contains(name),
+            Member::Reference(name) => self.pick.selection.references().contains(name),
         };
         let mut text = egui::text::LayoutJob::default();
         text.append(
@@ -352,95 +347,48 @@ impl ViewportApp {
         inventory: &Inventory,
         outcome: &mut Outcome,
     ) {
-        let keys = |keys: Vec<ElementKey>| -> Vec<Entry> {
-            keys.into_iter()
-                .filter_map(|key| entry_of(model, inventory, key))
+        let reveal = outcome.reveal.clone();
+        let reveals = |is_kind: fn(&ElementKey) -> bool| reveal.as_ref().is_some_and(is_kind);
+        let mut list = |id: &str, heading: String, entries: Vec<Entry>, is_revealed: bool| {
+            self.inventory_list(ui, id, heading, entries.into_iter(), is_revealed, outcome);
+        };
+        let entries = |keys: &mut dyn Iterator<Item = ElementKey>| -> Vec<Entry> {
+            keys.filter_map(|key| entry_of(model, inventory, key))
                 .collect()
         };
-        let points = keys(
-            inventory
-                .points
-                .iter()
-                .map(|id| ElementKey::Vertex(*id))
-                .collect(),
-        );
-        let lines = keys(
-            inventory
-                .lines
-                .iter()
-                .map(|id| ElementKey::Line(*id))
-                .collect(),
-        );
-        let faces = keys(
-            inventory
-                .faces
-                .iter()
-                .map(|id| ElementKey::Face(*id))
-                .collect(),
-        );
-        let blocks = keys(
-            inventory
-                .blocks
-                .iter()
-                .map(|id| ElementKey::Block(*id))
-                .collect(),
-        );
+        let points = entries(&mut inventory.points.iter().map(|id| ElementKey::Vertex(*id)));
         let heading = Self::list_heading(
             points.len(),
             inventory.loose_points.len(),
             labels::element::POINTS,
             labels::inventory::POINTS_LOOSE,
         );
-        self.inventory_list(
-            ui,
-            "inventory_points",
-            heading,
-            points.into_iter(),
-            outcome.reveals_kind(|k| matches!(k, ElementKey::Vertex(_))),
-            outcome,
-        );
+        let is_revealed = reveals(|k| matches!(k, ElementKey::Vertex(_)));
+        list("inventory_points", heading, points, is_revealed);
+        let lines = entries(&mut inventory.lines.iter().map(|id| ElementKey::Line(*id)));
         let heading = Self::list_heading(
             lines.len(),
             inventory.loose_lines.len(),
             labels::element::EDGES,
             labels::inventory::EDGES_LOOSE,
         );
-        self.inventory_list(
-            ui,
-            "inventory_edges",
-            heading,
-            lines.into_iter(),
-            outcome.reveals_kind(|k| matches!(k, ElementKey::Line(_))),
-            outcome,
-        );
+        let is_revealed = reveals(|k| matches!(k, ElementKey::Line(_)));
+        list("inventory_edges", heading, lines, is_revealed);
+        let faces = entries(&mut inventory.faces.iter().map(|id| ElementKey::Face(*id)));
         let heading = Self::list_heading(
             faces.len(),
             inventory.loose_faces.len(),
             labels::element::FACES,
             labels::inventory::FACES_LOOSE,
         );
-        self.inventory_list(
-            ui,
-            "inventory_faces",
-            heading,
-            faces.into_iter(),
-            outcome.reveals_kind(|k| matches!(k, ElementKey::Face(_))),
-            outcome,
-        );
-        let heading = Message::new(labels::element::BLOCKS)
-            .with("n", blocks.len())
-            .resolve();
-        self.inventory_list(
-            ui,
-            "inventory_blocks",
-            heading,
-            blocks.into_iter(),
-            outcome.reveals_kind(|k| matches!(k, ElementKey::Block(_))),
-            outcome,
-        );
-        let patches: Vec<_> = inventory
-            .patches
-            .iter()
+        let is_revealed = reveals(|k| matches!(k, ElementKey::Face(_)));
+        list("inventory_faces", heading, faces, is_revealed);
+        let count = |id: LabelId, n: usize| Message::new(id).with("n", n).resolve();
+        let blocks = entries(&mut inventory.blocks.iter().map(|id| ElementKey::Block(*id)));
+        let heading = count(labels::element::BLOCKS, blocks.len());
+        let is_revealed = reveals(|k| matches!(k, ElementKey::Block(_)));
+        list("inventory_blocks", heading, blocks, is_revealed);
+        let patches: Vec<Entry> = (inventory.patches.iter())
             .map(|(name, faces)| Entry {
                 member: Member::Key(ElementKey::Patch(name.clone())),
                 text: Message::new(labels::inventory::PATCH_ROW)
@@ -450,20 +398,9 @@ impl ViewportApp {
                 is_loose: false,
             })
             .collect();
-        let heading = Message::new(labels::element::PATCHES)
-            .with("n", patches.len())
-            .resolve();
-        self.inventory_list(
-            ui,
-            "inventory_patches",
-            heading,
-            patches.into_iter(),
-            false,
-            outcome,
-        );
-        let regions: Vec<_> = inventory
-            .regions
-            .iter()
+        let heading = count(labels::element::PATCHES, patches.len());
+        list("inventory_patches", heading, patches, false);
+        let regions: Vec<Entry> = (inventory.regions.iter())
             .map(|(region, blocks)| Entry {
                 member: Member::Region(region.clone()),
                 text: Message::new(labels::inventory::REGION_ROW)
@@ -473,29 +410,11 @@ impl ViewportApp {
                 is_loose: false,
             })
             .collect();
-        let heading = Message::new(labels::element::REGIONS)
-            .with("n", regions.len())
-            .resolve();
+        let heading = count(labels::element::REGIONS, regions.len());
+        list("inventory_regions", heading, regions, false);
         let references = reference_entries(model);
-        let references_heading = Message::new(labels::references::REFERENCES)
-            .with("n", references.len())
-            .resolve();
-        self.inventory_list(
-            ui,
-            "inventory_regions",
-            heading,
-            regions.into_iter(),
-            false,
-            outcome,
-        );
-        self.inventory_list(
-            ui,
-            "inventory_references",
-            references_heading,
-            references.into_iter(),
-            false,
-            outcome,
-        );
+        let heading = count(labels::references::REFERENCES, references.len());
+        list("inventory_references", heading, references, false);
     }
 
     /// By hierarchy: regions, patches and what is in no block, each as a tree.

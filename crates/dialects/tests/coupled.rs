@@ -367,10 +367,6 @@ fn non_conformal_couples_come_from_the_dictionary_beside_and_go_back_with_the_ex
     let setup = &read.model.settings().non_conformal;
     assert_eq!(setup.couples.len(), 1);
     assert_eq!(setup.couples[0].owner_patch, "nonCoupleIn1");
-    assert!(
-        !read.model.has_unexported_changes(),
-        "read counts as exported"
-    );
     let found = check(&read.model);
     assert!(errors(&found).is_empty(), "{:?}", errors(&found));
     assert!(found.iter().any(|i| {
@@ -411,4 +407,131 @@ fn non_conformal_couples_come_from_the_dictionary_beside_and_go_back_with_the_ex
             .is_empty(),
         "no couples, no file"
     );
+}
+
+/// A box 2 long in x with `block` as its only block, coupled from left to right.
+fn cyclic_box(block: &str) -> BlockMeshModel {
+    import(&format!(
+        "vertices ((0 0 0) (2 0 0) (2 1 0) (0 1 0) (0 0 1) (2 0 1) (2 1 1) (0 1 1));
+         blocks ({block});
+         boundary (l {{ type cyclic; neighbourPatch r; faces ((0 4 7 3)); }}
+                   r {{ type cyclic; neighbourPatch l; faces ((1 2 6 5)); }});"
+    ))
+    .model
+}
+
+fn issues_of_kind(model: &BlockMeshModel, kind: IssueKind) -> Vec<Issue> {
+    let mut found = check(model);
+    found.retain(|issue| issue.kind == kind);
+    found
+}
+
+#[test]
+fn cells_of_a_cyclic_pair_that_do_not_lie_opposite_each_other_are_a_warning() {
+    let even = cyclic_box("hex (0 1 2 3 4 5 6 7) (4 4 4) simpleGrading (1 3 1)");
+    assert!(issues_of_kind(&even, IssueKind::CyclicCellMismatch).is_empty());
+    // checkMesh of OpenFOAM 14: "Error in coupled point location: 14 faces have their 0th or
+    // consecutive vertex not opposite their coupled equivalent".
+    let uneven = cyclic_box(
+        "hex (0 1 2 3 4 5 6 7) (4 4 4) edgeGrading (1 1 1 1
+         ((0.5 0.5 4)(0.5 0.5 0.25)) ((0.5 0.5 0.25)(0.5 0.5 4))
+         ((0.5 0.5 0.25)(0.5 0.5 4)) ((0.5 0.5 4)(0.5 0.5 0.25)) 1 1 1 1)",
+    );
+    let found = issues_of_kind(&uneven, IssueKind::CyclicCellMismatch);
+    assert_eq!(found.len(), 1, "once for the pair: {found:?}");
+    assert_eq!(found[0].severity, Severity::Warning);
+}
+
+#[test]
+fn wedges_have_to_lie_at_a_small_angle_to_a_coordinate_plane() {
+    let wedge = |low: f64, high: f64| {
+        let at = |angle: f64, r: f64| {
+            let (sin, cos) = angle.to_radians().sin_cos();
+            format!("{} {}", r * cos, r * sin)
+        };
+        let (a, b) = (at(low, 1.0), at(high, 1.0));
+        import(&format!(
+            "vertices ((0 0 0) (1 0 0) (1 {b}) (0 {b}) (1 {a}) (0 {a}));
+             blocks (hex (0 1 2 3 0 1 4 5) (4 4 1) simpleGrading (1 1 1));
+             boundary (front {{ type wedge; faces ((0 1 2 3)); }}
+                       back {{ type wedge; faces ((0 1 4 5)); }});"
+        ))
+        .model
+    };
+    let errors = |low, high| {
+        let mut found = issues_of_kind(&wedge(low, high), IssueKind::WedgePatch);
+        found.retain(|issue| issue.severity == Severity::Error);
+        found.len()
+    };
+    assert_eq!(errors(-2.5, 2.5), 0);
+    assert_eq!(errors(0.0, 5.0), 1, "one side lies in the plane");
+    assert_eq!(errors(42.0, 47.0), 2, "close to none");
+}
+
+#[test]
+fn pairs_to_merge_have_to_lie_on_each_other() {
+    let pair = |dx: f64, dy: f64| {
+        let mut points = String::new();
+        for (dx, dy) in [(0.0, 0.0), (1.0 + dx, dy)] {
+            for z in [0, 1] {
+                for (x, y) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+                    points += &format!("({} {} {z}) ", x + dx, y + dy);
+                }
+            }
+        }
+        let model = import(&format!(
+            "vertices ({points});
+             blocks (hex (0 1 2 3 4 5 6 7) (4 4 4) simpleGrading (1 1 1)
+                     hex (8 9 10 11 12 13 14 15) (3 3 3) simpleGrading (1 1 1));
+             boundary (m {{ type patch; faces ((1 2 6 5)); }}
+                       s {{ type patch; faces ((8 12 15 11)); }});
+             mergePatchPairs ((m s));"
+        ))
+        .model;
+        issues_of_kind(&model, IssueKind::MergePairApart).len()
+    };
+    // As blockMesh of OpenFOAM 14 merges them, or not.
+    assert_eq!([pair(0.0, 0.0), pair(0.1, 0.0), pair(0.0, 0.5)], [0, 0, 0]);
+    assert_eq!([pair(0.5, 0.0), pair(0.0, 1.0), pair(0.0, 1.5)], [1, 1, 1]);
+}
+
+#[test]
+fn a_face_of_three_blocks_is_an_error() {
+    let dictionary = |third: &str| {
+        format!(
+            "vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1)
+                       (2 0 0) (2 1 0) (2 0 1) (2 1 1) (2 0 -1) (2 1 -1));
+             blocks (hex (0 1 2 3 4 5 6 7) (2 2 2) simpleGrading (1 1 1)
+                     hex (1 8 9 2 5 10 11 6) (2 2 2) simpleGrading (1 1 1) {third});"
+        )
+    };
+    let n_found = |third: &str| {
+        issues_of_kind(
+            &import(&dictionary(third)).model,
+            IssueKind::FaceOfManyBlocks,
+        )
+        .len()
+    };
+    assert_eq!(n_found(""), 0);
+    // As tried with blockMesh, which finds that the face "points inwards".
+    let third = "hex (1 12 13 2 5 8 9 6) (2 2 2) simpleGrading (1 1 1)";
+    assert_eq!(n_found(third), 1);
+}
+
+#[test]
+fn a_curve_whose_points_are_all_in_one_place_is_an_error() {
+    let n_errors = |curve: &str| {
+        let model = import(&format!(
+            "vertices ((0 0 0) (0 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1));
+             blocks (hex (0 1 2 3 4 5 6 7) (2 2 2) simpleGrading (1 1 1));
+             edges ({curve});"
+        ))
+        .model;
+        let found = OpenFoam14.check(&model, &ExportOptions::default()).unwrap();
+        let on_curve = |i: &&dialects::Issue| i.message.to_string().contains("curved edge");
+        let is_error = |i: &&dialects::Issue| i.severity == Severity::Error;
+        found.iter().filter(on_curve).filter(is_error).count()
+    };
+    assert_eq!(n_errors("polyLine 0 1 ((0 0 0))"), 1);
+    assert_eq!(n_errors("polyLine 0 1 ((0 0 0) (0.5 -0.5 0))"), 0);
 }

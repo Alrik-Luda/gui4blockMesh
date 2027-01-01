@@ -32,6 +32,8 @@ const MAX_CORNER_STRETCH: f64 = 3.0;
 /// How close the offsets of two corners must be, relative to their length, for an edge
 /// between them to move as a whole and keep its curve.
 const SAME_OFFSET: f64 = 1e-9;
+/// Directions closer to square than this (the cosine) lie on neither side.
+const SAME_SIDE: f64 = 1e-9;
 
 /// What an extrusion makes.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -60,47 +62,6 @@ pub struct ExtrudedCorner {
     pub copy: VertexId,
     /// Where the copy sits from the corner per metre of depth.
     pub per_depth: DVec3,
-}
-
-/// The depth of an extrusion as it stands: how far the first copy sits from its corner,
-/// along its own line, in metres; `None` if a point is gone.
-pub fn current_depth(model: &BlockMeshModel, copies: &[ExtrudedCorner]) -> Option<f64> {
-    let first = copies.first()?;
-    let base = model.vertex(first.corner)?.world_position;
-    let at = model.vertex(first.copy)?.world_position;
-    Some((at - base).dot(first.per_depth) / first.per_depth.length_squared())
-}
-
-/// The commands that put every copy of an extrusion at `depth` (metres) along its own line
-/// from its corner, so corners shared by several faces keep their diagonal; empty for a
-/// depth that is not positive or when a point is gone.
-pub fn commands_to_set_depth(
-    model: &BlockMeshModel,
-    copies: &[ExtrudedCorner],
-    depth: f64,
-) -> Vec<ModelCommand> {
-    if depth.is_nan() || depth <= 0.0 {
-        return Vec::new();
-    }
-    let commands: Vec<ModelCommand> = copies
-        .iter()
-        .filter_map(|c| {
-            let base = model.vertex(c.corner)?.world_position;
-            let mut moved = model.vertex(c.copy)?.clone();
-            moved.world_position = base + c.per_depth * depth;
-            Some(ModelCommand::set_vertex(c.copy, moved))
-        })
-        .collect();
-    if commands.len() != copies.len() {
-        return Vec::new();
-    }
-    let mut commands = commands;
-    for curve in copied_curves(model, copies, depth) {
-        if let Some(id) = model.find_line_between(curve.start, curve.end) {
-            commands.push(ModelCommand::set_line(id, curve));
-        }
-    }
-    commands
 }
 
 /// The curved edges between corners of an extrusion whose two corners move by the same
@@ -157,33 +118,26 @@ fn outward_normal(
         }
         _ => return None,
     };
-    Some(if normal.dot(away) < 0.0 {
-        -normal
-    } else {
-        normal
-    })
+    // A face that says neither way goes up along the axis it faces most, however its points run.
+    let along = normal.dot(away);
+    let is_undecided = along.abs() <= SAME_SIDE * away.length();
+    let up = || {
+        let axes = normal.to_array();
+        axes.into_iter()
+            .max_by(|a, b| (a.abs() - SAME_SIDE).total_cmp(&b.abs()))
+            .unwrap_or(1.0)
+    };
+    let sign = if is_undecided { up() } else { along };
+    Some(if sign < 0.0 { -normal } else { normal })
 }
 
 /// The commands that extrude `faces` of `model` by `depth` metres (see the module text).
 /// `toward_viewer` points from the scene to the eye, for loose faces; new blocks take
-/// `default_cells` across where no neighbour decides. A note when none of the faces can be
-/// extruded.
-pub fn commands_to_extrude(
-    model: &BlockMeshModel,
-    faces: &[FaceId],
-    depth: f64,
-    toward_viewer: DVec3,
-    default_cells: u32,
-) -> Result<Extruded, Message<ReportId>> {
-    let no_known = BTreeMap::new();
-    commands_to_extrude_onto(model, faces, depth, toward_viewer, default_cells, &no_known)
-}
-
-/// [`commands_to_extrude`], the copy of each corner in `known` getting the id it has there
-/// (an extrusion done again); the others get new ones.
+/// `default_cells` across where no neighbour decides. The copy of each corner in `known` gets
+/// the id it has there (an extrusion done again); the others get new ones.
 ///
 /// # Errors
-/// As [`commands_to_extrude`].
+/// None of the faces can be extruded.
 pub fn commands_to_extrude_onto(
     model: &BlockMeshModel,
     faces: &[FaceId],
@@ -393,6 +347,18 @@ mod tests {
         model
     }
 
+    /// [`commands_to_extrude_onto`] for the first time.
+    fn commands_to_extrude(
+        model: &BlockMeshModel,
+        faces: &[FaceId],
+        depth: f64,
+        toward_viewer: DVec3,
+        default_cells: u32,
+    ) -> Result<Extruded, Message<ReportId>> {
+        let no_known = BTreeMap::new();
+        commands_to_extrude_onto(model, faces, depth, toward_viewer, default_cells, &no_known)
+    }
+
     /// The arcs of `model`, by the point each passes through.
     fn arc_points(model: &BlockMeshModel) -> Vec<DVec3> {
         model
@@ -405,7 +371,7 @@ mod tests {
     }
 
     #[test]
-    fn an_arc_of_the_extruded_face_is_copied_onto_the_new_face_and_follows_the_depth() {
+    fn an_arc_of_the_extruded_face_is_copied_onto_the_new_face() {
         let (model, ids) = cube();
         let model = with_arc(&model, ids[4], ids[5], DVec3::new(0.5, -0.2, 1.0));
         let top = face(&model, &ids, 5);
@@ -417,17 +383,6 @@ mod tests {
             arcs.iter()
                 .any(|p| p.distance(DVec3::new(0.5, -0.2, 3.0)) < 1e-12),
             "the copy is moved out by the depth: {arcs:?}"
-        );
-        let deeper = applied(
-            &after,
-            &commands_to_set_depth(&after, &extruded.copies, 1.0),
-        );
-        let arcs = arc_points(&deeper);
-        assert_eq!(arcs.len(), 2);
-        assert!(
-            arcs.iter()
-                .any(|p| p.distance(DVec3::new(0.5, -0.2, 2.0)) < 1e-12),
-            "the copy follows a depth typed afterwards: {arcs:?}"
         );
     }
 
@@ -550,26 +505,5 @@ mod tests {
                 .commands,
         );
         assert!(commands_to_extrude(&once, &[top], 1.0, DVec3::Z, NEW_BLOCK_CELLS).is_err());
-    }
-
-    #[test]
-    fn a_new_depth_moves_every_copy_along_its_own_line() {
-        let (model, ids) = cube();
-        let faces = [face(&model, &ids, 5), face(&model, &ids, 1)];
-        let extruded = commands_to_extrude(&model, &faces, 0.5, DVec3::Z, NEW_BLOCK_CELLS).unwrap();
-        let model = applied(&model, &extruded.commands);
-        assert!((current_depth(&model, &extruded.copies).unwrap() - 0.5).abs() < 1e-12);
-        let deeper = applied(
-            &model,
-            &commands_to_set_depth(&model, &extruded.copies, 1.5),
-        );
-        assert!((current_depth(&deeper, &extruded.copies).unwrap() - 1.5).abs() < 1e-12);
-        for c in &extruded.copies {
-            let base = model.vertex(c.corner).unwrap().world_position;
-            let was = model.vertex(c.copy).unwrap().world_position - base;
-            let now = deeper.vertex(c.copy).unwrap().world_position - base;
-            assert!((now - was * 3.0).length() < 1e-12);
-        }
-        assert!(commands_to_set_depth(&model, &extruded.copies, 0.0).is_empty());
     }
 }

@@ -1,9 +1,10 @@
 # Workflows
 
-_Last changed: 2026-12-24_
+_Last changed: 2026-12-26_
 
 Proposed ways through common tasks. New to the program? Start with the
-[tutorial](tutorial.md), which builds a small turbine from a single point. The keys are
+[first tutorial](tutorials/1-backward-step.md), or pick another of the
+[tutorials](tutorials/README.md). The keys are
 those of the default keymap; every command is also in the menus. [Tools](tools.md)
 describes each tool in full. The pictures are taken by the program itself from the test
 dictionaries.
@@ -187,7 +188,9 @@ are carried out again. Right-click a step to suppress it.
 
    ![A cyclic patch in the patch editor](../images/workflow/periodic-03-cyclic.png)
 
-4. The checks report it if the two sides do not match the way OpenFOAM 14 requires. This check fails because the axis of rotation is not setup correctly.
+4. The checks report it if the two sides do not match the way OpenFOAM 14 requires. Here the check
+   fails because a point of one side was moved, so turning about the axis no longer carries one side
+   onto the other.
 
    ![Two cyclic sides that no longer match](../images/workflow/periodic-04-mismatch.png)
 

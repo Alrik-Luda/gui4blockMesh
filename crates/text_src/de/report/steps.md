@@ -2,9 +2,6 @@
 
 Hinweise des Schrittbaums und die Gründe, warum ein Schritt nicht ausgeführt wird.
 
-## not_in_tree
-{tool} wurde nicht ausgeführt: Es kann kein Schritt des Schrittbaums sein.
-
 ## missing
 Nicht ausgeführt: Es fehlt {steps}.
 

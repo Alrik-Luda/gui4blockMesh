@@ -27,7 +27,7 @@ use mesh_model::{BlockMeshModel, CoupleTransform, NonConformalCouple, PatchType}
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use super::builds::{PartWriter, meaning_of, named, word_of};
+use super::builds::{meaning_of, named, word_of};
 use super::{Reader, Token, Writer, step_value};
 use crate::editing::patches::PatchTarget;
 use crate::editing::references::{AxisMethod, PlaneMethod};
@@ -143,7 +143,7 @@ fn names(group: &[&str]) -> Vec<String> {
 
 impl Writer<'_> {
     /// The line of `mark`, after its number.
-    pub(super) fn mark(&self, mark: &Mark, parts: &dyn PartWriter) -> String {
+    pub(super) fn mark(&self, mark: &Mark) -> String {
         match mark {
             Mark::Faces { to, .. } => {
                 let mut line = match to {
@@ -158,7 +158,7 @@ impl Writer<'_> {
                         type_and_groups(patch_type, groups)
                     ),
                 };
-                line.push_str(&parts.list(&mark.targets()));
+                line.push_str(&self.list(&mark.targets()));
                 line
             }
             Mark::Group { patches, group } => {
@@ -186,7 +186,7 @@ impl Writer<'_> {
                     Some(region) => format!("assign-region {region}"),
                     None => "unassign-region".to_string(),
                 };
-                line + &parts.list(&mark.targets())
+                line + &self.list(&mark.targets())
             }
             Mark::Reference(reference) => {
                 let kind = match reference.way {
@@ -209,7 +209,7 @@ impl Writer<'_> {
                     line.push_str(" flipped");
                 }
                 let _ = write!(line, " name {} from", reference.name);
-                line.push_str(&parts.list(&reference.parts));
+                line.push_str(&self.list_in_order(&reference.parts));
                 line.push_str(&references_text(&reference.references));
                 line
             }

@@ -12,12 +12,11 @@ tip: Zellen der neuen Blöcke entlang der Extrusion; jeder Block, der diese Rich
 title: Extrudieren
 tip: Die Tiefe der gerade extrudierten Blöcke und ihre Zellen entlang dieser
 
-Direkt nach [[help::command::create::EXTRUDE]] zeigt der Dialog Extrudieren die Tiefe der
-neuen [[help::glossary::BLOCK|Blöcke]] und ihre [[help::glossary::CELL_COUNT|Zellen]] entlang
-der Extrusion. Ein Wert gilt, sobald Sie sein Feld verlassen (oder ein Ziehen loslassen),
-jeder als eigener Schritt zum Rückgängigmachen: Eine neue Tiefe verschiebt die äußeren
-Flächen entlang der Extrusion, eine neue Anzahl geht durch jeden Block, der diese Richtung
-teilt. Der Dialog bleibt, solange die neuen äußeren Flächen gewählt sind, sodass ein
-Transformationswerkzeug sie ebenfalls verschieben kann, und schließt sich, wenn Sie etwas
-anderes wählen, wenn ein Rückgängig die Extrusion zurücknimmt, oder mit seiner
-Schließen-Schaltfläche.
+Nach [[help::command::create::EXTRUDE]] zeigt der Dialog des Schritts die Tiefe der neuen
+[[help::glossary::BLOCK|Blöcke]] und ihre [[help::glossary::CELL_COUNT|Zellen]] entlang der
+Extrusion. Er öffnet sich wieder mit einem Klick auf den Schritt im
+[[help::step_tree::WINDOW|Schrittbaum]]. Ein Wert gilt, sobald Sie sein Feld verlassen, als
+Änderung des Schritts: Eine neue Tiefe verschiebt die äußeren Flächen entlang der Extrusion,
+eine neue Anzahl geht durch jeden Block, der diese Richtung teilt, und alle späteren Schritte
+folgen. Die neuen äußeren Flächen sind gewählt, sodass ein Transformationswerkzeug sie
+ebenfalls verschieben kann.

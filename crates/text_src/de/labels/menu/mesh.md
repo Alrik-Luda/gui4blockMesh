@@ -73,3 +73,6 @@ Auf Ebene sperren
 
 ## variables
 Variablen…
+
+## quality
+Netzqualität…

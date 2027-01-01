@@ -317,7 +317,6 @@ fn undo_and_redo_restore_the_exact_model() {
     while history.undo(&mut model).is_some() {}
     assert_eq!(model.iter_vertices().count(), 0);
     assert_eq!(model.settings(), initial.settings());
-    assert!(!model.has_unexported_changes(), "flags are restored too");
 
     while history.redo(&mut model).is_some() {}
     assert_eq!(model, built);
@@ -341,87 +340,6 @@ fn replaying_the_log_on_a_fresh_model_gives_the_same_model() {
     assert!(
         model.iter_vertices().all(|(id, _)| id != next),
         "ids are not reused after replay"
-    );
-}
-
-#[test]
-fn change_flags_follow_added_edited_removed_and_export() {
-    let mut model = BlockMeshModel::new();
-    let mut history = History::new();
-    let v = add_cube_points(&mut model, &mut history, DVec3::ZERO);
-    let key = ElementKey::Vertex(v[0]);
-    assert_eq!(model.change_state(&key), Some(ChangeState::Added));
-
-    model.mark_exported();
-    assert_eq!(model.change_state(&key), Some(ChangeState::Unchanged));
-    assert!(!model.has_unexported_changes());
-
-    history.clear();
-    let moved = Vertex::at(DVec3::new(0.0, 0.0, 0.5));
-    history
-        .execute(
-            &mut model,
-            "Move",
-            vec![ModelCommand::set_vertex(v[0], moved)],
-        )
-        .unwrap();
-    assert_eq!(model.change_state(&key), Some(ChangeState::Edited));
-    history.undo(&mut model);
-    assert_eq!(model.change_state(&key), Some(ChangeState::Unchanged));
-    assert!(!model.has_unexported_changes());
-
-    history
-        .execute(
-            &mut model,
-            "Delete",
-            vec![ModelCommand::RemoveVertex { id: v[0] }],
-        )
-        .unwrap();
-    assert_eq!(model.change_state(&key), None);
-    assert_eq!(
-        model.iter_removed_baseline().count(),
-        1,
-        "deleted baseline element is remembered"
-    );
-    history.undo(&mut model);
-    assert_eq!(model.iter_removed_baseline().count(), 0);
-    assert_eq!(model.change_state(&key), Some(ChangeState::Unchanged));
-}
-
-#[test]
-fn editing_an_added_element_keeps_it_added_and_removing_it_leaves_no_trace() {
-    let mut model = BlockMeshModel::new();
-    let mut history = History::new();
-    model.mark_exported();
-    let a = model.allocate_vertex_id();
-    history
-        .execute(
-            &mut model,
-            "Add",
-            vec![ModelCommand::add_vertex(a, Vertex::at(DVec3::ZERO))],
-        )
-        .unwrap();
-    history
-        .execute(
-            &mut model,
-            "Move",
-            vec![ModelCommand::set_vertex(a, Vertex::at(DVec3::X))],
-        )
-        .unwrap();
-    assert_eq!(
-        model.change_state(&ElementKey::Vertex(a)),
-        Some(ChangeState::Added)
-    );
-    history
-        .execute(
-            &mut model,
-            "Remove",
-            vec![ModelCommand::RemoveVertex { id: a }],
-        )
-        .unwrap();
-    assert!(
-        !model.has_unexported_changes(),
-        "it never existed in the exported file"
     );
 }
 

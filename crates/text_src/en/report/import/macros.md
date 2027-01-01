@@ -26,6 +26,10 @@ directive `{name}` is not supported and was ignored
 ## include_too_deep
 `{path}` is nested too deeply
 
+## too_much_put_in
+With `{name}` the variables put in more than fits into the memory; from here on they are left
+as they are
+
 ## calc_failed
 {word} "{expression}": {reason}
 

@@ -1,6 +1,6 @@
 # Referenz
 
-_Erzeugt für gui4blockMesh 0.4.0_
+_Erzeugt für gui4blockMesh 0.4.1_
 
 <!-- Generated from the help texts by a test (src/user_docs.rs); do not edit by hand.
 Rewrite with `GUI4BLOCKMESH_UPDATE_DOCS=1 cargo test -p gui4blockmesh user_docs`. -->
@@ -124,6 +124,14 @@ _Das blockMeshDict eines OpenFOAM-Case-Ordners öffnen_ \
 Menü: Datei > Case-Ordner öffnen… · Tasten: `Ctrl+Shift+O`
 
 Öffnet einen Case-Ordner und findet sein blockMeshDict. Gibt es mehr als eines, fragt das [Fenster zur Wahl im Case](#file_dialog-case_choice_window), welches geöffnet wird.
+
+<a id="command-file-import_geometry"></a>
+### Geometrie importieren…
+
+_Eine STEP-, STL- oder OBJ-Datei lesen und zur Geometrie hinzufügen_ \
+Menü: Datei > Geometrie importieren…
+
+Fragt nach einer STEP-, STL- oder OBJ-Datei und öffnet [Geometrie importieren](#geometry-import_window); das fügt sie der [Geometrie](glossary.md#glossary-geometry) des Dictionarys hinzu, um Kanten darauf zu projizieren und darauf zu fangen.
 
 <a id="command-file-export"></a>
 ### blockMeshDict exportieren…
@@ -392,7 +400,7 @@ Zeigt oder verbirgt die Flächen zwischen Blöcken im Röntgenmodus. In den ande
 _Die Zellunterteilungen auf den Blockflächen zeigen oder verbergen_ \
 Menü: Ansicht > Zellunterteilungen · Tasten: `F4`
 
-Zeigt oder verbirgt die Zellunterteilungen: auf jeder Blockfläche das Raster der Zellen, die blockMesh erzeugen wird, aus den [Zellanzahlen](glossary.md#glossary-cell_count) und der [Gradierung](glossary.md#glossary-grading) des Blocks. Die Punkte entlang jeder Kante werden so gesetzt, wie blockMesh sie setzt. Die Zellen im Inneren eines Blocks werden nicht gezeichnet.
+Zeigt oder verbirgt die Zellunterteilungen: auf jeder Blockfläche das Raster der Zellen, die blockMesh erzeugen wird, aus den [Zellanzahlen](glossary.md#glossary-cell_count) und der [Gradierung](glossary.md#glossary-grading) des Blocks. Die Punkte entlang jeder Kante werden so gesetzt, wie blockMesh sie setzt. Die Zellen im Inneren eines Blocks werden nicht gezeichnet, und auf einer Fläche mit mehr als einer Million Zellen nur jede zweite, dritte oder weitere Linie.
 
 <a id="command-display-origin"></a>
 ### Ursprung
@@ -629,9 +637,9 @@ _Die genaue Verschiebung, Drehung oder Skalierung des Transformationswerkzeugs e
 
 Der Werkzeugdialog nimmt eingegebene Werte für die Transformationswerkzeuge: im Abschnitt Werkzeug der [Seitenleiste](#side_panel-window), oder unter der Legende über der Ansicht, solange die Leiste verborgen ist. Gehen Sie mit [Werkzeugdialog](#command-transform-dialog) (`Tab`) hinein.
 
-**Verschieben**, und jedes Werkzeug, während der Bezugspunkt bearbeitet wird: x, y und z in den Einheiten des Dictionarys, entweder als Versatz (Δ) oder als absolute Position; während der Bezugspunkt bearbeitet wird, setzt In den Ursprung verschieben ihn auf (0, 0, 0). **Drehen:** ein Winkel in Grad um x, y und z durch den Bezugspunkt, jeder für sich angewendet; ein positiver Winkel dreht gegen den Uhrzeigersinn, wenn man die Achse hinabsieht. **Skalieren:** ein Faktor für x, y und z.
+Er zeigt die Summe des Schritts, mit dem das Werkzeug weitermacht, nicht die nächste Bewegung. **Verschieben:** entlang x, y und z in den Einheiten des Dictionarys, jeweils als Versatz oder als der Ort, an den es geht. **Drehen:** ein Winkel in Grad um eine Achse durch den Bezugspunkt; ein positiver Winkel dreht gegen den Uhrzeigersinn, wenn man die Achse hinabsieht. **Skalieren:** ein Faktor für x, y und z. Während der Bezugspunkt bearbeitet wird, setzen die Felder ihn, um einen Versatz (Δ) oder an eine absolute Position, und In den Ursprung verschieben setzt ihn auf (0, 0, 0).
 
-Die Felder kommen nacheinander, und mit Tab in ein Feld zu gehen wählt seinen Wert aus, sodass Sie den neuen direkt darüber tippen können; ein Feld abzuschließen wendet es an (oder, mit ausgeschalteter Einstellung Eingegebene Werkzeugwerte: sofort anwenden, behält es bis Anwenden, der nächsten Station für Tab nach dem letzten Feld; Enter wendet sie auch an, [Werkzeug verlassen](#command-tool-select) (`Escape`) verwirft sie). [Werkzeug verlassen](#command-tool-select) (`Escape`) verlässt ein Feld, ohne es anzuwenden. Die Felder nehmen auch [Variablen und Ausdrücke](#variables-window). Beim Ziehen zeigen die Felder, was das Ziehen tut. Halten Sie beim Ziehen Ctrl, um beim Verschieben auf Punkte, das Raster oder Geometrieoberflächen zu fangen, beim Drehen auf Schritte von 15° und beim Skalieren auf Schritte von 0.1.
+Die Felder kommen nacheinander, und mit Tab in ein Feld zu gehen wählt seinen Wert aus, sodass Sie den neuen direkt darüber tippen können; ein Feld abzuschließen wendet es an. [Werkzeug verlassen](#command-tool-select) (`Escape`) verlässt ein Feld, ohne es anzuwenden. Die Felder nehmen auch [Variablen und Ausdrücke](#variables-window). Beim Ziehen zeigen die Felder, was das Ziehen tut. Halten Sie beim Ziehen Ctrl, um beim Verschieben auf Punkte, das Raster oder Geometrieoberflächen zu fangen, beim Drehen auf Schritte von 15° und beim Skalieren auf Schritte von 0.1.
 
 <a id="command-transform-move"></a>
 ### Verschieben
@@ -744,7 +752,7 @@ Geht in den [Werkzeugdialog](#tool_dialog-window) des Transformationswerkzeugs a
 
 _Die Tiefe der gerade extrudierten Blöcke und ihre Zellen entlang dieser_
 
-Direkt nach [Extrudieren](#command-create-extrude) (`E`) zeigt der Dialog Extrudieren die Tiefe der neuen [Blöcke](glossary.md#glossary-block) und ihre [Zellen](glossary.md#glossary-cell_count) entlang der Extrusion. Ein Wert gilt, sobald Sie sein Feld verlassen (oder ein Ziehen loslassen), jeder als eigener Schritt zum Rückgängigmachen: Eine neue Tiefe verschiebt die äußeren Flächen entlang der Extrusion, eine neue Anzahl geht durch jeden Block, der diese Richtung teilt. Der Dialog bleibt, solange die neuen äußeren Flächen gewählt sind, sodass ein Transformationswerkzeug sie ebenfalls verschieben kann, und schließt sich, wenn Sie etwas anderes wählen, wenn ein Rückgängig die Extrusion zurücknimmt, oder mit seiner Schließen-Schaltfläche.
+Nach [Extrudieren](#command-create-extrude) (`E`) zeigt der Dialog des Schritts die Tiefe der neuen [Blöcke](glossary.md#glossary-block) und ihre [Zellen](glossary.md#glossary-cell_count) entlang der Extrusion. Er öffnet sich wieder mit einem Klick auf den Schritt im [Schrittbaum](#step_tree-window). Ein Wert gilt, sobald Sie sein Feld verlassen, als Änderung des Schritts: Eine neue Tiefe verschiebt die äußeren Flächen entlang der Extrusion, eine neue Anzahl geht durch jeden Block, der diese Richtung teilt, und alle späteren Schritte folgen. Die neuen äußeren Flächen sind gewählt, sodass ein Transformationswerkzeug sie ebenfalls verschieben kann.
 
 <a id="revolve-window"></a>
 ### Rotieren
@@ -1073,11 +1081,11 @@ Das Fenster Beziehungen und Sperren hält die Form des Netzes beim Bearbeiten, w
 
 **Flächen.** Wählen Sie zwei Flächen mit gemeinsamer Kante; die erste bleibt. "Tangential: Fläche" lässt die zweite glatt aus der ersten weiterlaufen: An jedem Ende der gemeinsamen Kante wird die Seitenkante der zweiten Fläche tangential zu der der ersten gemacht. "Kollinear: Fläche" tut dasselbe für gerade Seitenkanten, die auf der Linie der Seitenkanten der ersten Fläche weiterlaufen. Jede fügt zwei Kantenbeziehungen hinzu, die die Liste zeigt und die Sie einzeln entfernen können. Die zwei Seitenkanten der zweiten Fläche müssen gleichartig sein (beide gerade oder beide gekrümmt); sonst verwenden Sie die Kantenbeziehungen. blockMesh füllt eine Fläche aus ihren Kanten, also sind die Flächen genau an den Ecken der gemeinsamen Kante tangential und dazwischen nahezu.
 
-**Verhältnisse und Flächeninhalte.** "Länge: Verhältnis" hält die Länge der zweiten Kante als Vielfaches der ersten (gerade Kanten und Bögen; Bögen nach ihrer Länge entlang der Kurve), und mit mehr Kanten folgt jede der ersten. "Flächeninhalt: Fest" hält den Flächeninhalt einer Fläche, "Flächeninhalt: Gleich" gibt den anderen Flächen den Flächeninhalt der ersten, und "Flächeninhalt: Verhältnis" hält den Flächeninhalt der zweiten Fläche als Vielfaches der ersten. Wählen Sie nur Flächen; die erste bleibt. Ein Verhältnis beginnt bei dem, was das Modell misst, und wird in der Liste gesetzt. Der Flächeninhalt ist der, den blockMesh vernetzt: die zwischen den Kanten der Fläche aufgespannte Oberfläche, gekrümmte Kanten eingeschlossen. Nur der Flächeninhalt wird gehalten, also dürfen die Seiten folgen; aber eine Fläche wird nie über die Grenzen auf der Seite Bearbeiten der [Einstellungen](#preferences-window) hinaus umgeformt (anfangs ein Seitenverhältnis von 100:1, eine Ecke von 10°). Eine Bearbeitung, die mehr bräuchte, wird mit Nennung der Fläche und der Grenze abgelehnt und kann die Flächeninhaltsbeziehung wie jeden anderen Widerspruch aufheben.
+**Verhältnisse und Flächeninhalte.** "Länge: Verhältnis" hält die Länge der zweiten Kante als Vielfaches der ersten (gerade Kanten und Bögen; Bögen nach ihrer Länge entlang der Kurve), und mit mehr Kanten folgt jede der ersten. "Flächeninhalt: Fest" hält den Flächeninhalt einer Fläche, "Flächeninhalt: Gleich" gibt den anderen Flächen den Flächeninhalt der ersten, und "Flächeninhalt: Verhältnis" hält den Flächeninhalt der zweiten Fläche als Vielfaches der ersten. Wählen Sie nur Flächen; die erste bleibt. Ein Verhältnis beginnt bei dem, was das Modell misst, und wird in der Liste gesetzt. Der Flächeninhalt ist der, den blockMesh vernetzt: die zwischen den Kanten der Fläche aufgespannte Oberfläche, gekrümmte Kanten eingeschlossen. Nur der Flächeninhalt wird gehalten, also dürfen die Seiten folgen; aber eine Fläche wird nie über die Grenzen der Beziehung hinaus umgeformt (anfangs ein Seitenverhältnis von 100:1, eine Ecke von 10°). Der Dialog zu ihrem Schritt im Schrittbaum ändert sie; die Seite Bearbeiten der [Einstellungen](#preferences-window) hat die, mit denen eine neue Beziehung beginnt. Eine Bearbeitung, die mehr bräuchte, wird mit Nennung der Fläche und der Grenze abgelehnt und kann die Flächeninhaltsbeziehung wie jeden anderen Widerspruch aufheben.
 
-**Sperren.** Unter "Die Auswahl sperren" haken Sie die Achsen an, deren Koordinaten die gewählten Elemente behalten, und bei Kanten, Flächen und Blöcken die Achsen, um die sie sich noch drehen dürfen, dann klicken Sie "Wie angehakt sperren" am Ende dieser Zeile. Ein leeres Kästchen ist gesperrt, also drehen sich die Elemente ohne angehaktes "dreht um"-Kästchen gar nicht. [An Ort und Stelle sperren](#command-mesh-lock) sperrt in jede Richtung auf einmal, und [Entsperren](#command-mesh-unlock) nimmt die Sperren weg. Eine [Sperre](glossary.md#glossary-lock) hält auch gegen Ihre eigenen Bearbeitungen und wird nie aufgehoben.
+**Sperren.** Unter "Die Auswahl sperren" haken Sie die Achsen an, deren Koordinaten die gewählten Elemente behalten, und bei Kanten, Flächen und Blöcken die Achsen, um die sie sich noch drehen dürfen, dann klicken Sie "Wie angehakt sperren" am Ende dieser Zeile. Ein leeres Kästchen ist gesperrt, also drehen sich die Elemente ohne angehaktes "dreht um"-Kästchen gar nicht. [An Ort und Stelle sperren](#command-mesh-lock) sperrt in jede Richtung auf einmal, und [Entsperren](#command-mesh-unlock) nimmt die Sperren weg. Eine [Sperre](glossary.md#glossary-lock) hält auch gegen Ihre eigenen Bearbeitungen und wird nie aufgehoben: Nur Gesperrtes zu verschieben ergibt keinen Schritt.
 
-**Verankern.** Ein [verankerter](glossary.md#glossary-anchor) Punkt ist einer, den keine Beziehung bewegt, Sie aber schon. "Punkte verankern" verankert die gewählten Punkte, und "Anker lösen" gibt sie frei. Punkte, die Sie eingeben oder fangen, werden beim Platzieren verankert, solange die Seite Bearbeiten der [Einstellungen](#preferences-window) das sagt, was sie anfangs tut.
+**Verankern.** Ein [verankerter](glossary.md#glossary-anchor) Punkt ist einer, den keine Beziehung bewegt, Sie aber schon. "Punkte verankern" verankert die gewählten Punkte, und "Anker lösen" gibt sie frei. Punkte, die Sie eingeben oder fangen, werden beim Platzieren verankert, auch mit `Enter` auf einer Koordinate, die ein Punkt schon hat, solange die Seite Bearbeiten der [Einstellungen](#preferences-window) das sagt, was sie anfangs tut.
 
 **Die Liste** zeigt jede Beziehung und Sperre, ob sie erfüllt ist und wie frei ihre Folgenden noch sind ([Freiheitsgrade](glossary.md#glossary-degrees_of_freedom)). Auswählen wählt ihre Elemente, Lösen erfüllt eine nicht erfüllte wieder, Tauschen dreht ihre Rollen um, und Umkehren wählt den anderen Weg einer Tangente oder Paarung. Eine als überbestimmt markierte Beziehung sagt nichts, was die anderen nicht schon sagen.
 
@@ -1100,7 +1108,7 @@ Jedes Feld, das eine Zahl enthält, nimmt auch eine Variable oder einen Ausdruck
 
 Manche Felder behalten den Ausdruck und folgen der Variablen, wenn sie sich ändert: die Koordinaten eines Punktes im Abschnitt Element (oder in Verschieben als absolute Position eines einzelnen Punktes eingegeben), die Zellanzahlen eines Blocks und der Wert einer [Bemaßung](glossary.md#glossary-relation). Sie zeigen ihn farbig und werden mit ihm in das Dictionary geschrieben, `$L` oder ein Eintrag `#calc`, sodass eine Änderung der Variablen in der Datei das Netz ändert. Der Ausdruck einer Bemaßung treibt die Punkte, die sie bewegt: blockMesh kennt nur Punkte, also schreibt der Export die Koordinaten des bewegten Punktes als Ausdrücke der des Bezugspunktes. Eine einfache Zahl erneut in das Feld einzugeben entfernt den Ausdruck. Jedes andere Feld rechnet den Ausdruck einmal aus: Um `L` zu verschieben verschiebt um den Wert, den `L` jetzt hat.
 
-Ausdrücke sind `#calc`-Ausdrücke: `+ - * /`, Klammern, `pow`, `sqrt`, `sin`, `cos`, `tan`, `degToRad`, `round`, `pi` und mehr. Variablen stehen in den Einheiten des Dictionarys, welche Einheit auch angezeigt wird, und Winkel in Grad. Jede Zeile zeigt den Wert der Variablen. Ein Feld der Tabelle zu verlassen wendet es an, mit allem, was die Variable verwendet, als einen Rückgängig-Schritt; ein neuer Name wird in jeden Ausdruck übernommen.
+Ausdrücke sind `#calc`-Ausdrücke: `+ - * /`, Klammern, `pow`, `sqrt`, `sin`, `cos`, `tan`, `degToRad`, `round`, `pi` und mehr. Variablen stehen in den Einheiten des Dictionarys, welche Einheit auch angezeigt wird, und Winkel in Grad; ein neues Dictionary hat, solange es leer ist, die Einheit beim Schreiben aus den [Einstellungen](#preferences-window). Jede Zeile zeigt den Wert der Variablen. Ein Feld der Tabelle zu verlassen wendet es an, mit allem, was die Variable verwendet, als einen Rückgängig-Schritt; ein neuer Name wird in jeden Ausdruck übernommen.
 
 Der Export kann stattdessen nur Zahlen schreiben, ohne die Variablen; siehe den [Exportdialog](#export-window).
 
@@ -1454,11 +1462,24 @@ Das Geometriefenster führt die Oberflächen der [Geometrie](glossary.md#glossar
 
 Eine Oberflächendatei wird dort gesucht, wo OpenFOAM 14 sie sucht: in `constant/geometry`, wenn dieser Ordner existiert, sonst in `constant/triSurface`. STL-Dateien, als Text oder binär, und OBJ-Dateien werden gelesen. Eine Datei, die nicht gefunden oder gelesen werden kann, wird mit dem Grund aufgeführt. Das Lesen geschieht im Hintergrund, sodass eine große Datei das Fenster nie aufhält, und es ändert das Dictionary nie.
 
-"Oberflächendatei hinzufügen" nimmt eine STL- oder OBJ-Datei als neuen Eintrag `triSurface`. Eine Datei von außerhalb des Case wird in seinen Geometrieordner kopiert, wo blockMesh sie findet.
+"Datei importieren" fügt eine STEP-, STL- oder OBJ-Datei als neuen Eintrag `triSurface` hinzu: siehe [Geometrie importieren](#geometry-import_window).
 
 Oberflächen werden durchscheinend gezeichnet. Auf sie projizierte Punkte, Kanten und Flächen werden dort gezeigt, wo blockMesh sie hinlegen wird, und das Verschiebewerkzeug fängt auf ihre Ecken, Kanten und Flächen, solange Ctrl gehalten wird.
 
-**Braucht:** Die Datei der Oberfläche und einen freien Namen.
+<a id="geometry-import_window"></a>
+### Geometrie importieren
+
+_Liest eine STEP-, STL- oder OBJ-Datei und fügt sie der Geometrie des Dictionarys hinzu_
+
+Kanten lassen sich auf [Geometrie](glossary.md#glossary-geometry) projizieren, und Punkte fangen darauf. *Datei > Geometrie importieren* liest eine Datei dafür; bis Sie auf Importieren klicken, zeigt die Ansicht ihre scharfen Kanten dort, wo sie sein wird.
+
+**STL- und OBJ-Dateien** werden genommen, wie sie sind. Sie sagen nicht, in welcher Einheit sie gezeichnet wurden; wählen Sie sie also und vergleichen Sie die Größe mit der des echten Teils. Ist es eine andere als die des Dictionarys, bekommt der Eintrag ein `scale`; die Datei bleibt, wie sie ist.
+
+**STEP-Dateien** enthalten exakte Formen, die blockMesh nicht lesen kann: Es projiziert auf Dreiecke. Sie werden deshalb in eine OBJ-Datei umgewandelt, die in den Case kommt; die STEP-Datei selbst kommt nicht hinein. "Größte Abweichung" sagt, wie weit die Dreiecke von den ursprünglichen Flächen entfernt sein dürfen. Für eine andere Feinheit importieren Sie die Datei noch einmal. Die Einheit ist die der Datei. Alle Körper einer Baugruppe sind an ihrem Platz, jeder eine Gruppe der OBJ-Datei, zusammen eine Geometrie. Lose Kurven, Zeichnungen und Farben werden nicht gelesen.
+
+Eine Datei von außerhalb des Case wird in seinen Geometrieordner kopiert, wo blockMesh sie findet. Überschrieben wird dort nie etwas.
+
+**Braucht:** Die Datei der Oberfläche, ihre Einheit und einen freien Namen.
 
 <a id="command-display-geometry"></a>
 ### Geometrieoberflächen
@@ -1491,6 +1512,19 @@ Klicken Sie auf eine Meldung, um ihr Element auszuwählen und in Sicht zu bringe
 
 Meldungen verschwinden von selbst, sobald ihr Problem gelöst ist: Die Prüfungen laufen nach jeder Bearbeitung erneut, eine Meldung über ein Element verschwindet, wenn das Element weg ist, und ein fehlgeschlagenes Speichern wird vergessen, sobald das nächste gelingt. Das × vor einer Meldung (oder Gruppe) verwirft sie: Sie verlässt die Liste und die Zahlen in diesem Projekt und bleibt verworfen, wenn sie erneut gefunden wird, auch nach dem erneuten Öffnen des Projekts. Sobald das Problem gelöst ist, wird ihr Verwerfen vergessen, sodass sie wieder gezeigt wird, wenn sie zurückkommt. Verworfene anzeigen am Ende der Liste holt die verworfenen Meldungen zurück. Kurze Hinweise über das gerade Getane, etwa "Geöffnet …", erscheinen über der Ansicht; klicken Sie auf einen, um ihn zu schließen.
 
+<a id="mesh_quality-window"></a>
+### Netzqualität
+
+_Was checkMesh zu diesem Netz sagen würde und wo die schlechtesten Zellen sind_
+
+Netz > Netzqualität öffnet diesen Dialog. Er rechnet die Zellen so aus, wie blockMesh sie erzeugen würde, ohne OpenFOAM zu starten, und zeigt die Werte, die checkMesh für sie melden würde. Solange er offen ist, folgen die Werte jeder Änderung einen Moment später; blasse Werte sind die von vor der letzten Änderung.
+
+Die [Nicht-Orthogonalität](glossary.md#glossary-non_orthogonality) sollte unter 70° bleiben, die [Schiefe](glossary.md#glossary-skewness) unter 4 und das [Seitenverhältnis](glossary.md#glossary-aspect_ratio) unter 1000, und jede Zelle braucht ein Volumen über null. Flächen zwischen 70° und 90° sind eine Warnung: checkMesh zählt sie, aber das Netz besteht. Das Seitenverhältnis fehlt, solange Zellen umgestülpt sind, denn für sie sagt es nichts aus. Die Zeile unter den Werten sagt, wie viele Prüfungen nicht bestanden sind.
+
+Darunter stehen die zehn schlechtesten Zellen jenseits einer Grenze, einige je Wert, mit ihrem [Block](glossary.md#glossary-block) und ihrem Platz darin, gezählt ab 1 entlang der [Richtungen](glossary.md#glossary-block_direction) x1, x2 und x3. Ein Klick wählt den Block aus und bringt ihn ins Bild. Die Ansicht umrandet die Zellen: magenta für die Nicht-Orthogonalität, hellblau für die Schiefe, gelb für das Seitenverhältnis und rot für das Volumen; eine Zelle, die zu klein zum Sehen ist, hat einen Ring um sich. Umrandet werden je Wert bis zu 100 Zellen.
+
+Ein Netz mit mehr als 5 Millionen Zellen wird nur auf Wunsch ausgerechnet. Die Prüfungen von checkMesh zur Topologie und zu Patches der Typen wedge und empty werden hier nicht gemacht, und Patches, die `mergePatchPairs` verbindet, sind so berücksichtigt, wie sie davor sind.
+
 <a id="command-window-reports"></a>
 ### Meldungsleiste
 
@@ -1498,6 +1532,16 @@ _Die Meldungsleiste zeigen oder verbergen_ \
 Menü: Ansicht > Meldungsleiste · Tasten: `F9`
 
 Zeigt oder verbirgt die [Meldungsleiste](#reports-window).
+
+<a id="command-mesh-quality"></a>
+### Netzqualität…
+
+_Den Dialog Netzqualität öffnen oder schließen: was checkMesh zu diesem Netz sagen würde_ \
+Menü: Netz > Netzqualität…
+
+Öffnet den [Dialog Netzqualität](#mesh_quality-window) oder schließt ihn, wenn er offen ist: Nicht-Orthogonalität, Schiefe, Seitenverhältnis und Volumen der Zellen, die blockMesh erzeugen würde, und wo die schlechtesten davon sind.
+
+**Braucht:** Blöcke, deren Zellen zusammenpassen. Ein Netz mit mehr als 5 Millionen Zellen wird nur auf Wunsch ausgerechnet.
 
 ## Die Seitenleiste
 
@@ -1508,9 +1552,9 @@ _Die Legende, die Werkzeuge, der offene Dialog, Beziehungen und Sperren, das gew
 
 Die Seitenleiste enthält, von oben: die [Legende](#legend-window) der Regionen und Patches; den Abschnitt Werkzeug, mit den Werkzeugen in Familien, je eine Zeile (Auswählen: Rahmen, Klick; Transformationsmodus: Geometrie, Bezugspunkt, ob eine Transformation die gewählten Punkte bewegt oder nur den Bezugspunkt, um den sie dreht und skaliert; Transformieren: Verschieben, Drehen, Skalieren; Form: Unterteilen, Extrudieren, Rotieren, die Blöcke bauen oder teilen und keinen Bezugspunkt brauchen; Muster: Spiegeln, Linear, Polar; Zuweisen: Patch, Region), den Auswahlmodus (Auto, Punkte, Linien, Flächen, Blöcke) und die Optionen des benutzten Werkzeugs (den [Werkzeugdialog](#tool_dialog-window), Unterteilen, die Zuweisen-Dialoge); den offenen Dialog (Extrudieren, Rotieren, Referenzgeometrie, Muster, Punkte zusammenführen, Trennen, Nicht-konforme Kopplungen, Kanten projizieren, Patch bearbeiten, Geometrie, Vorlagen, Punkte neu ordnen, Neue Patch-Gruppe) und [Beziehungen und Sperren](#relations-window); den Abschnitt Element; und das [Inventar](#inventory-window) des ganzen Modells, zugeklappt, bis Sie es öffnen. Verlauf und Einstellungen bleiben eigene Fenster. Sie scrollt als eine Spalte, sodass ein langer Dialog den Rest nach unten schiebt, statt das Modell zu verdecken. Ziehen Sie ihren Rand, um sie breiter oder schmaler zu machen.
 
-Der Abschnitt Element zeigt das eine gewählte Element (Punkt, Kante, Fläche oder Block). Seine Maße nehmen eingegebene Werte sofort an, jeder ein Rückgängig-Schritt: die Position eines Punktes; die Region eines Blocks, die Position seines Punktes 0 und seine Längen entlang x1, x2 und x3 (eine eingegebene Länge verschiebt die fernen Ecken entlang der Kanten des Blocks); mit Tab in ein Feld zu gehen wählt seinen Wert aus. Die Enden, der Mittelpunkt und die Länge einer Kante und die Mitte einer Fläche werden gezeigt. Darunter sitzt der Editor des Elements: der [Blockeditor](#edit_block-window), [Flächeneditor](#edit_face-window) oder [Kanteneditor](#edit_edge-window), für Zellen, Gradierung, den Patch einer Fläche und die Form einer Kante. Was Sie dort ändern, wartet, in der Ansicht in der Vorschau, bis Anwenden; Abbrechen, [Werkzeug verlassen](#command-tool-select) (`Escape`) oder die Wahl eines anderen Elements verwirft es. Darunter führt Besteht aus auf, woraus das Element gebaut ist (die Flächen, Kanten und Punkte eines Blocks), Teil von, wozu es gehört (die Kanten, Flächen, Blöcke, Patches und Regionen eines Punktes), und Neben die Blöcke, die eine Fläche mit einem Block teilen. Listen mit drei oder weniger Einträgen sind offen; die anderen öffnen sich auf Klick. Den Zeiger auf einem Eintrag ruhen zu lassen hebt ihn in der Ansicht hervor, ein Klick wählt ihn, und Shift mit Klick fügt ihn den gewählten Elementen hinzu. Mit mehreren gewählten Elementen bittet der Abschnitt, eines zu wählen. Öffnet sich ein Dialog, scrollt die Leiste ihn in Sicht.
+Der Abschnitt Element zeigt das eine gewählte Element (Punkt, Kante, Fläche oder Block). Seine Maße nehmen eingegebene Werte sofort an, jeder ein Rückgängig-Schritt: die Position eines Punktes; die Region eines Blocks, die Position seines Punktes 0 und seine Längen entlang x1, x2 und x3 (eine eingegebene Länge verschiebt die fernen Ecken entlang der Kanten des Blocks); mit Tab in ein Feld zu gehen wählt seinen Wert aus. Auch ein einzeln gewählter Kontrollpunkt einer gekrümmten Kante zeigt seine Position, hier und in den Optionen des Werkzeugs Verschieben. Die Enden, der Mittelpunkt und die Länge einer Kante und die Mitte einer Fläche werden gezeigt. Darunter sitzt der Editor des Elements: der [Blockeditor](#edit_block-window), [Flächeneditor](#edit_face-window) oder [Kanteneditor](#edit_edge-window), für Zellen, Gradierung, den Patch einer Fläche und die Form einer Kante. Was Sie dort ändern, wartet, in der Ansicht in der Vorschau, bis Anwenden; Abbrechen, [Werkzeug verlassen](#command-tool-select) (`Escape`) oder die Wahl eines anderen Elements verwirft es. Darunter führt Besteht aus auf, woraus das Element gebaut ist (die Flächen, Kanten und Punkte eines Blocks), Teil von, wozu es gehört (die Kanten, Flächen, Blöcke, Patches und Regionen eines Punktes), und Neben die Blöcke, die eine Fläche mit einem Block teilen. Listen mit drei oder weniger Einträgen sind offen; die anderen öffnen sich auf Klick. Den Zeiger auf einem Eintrag ruhen zu lassen hebt ihn in der Ansicht hervor, ein Klick wählt ihn, und Shift mit Klick fügt ihn den gewählten Elementen hinzu. Mit mehreren gewählten Elementen bittet der Abschnitt, eines zu wählen. Öffnet sich ein Dialog, scrollt die Leiste ihn in Sicht.
 
-Es wird jeweils ein Dialog gezeigt: Einen anderen zu öffnen schließt den bisherigen und verwirft seine Änderungen wie Abbrechen. Jeder Dialog hat denselben Rahmen: seinen Titel mit einem × zum Schließen, über einer Linie. Das × der Optionen eines Werkzeugs (Verschieben, Drehen, Skalieren, Unterteilen, Zuweisen) verlässt das Werkzeug, wie ein Klick auf seine leuchtende Schaltfläche; das × der anderen Dialoge schließt sie wie Abbrechen. Dialoge sitzen über dem Abschnitt Element.
+Es wird jeweils ein Dialog gezeigt: Einen anderen zu öffnen schließt den bisherigen und verwirft seine Änderungen wie Abbrechen. Nur der Dialog Variablen bleibt neben den anderen offen, bis er geschlossen wird. Jeder Dialog hat denselben Rahmen: seinen Titel mit einem × zum Schließen, über einer Linie. Das × der Optionen eines Werkzeugs (Verschieben, Drehen, Skalieren, Unterteilen, Zuweisen) verlässt das Werkzeug, wie ein Klick auf seine leuchtende Schaltfläche; das × der anderen Dialoge schließt sie wie Abbrechen. Dialoge sitzen über dem Abschnitt Element.
 
 Die Leiste sitzt auf der Seite der Ansicht gegenüber ihren Bedienelementen (Ansichtswürfel, Achsen und Werkzeuge): rechts, außer [Bedienelemente rechts](#command-window-controls_on_right) legt die Bedienelemente dorthin. [Seitenleiste](#command-window-side_panel) verbirgt sie; die Dialoge schweben dann als Fenster, und die Legende und der Werkzeugdialog liegen über der Ansicht.
 

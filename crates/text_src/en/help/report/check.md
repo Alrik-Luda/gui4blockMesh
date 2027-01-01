@@ -237,6 +237,14 @@ A `sweep` face sweeps one pair of its edges toward the other, and its rotation f
 how far the swept edges turn to follow a bend in the path: 0 not at all, 1 fully. blockMesh
 stops on any value outside 0 to 1. Correct it in the dictionary.
 
+## too_many_cells
+tip: The mesh has more points than OpenFOAM can number
+
+OpenFOAM numbers points and cells with 32 bits, up to 2147483647, and blockMesh counts the
+points of each block before it merges those that blocks share. Look for a mistyped
+[[help::glossary::CELL_COUNT|cell count]] in the block the report names, in the
+[[help::edit_block::WINDOW|block editor]].
+
 ## two_dimensional_cells
 tip: A block between two empty or wedge faces has more than one cell across
 
@@ -321,12 +329,67 @@ blockMeshDict. The case's fields also need
 `#includeEtc "caseDicts/setConstraintTypes"`, so that the new patches get their conditions.
 See the [[help::couples::WINDOW|Non-conformal couples window]].
 
+## curve_is_a_point
+tip: A curved edge has no length
+
+The ends and all points of this curved edge are in the same place. Make it a line, or move its
+ends apart.
+
 ## curve_points_coincide
 tip: Two neighbouring points of a curved edge lie on each other
 
 A curve through the same place twice in a row has no direction there, which can give it a
 kink or a loop. Move one of the points, or remove it in the
 [[help::edit_edge::WINDOW|edge editor]].
+
+## cyclic_cells_do_not_meet
+tip: The cells on the two sides of a cyclic pair do not lie opposite each other
+
+A `cyclic` pair couples the first cell face of one patch with the first of the other, and so
+on. So both sides need the same mesh points, only moved or turned: the same number of cells,
+the same grading and the same curves on matching edges. Edit the edges of one side in the
+[[help::edit_edge::WINDOW|edge editor]], or make one side out of the other with
+[[help::command::mesh::LINEAR_PATTERN]].
+
+## wedge_oblique
+tip: A wedge patch is not close to a coordinate plane
+
+OpenFOAM works out the axis of an axisymmetric mesh from its `wedge` patches. Each has to be
+close to the xy, xz or yz plane, at a few degrees. Turn all blocks with the Rotate tool.
+
+## wedge_in_coordinate_plane
+tip: A wedge patch lies exactly in a coordinate plane
+
+The two `wedge` patches have to lie evenly on both sides of a coordinate plane. This one lies
+in it, as happens when a wedge is drawn from the plane instead of around it. Turn all blocks
+back about the axis by half the wedge angle with the Rotate tool.
+
+## face_of_many_blocks
+tip: More than two blocks have the same face
+
+A face lies between two blocks, or on the outside of one. A third block on it overlaps one of
+the others. Take the block out that is one too many, or build it on another face.
+
+## wedge_not_flat
+tip: A wedge patch is not one plane
+
+All faces of a `wedge` patch have to lie in one plane through the axis. Put the points that
+are off back onto it, for example by snapping them to a reference plane.
+
+## merge_pair_apart
+tip: Two patches that blockMesh should merge do not touch
+
+`mergePatchPairs` connects blocks whose faces lie on each other but have other cells. These
+two patches are too far apart or lie side by side. Move the blocks together, or take the pair
+out of the dictionary.
+
+## curve_of_no_block
+tip: A curved edge belongs to no block
+
+blockMesh stops at a curved edge that is no edge of a block. So the export writes this one as a
+comment, which only this program reads, or leaves it out if comments are switched off. This
+happens when the blocks beside the edge were deleted, or while an edge is drawn before its
+block. Build the block that uses it, or delete the edge.
 
 ## curve_turns_back
 tip: A curved edge doubles back on itself at one of its points
@@ -362,8 +425,9 @@ the surface file to match.
 ## face_not_used_by_block
 tip: A projected or swept face belongs to no block
 
-A face is only written when a block uses it. This one carries a projection or sweep but has
-no block, so it is left out. Build the block it should bound, or delete the face.
+blockMesh only knows faces of blocks. This one carries a projection or sweep but has no block,
+so the export writes it as a comment, which only this program reads, or leaves it out if
+comments are switched off. Build the block it should bound, or delete the face.
 
 ## mapped_face_count_mismatch
 tip: A mapped patch and the patch it maps from have different numbers of faces
@@ -418,11 +482,11 @@ Move the points back, so that each face stays roughly flat and the block doesn't
 itself.
 
 ## twisted_block_reported
-tip: A block is twisted, and blockMesh will report it
+tip: A block is so twisted that blockMesh stops at it
 
-Some corners of the block are left-handed, as for a twisted block, and blockMesh checks for
-it unless `checkBlockFaceOrientation` is switched off. Move the points so that the block
-doesn't fold over itself, or turn it right side out with
+Some faces of the block point inwards: seen from them, all its other faces lie outside.
+blockMesh stops at such a block unless `checkBlockFaceOrientation` is switched off. Move the
+points so that the block doesn't fold over itself, or turn it right side out with
 [[help::command::mesh::REORDER_VERTICES]] if its corners are simply in the wrong order.
 
 ## unassigned_faces_to_default_faces

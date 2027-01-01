@@ -58,9 +58,6 @@ Box select
 ## transform_move
 The move tool
 
-## transform_move_apply
-With Typed tool values: apply at once switched off, typed values wait in their fields for Apply
-
 ## transform_pivot
 Transform mode Pivot: the move dialog places the pivot, with Move to origin
 
@@ -193,6 +190,9 @@ A box from the templates
 ## tools_reorder
 Reorder vertices
 
+## geometry_import
+A STEP file about to be imported, its edges in the view
+
 ## geometry_window
 The Geometry window
 
@@ -222,3 +222,6 @@ The explanation of a report
 
 ## variables
 The Variables dialog with two numbers and an expression, and a corner of the outlet picked: its x given by the variable L
+
+## mesh_quality
+The Mesh quality dialog on a channel whose top was pulled sideways, and the worst cells outlined

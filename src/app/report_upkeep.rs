@@ -19,8 +19,8 @@ impl ViewportApp {
     /// reported, a success takes earlier failures of that kind away.
     pub(super) fn settle_save(&mut self, kind: ReportId, problem: Option<Report>) {
         match problem {
-            Some(problem) => self.reports.push(problem),
-            None => self.reports.retain(|r| r.message.id() != kind),
+            Some(problem) => self.messages.reports.push(problem),
+            None => self.messages.reports.retain(|r| r.message.id() != kind),
         }
     }
 
@@ -31,7 +31,7 @@ impl ViewportApp {
             return;
         };
         let model = &document.model;
-        self.reports.retain(|report| {
+        self.messages.reports.retain(|report| {
             report.source == ReportSource::Check
                 || report.subject.as_ref().is_none_or(|key| exists(model, key))
         });
@@ -39,16 +39,16 @@ impl ViewportApp {
 
     /// Saves the dismissed reports with the project when they changed since last saved.
     pub(super) fn save_dismissals_if_changed(&mut self) {
-        let keys = self.reports.dismissed_keys();
-        if keys == self.saved_dismissals {
+        let keys = self.messages.reports.dismissed_keys();
+        if keys == self.messages.saved_dismissals {
             return;
         }
         let Some(path) = self.document.as_ref().map(|d| d.path.clone()) else {
             return;
         };
-        let problem = self.session.save_dismissed_reports(&path, &keys);
-        self.saved_dismissals = keys;
-        self.reports.extend(problem);
+        let problem = self.settings.session.save_dismissed_reports(&path, &keys);
+        self.messages.saved_dismissals = keys;
+        self.messages.reports.extend(problem);
     }
 }
 

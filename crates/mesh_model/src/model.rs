@@ -7,8 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::command::FlagUpdate;
-use crate::element::{Block, ChangeState, ElementState, Face, Line, Patch, Settings, Vertex};
+use crate::element::{Block, ElementState, Face, Line, Patch, Settings, Vertex};
 use crate::ids::{BlockId, ElementKey, FaceId, LineId, VertexId};
 
 /// Corner indices of the six hex faces, in blockMesh `cellModel` order
@@ -71,7 +70,8 @@ pub fn is_same_loop(a: &[VertexId], b: &[VertexId]) -> bool {
 
 /// Which lines, faces and blocks run through each point, so that they are found without
 /// looking at all others. It follows from the elements: models compare equal without it, and
-/// one that was read back without it is searched the long way.
+/// one that was read back without it is searched the long way until
+/// [`BlockMeshModel::read_back`] makes it again.
 #[derive(Clone, Debug, Default)]
 struct UsersOfPoints {
     lines: BTreeSet<(VertexId, LineId)>,
@@ -109,8 +109,6 @@ pub struct BlockMeshModel {
     pub(crate) patches: BTreeMap<String, Patch>,
     pub(crate) settings: Settings,
     next_raw_id: u64,
-    changes: BTreeMap<ElementKey, ChangeState>,
-    removed_baseline: BTreeSet<ElementKey>,
     #[serde(skip)]
     users: UsersOfPoints,
 }
@@ -180,6 +178,57 @@ impl BlockMeshModel {
         }
         self.users.n[2] -= usize::from(is_known);
         Some(old)
+    }
+
+    /// A model just read from an autosave, ready for work: with the lookup of who runs through
+    /// each point, which is not stored, and with ids that no element has yet for new ones.
+    /// `None` if it names elements it does not have or a point is nowhere, as in a damaged
+    /// file: the edits rely on neither happening.
+    pub fn read_back(mut self) -> Option<Self> {
+        self.users = UsersOfPoints::default();
+        for (id, line) in std::mem::take(&mut self.lines) {
+            self.insert_line(id, line);
+        }
+        for (id, face) in std::mem::take(&mut self.faces) {
+            self.insert_face(id, face);
+        }
+        for (id, block) in std::mem::take(&mut self.blocks) {
+            self.insert_block(id, block);
+        }
+        let last = [
+            self.vertices.keys().next_back().map(|id| id.0),
+            self.lines.keys().next_back().map(|id| id.0),
+            self.faces.keys().next_back().map(|id| id.0),
+            self.blocks.keys().next_back().map(|id| id.0),
+        ];
+        let last = last.into_iter().flatten().max().unwrap_or(0);
+        if last == u64::MAX {
+            return None;
+        }
+        self.reserve_raw_id(last);
+        self.names_only_its_own().then_some(self)
+    }
+
+    /// True if all that an element, a patch or a setting names is there, and every point is
+    /// somewhere.
+    fn names_only_its_own(&self) -> bool {
+        let has = |id: &VertexId| self.vertices.contains_key(id);
+        let users = &self.users;
+        let settings = &self.settings;
+        (self.vertices.values()).all(|vertex| vertex.world_position.is_finite())
+            && (users.lines.iter().map(|(point, _)| point))
+                .chain(users.faces.iter().map(|(point, _)| point))
+                .chain(users.blocks.iter().map(|(point, _)| point))
+                .all(has)
+            && (self.patches.iter()).all(|(name, patch)| {
+                *name == patch.name && patch.faces.iter().all(|id| self.faces.contains_key(id))
+            })
+            && settings.relations.iter().all(|relation| {
+                relation.edges.iter().all(|id| self.lines.contains_key(id))
+                    && relation.points.iter().all(has)
+            })
+            && settings.point_expressions.keys().all(has)
+            && (settings.cell_expressions.keys()).all(|id| self.blocks.contains_key(id))
     }
 
     /// The lines at `point`, in creation order.
@@ -418,74 +467,6 @@ impl BlockMeshModel {
             ElementKey::Patch(name) => self.patches.contains_key(name),
             ElementKey::Settings => true,
         }
-    }
-
-    /// Change flag of an element relative to the last export; `None` if it does not exist.
-    pub fn change_state(&self, key: &ElementKey) -> Option<ChangeState> {
-        self.contains(key).then(|| self.current_flag(key))
-    }
-
-    /// Baseline elements deleted since the last export (never drawn, but needed to know
-    /// that the exported file differs).
-    pub fn iter_removed_baseline(&self) -> impl Iterator<Item = &ElementKey> {
-        self.removed_baseline.iter()
-    }
-
-    /// True if anything differs from the last export.
-    pub fn has_unexported_changes(&self) -> bool {
-        !self.changes.is_empty() || !self.removed_baseline.is_empty()
-    }
-
-    /// Declares the current model as the exported baseline: clears all change flags.
-    ///
-    /// Not undoable; clear the undo history alongside it.
-    pub fn mark_exported(&mut self) {
-        self.changes.clear();
-        self.removed_baseline.clear();
-    }
-
-    pub(crate) fn current_flag(&self, key: &ElementKey) -> ChangeState {
-        self.changes
-            .get(key)
-            .copied()
-            .unwrap_or(ChangeState::Unchanged)
-    }
-
-    fn store_flag(&mut self, key: ElementKey, state: ChangeState) {
-        if state == ChangeState::Unchanged {
-            self.changes.remove(&key);
-        } else {
-            self.changes.insert(key, state);
-        }
-    }
-
-    /// Flags an element that was just added.
-    pub(crate) fn flag_added(&mut self, key: ElementKey, update: FlagUpdate) {
-        self.removed_baseline.remove(&key);
-        let state = match update {
-            FlagUpdate::Auto => ChangeState::Added,
-            FlagUpdate::Exact(state) => state,
-        };
-        self.store_flag(key, state);
-    }
-
-    /// Flags an element that was just modified.
-    pub(crate) fn flag_edited(&mut self, key: ElementKey, update: FlagUpdate) {
-        let state = match update {
-            FlagUpdate::Auto if self.current_flag(&key) == ChangeState::Added => ChangeState::Added,
-            FlagUpdate::Auto => ChangeState::Edited,
-            FlagUpdate::Exact(state) => state,
-        };
-        self.store_flag(key, state);
-    }
-
-    /// Drops the flag of a removed element and returns what it was, so undo can restore it.
-    pub(crate) fn flag_removed(&mut self, key: ElementKey) -> ChangeState {
-        let previous = self.changes.remove(&key).unwrap_or(ChangeState::Unchanged);
-        if previous != ChangeState::Added {
-            self.removed_baseline.insert(key);
-        }
-        previous
     }
 }
 

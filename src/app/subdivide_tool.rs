@@ -27,7 +27,7 @@ use crate::viewport::panes::PaneId;
 use crate::viewport::scene::{Hovered, SELECTION_COLOUR};
 use crate::viewport::screen_position;
 use diagnostics::Severity;
-use text_src::{Message, help, labels, report, status};
+use text_src::{Message, help, labels, report};
 
 /// Most cuts at once.
 const MAX_CUTS: u32 = 50;
@@ -74,15 +74,15 @@ fn fraction_along(a: egui::Pos2, b: egui::Pos2, p: egui::Pos2, snaps: bool) -> f
 impl ViewportApp {
     /// Mesh > Subdivide (`Ctrl+R`): switches the Subdivide tool on or off.
     pub(super) fn toggle_subdivide_tool(&mut self) {
-        if self.mouse_tool == MouseTool::Subdivide {
-            self.mouse_tool = MouseTool::Select;
+        if self.pick.mouse_tool == MouseTool::Subdivide {
+            self.pick.mouse_tool = MouseTool::Select;
             return;
         }
         self.leave_transform_tools();
-        self.box_drag = None;
+        self.pick.box_drag = None;
         self.subdivide.target = None;
         self.subdivide.is_dragging = false;
-        self.mouse_tool = MouseTool::Subdivide;
+        self.pick.mouse_tool = MouseTool::Subdivide;
     }
 
     /// The screen points of the edge from `a` to `b` in `pane`.
@@ -104,7 +104,7 @@ impl ViewportApp {
         response: &egui::Response,
         hovered: Option<&Hovered>,
     ) {
-        let camera = *self.panes.camera(pane);
+        let camera = *self.view.panes.camera(pane);
         let (pointer, snaps) = response
             .ctx
             .input(|i| (i.pointer.hover_pos(), i.modifiers.command));
@@ -160,7 +160,7 @@ impl ViewportApp {
         let subdivision = match result {
             Ok(subdivision) => subdivision,
             Err(problem) => {
-                self.notices.post(
+                self.messages.notices.post(
                     Severity::Warning,
                     Message::new(report::subdivide::NOT_SUBDIVIDED).with_text("problem", problem),
                 );
@@ -170,17 +170,9 @@ impl ViewportApp {
         let mut selection = Selection::default();
         let points: Vec<Vec<VertexId>> = subdivision.new_points.iter().map(|p| vec![*p]).collect();
         selection.replace_all(ElementKind::Point, &points);
-        let is_done = if self.has_step_tree {
-            self.take_subdivision((a, b), cuts, fraction)
-        } else {
-            self.apply_edit_selecting(
-                Message::new(status::step::SUBDIVIDE),
-                subdivision.commands,
-                selection,
-            )
-        };
+        let is_done = self.take_subdivision((a, b), cuts, fraction);
         if is_done {
-            self.notices.post(
+            self.messages.notices.post(
                 Severity::Note,
                 Message::new(report::subdivide::SUBDIVIDED)
                     .with_text(
@@ -202,7 +194,7 @@ impl ViewportApp {
         camera: &CameraState,
         rect: egui::Rect,
     ) {
-        if self.mouse_tool != MouseTool::Subdivide {
+        if self.pick.mouse_tool != MouseTool::Subdivide {
             return;
         }
         let (Some(((a, b), fraction)), Some(document)) = (self.subdivide.target, &self.document)
@@ -236,7 +228,7 @@ impl ViewportApp {
                 Err(text) => problem = Some(text),
             }
         }
-        if let Some(pointer) = self.pointer_in_pane.map(|(_, p)| p) {
+        if let Some(pointer) = self.view.pointer.map(|(_, p)| p) {
             let text = match problem {
                 Some(problem) => problem.resolve(),
                 None if cuts == 1 => text_src::numbers::decimals(fraction, 2),
@@ -259,10 +251,11 @@ impl ViewportApp {
         ctx: &egui::Context,
         dock: Option<&mut egui::Ui>,
     ) {
-        if self.mouse_tool != MouseTool::Subdivide {
+        if self.pick.mouse_tool != MouseTool::Subdivide {
             return;
         }
         let picked: Vec<Vec<VertexId>> = self
+            .pick
             .selection
             .explicit(ElementKind::Line)
             .iter()
@@ -276,53 +269,49 @@ impl ViewportApp {
         let tool = &mut self.subdivide;
         // A tool's options close with the tool: their close button leaves it.
         let mut is_open = true;
-        super::side_panel::dialog_frame(
-            ctx,
-            dock,
+        super::side_panel::Dialog::new(
+            "subdivide_window",
             text_src::label(labels::tools::SUBDIVIDE),
-            egui::Id::new("subdivide_window"),
-            &mut is_open,
-            egui::Align2::RIGHT_BOTTOM,
-            |ui| {
-                crate::ui::help::window_area(ui, text_src::help::subdivide::WINDOW);
-                ui.label(
-                    egui::RichText::new(text_src::label(labels::subdivide::POINT_AT_EDGE_OF_BLOCK))
-                        .small()
-                        .weak(),
-                );
-                ui.horizontal(|ui| {
-                    ui.label(text_src::label(labels::subdivide::CUTS));
-                    ui.add(NumberField::new(&mut tool.cuts).range(1..=MAX_CUTS));
-                    if tool.cuts > 1 {
-                        ui.label(
-                            egui::RichText::new(text_src::label(labels::subdivide::EVENLY_SPREAD))
-                                .small()
-                                .weak(),
-                        );
-                    }
-                });
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label(text_src::label(labels::subdivide::PICKED_EDGE_AT));
-                    ui.add_enabled(
-                        tool.cuts == 1,
-                        NumberField::new(&mut tool.typed_fraction)
-                            .range(MIN_CUT_FRACTION..=1.0 - MIN_CUT_FRACTION)
-                            .speed(0.01)
-                            .max_decimals(3),
+            text_src::help::subdivide::WINDOW,
+        )
+        .show(ctx, dock, &mut is_open, |ui| {
+            ui.label(
+                egui::RichText::new(text_src::label(labels::subdivide::POINT_AT_EDGE_OF_BLOCK))
+                    .small()
+                    .weak(),
+            );
+            ui.horizontal(|ui| {
+                ui.label(text_src::label(labels::subdivide::CUTS));
+                ui.add(NumberField::new(&mut tool.cuts).range(1..=MAX_CUTS));
+                if tool.cuts > 1 {
+                    ui.label(
+                        egui::RichText::new(text_src::label(labels::subdivide::EVENLY_SPREAD))
+                            .small()
+                            .weak(),
                     );
-                    cut_picked = ui
-                        .add_enabled(
-                            picked_edge.is_some(),
-                            egui::Button::new(text_src::label(labels::subdivide::CUT)),
-                        )
-                        .disabled_help(help::subdivide::CUT_NEEDS_EDGE)
-                        .clicked();
-                });
-            },
-        );
+                }
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label(text_src::label(labels::subdivide::PICKED_EDGE_AT));
+                ui.add_enabled(
+                    tool.cuts == 1,
+                    NumberField::new(&mut tool.typed_fraction)
+                        .range(MIN_CUT_FRACTION..=1.0 - MIN_CUT_FRACTION)
+                        .speed(0.01)
+                        .max_decimals(3),
+                );
+                cut_picked = ui
+                    .add_enabled(
+                        picked_edge.is_some(),
+                        egui::Button::new(text_src::label(labels::subdivide::CUT)),
+                    )
+                    .disabled_help(help::subdivide::CUT_NEEDS_EDGE)
+                    .clicked();
+            });
+        });
         if !is_open {
-            self.mouse_tool = MouseTool::Select;
+            self.pick.mouse_tool = MouseTool::Select;
             return;
         }
         if cut_picked && let Some((a, b)) = picked_edge {
@@ -339,7 +328,7 @@ impl ViewportApp {
         };
         let ids = self.picked_block_ids();
         let [first, second] = ids.as_slice() else {
-            self.notices.post(
+            self.messages.notices.post(
                 Severity::Note,
                 Message::new(report::subdivide::PICK_TWO_BLOCKS).with_text(
                     "blocks",
@@ -352,7 +341,7 @@ impl ViewportApp {
         let joining = match commands_to_join_blocks(model, *first, *second) {
             Ok(joining) => joining,
             Err(problem) => {
-                self.notices.post(
+                self.messages.notices.post(
                     Severity::Warning,
                     Message::new(report::subdivide::NOT_JOINED).with_text("problem", problem),
                 );
@@ -363,15 +352,9 @@ impl ViewportApp {
         let mut selection = Selection::default();
         selection.replace_all(ElementKind::Block, &keys);
         let n_pairs = joining.blocks.len();
-        let is_done = if self.has_step_tree {
+        let is_done = {
             let blocks = [*first, *second];
             self.take_step(StepAction::Build(Box::new(Build::Join { blocks })))
-        } else {
-            self.apply_edit_selecting(
-                Message::new(status::step::JOIN_BLOCKS),
-                joining.commands,
-                selection,
-            )
         };
         if is_done {
             let message = if n_pairs == 1 {
@@ -384,7 +367,7 @@ impl ViewportApp {
                     )
                     .with("n_pairs", n_pairs)
             };
-            self.notices.post(Severity::Note, message);
+            self.messages.notices.post(Severity::Note, message);
         }
     }
 }

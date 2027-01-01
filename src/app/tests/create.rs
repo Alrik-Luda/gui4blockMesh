@@ -3,7 +3,9 @@
 
 use super::*;
 use crate::app::block_window::DirectionGrading;
-use text_src::{Message, status};
+use crate::input::shortcuts::InputAction;
+use crate::selection::ElementKind;
+use text_src::Message;
 
 #[test]
 fn alt_v_puts_a_vertex_under_the_cursor_on_the_edit_plane_and_one_undo_takes_it_back() {
@@ -15,7 +17,8 @@ fn alt_v_puts_a_vertex_under_the_cursor_on_the_edit_plane_and_one_undo_takes_it_
     assert_eq!(element_counts(&app), (n_points + 1, n_lines, n_faces));
     let (id, position) = newest_point(&app);
     assert_eq!(
-        app.selection
+        app.pick
+            .selection
             .explicit(ElementKind::Point)
             .iter()
             .cloned()
@@ -27,21 +30,26 @@ fn alt_v_puts_a_vertex_under_the_cursor_on_the_edit_plane_and_one_undo_takes_it_
         (screen_of(&app, position) - at).length() < 0.5,
         "under the cursor"
     );
-    let camera = app.panes.main();
+    let camera = app.view.panes.main();
     let depth = |p: DVec3| camera.world_to_view(p).z;
     assert!(
         (depth(position) - depth(camera.world_target)).abs() < 1e-9 * camera.distance,
         "on the plane facing the camera through its focus point"
     );
     assert_eq!(
-        app.history.labels().last().map(Message::resolve).as_deref(),
+        app.history
+            .edits
+            .labels()
+            .last()
+            .map(Message::resolve)
+            .as_deref(),
         Some("Create vertex")
     );
     assert!(app.is_modified());
     tap_and_wait(&ctx, &mut app, 20, egui::Key::Z, egui::Modifiers::COMMAND);
     assert_eq!(element_counts(&app), (n_points, n_lines, n_faces));
     assert!(
-        app.selection.is_empty(),
+        app.pick.selection.is_empty(),
         "the selection from before comes back"
     );
 }
@@ -56,8 +64,8 @@ fn new_geometry_goes_to_the_selection_and_an_edge_from_one_vertex_follows_the_cu
     let (stacked, position) = newest_point(&app);
     assert_ne!(stacked, first);
     assert_eq!(position, start, "on the selected vertex, stacked");
-    assert_eq!(app.mouse_tool, MouseTool::Move, "the tool stays");
-    assert!(app.selection.contains(stacked) && !app.selection.contains(first));
+    assert_eq!(app.pick.mouse_tool, MouseTool::Move, "the tool stays");
+    assert!(app.pick.selection.contains(stacked) && !app.pick.selection.contains(first));
 
     app.select_explicitly(ElementKind::Point, &[vec![first]]);
     press_with_cursor_at(&ctx, &mut app, 30, away, egui::Key::E, egui::Modifiers::ALT);
@@ -67,14 +75,14 @@ fn new_geometry_goes_to_the_selection_and_an_edge_from_one_vertex_follows_the_cu
     let model = &app.document().unwrap().model;
     assert!(model.find_line_between(first, end).is_some());
     assert!((screen_of(&app, end_position) - away).length() < 0.5);
-    let camera = app.panes.main();
+    let camera = app.view.panes.main();
     assert!(
         (camera.world_to_view(end_position).z - camera.world_to_view(start).z).abs()
             < 1e-9 * camera.distance,
         "on the plane through the vertex"
     );
-    assert_eq!(app.selection.explicit(ElementKind::Line).len(), 1);
-    assert_eq!(app.active_kind, ElementKind::Line, "auto mode follows");
+    assert_eq!(app.pick.selection.explicit(ElementKind::Line).len(), 1);
+    assert_eq!(app.pick.active_kind, ElementKind::Line, "auto mode follows");
 
     press_with_cursor_at(&ctx, &mut app, 40, away, egui::Key::E, egui::Modifiers::ALT);
     assert_eq!(element_counts(&app).1, n_lines + 1, "joined already");
@@ -93,6 +101,7 @@ fn alt_f_without_a_selection_makes_a_loose_axis_aligned_square_under_the_cursor(
         (n_points + 4, n_lines + 4, n_faces + 1)
     );
     let picked: Vec<Vec<mesh_model::VertexId>> = app
+        .pick
         .selection
         .explicit(ElementKind::Face)
         .iter()
@@ -101,7 +110,7 @@ fn alt_f_without_a_selection_makes_a_loose_axis_aligned_square_under_the_cursor(
     assert_eq!(picked.len(), 1, "the new face is selected");
     let loose = app.scene.faces_with_role(&FaceRole::Loose);
     assert_eq!(loose, picked, "no block uses it");
-    let rows = app.scene.legend_rows(&app.view_options);
+    let rows = app.scene.legend_rows(&app.view.options);
     assert!(rows.iter().any(|r| r.label == "Loose"));
     assert!(rows.iter().all(|r| r.label != "No patch"));
     let corners: Vec<DVec3> = picked[0].iter().map(|id| position_of(&app, *id)).collect();
@@ -132,7 +141,8 @@ fn alt_f_without_a_selection_makes_a_loose_axis_aligned_square_under_the_cursor(
     );
     assert!(app.notice_text().unwrap().contains("exists already"));
     assert!(
-        app.selection
+        app.pick
+            .selection
             .explicit(ElementKind::Face)
             .contains(&crate::selection::element_key(&block_face)),
         "it is selected instead"
@@ -144,10 +154,10 @@ fn without_the_cursor_in_the_viewport_new_geometry_goes_to_the_focus_point() {
     let ctx = egui::Context::default();
     let mut app = app_with_open_fixture(&ctx);
     run_frame_with(&ctx, &mut app, 10, vec![egui::Event::PointerGone]);
-    assert!(app.pointer_in_pane.is_none());
+    assert!(app.view.pointer.is_none());
     app.handle_action(InputAction::CreateVertex, &ctx);
     let (_, position) = newest_point(&app);
-    let focus = app.panes.main().world_target;
+    let focus = app.view.panes.main().world_target;
     assert!(position.distance(focus) < 1e-12 * (1.0 + focus.length()));
 }
 
@@ -168,13 +178,13 @@ fn alt_b_without_a_selection_makes_a_box_in_the_default_patch_and_opens_its_cell
         (id, block.clone())
     };
     assert_eq!(block.cells, [10, 10, 10]);
+    assert!(made_by_open_step(&app).0.contains(&id), "its step is open");
+    assert_eq!(app.pick.selection.explicit(ElementKind::Block).len(), 1);
     assert_eq!(
-        app.block_window.as_ref().map(|w| w.block),
-        Some(id),
-        "the block editor opens on it"
+        app.pick.mouse_tool,
+        MouseTool::Select,
+        "B alone is box select"
     );
-    assert_eq!(app.selection.explicit(ElementKind::Block).len(), 1);
-    assert_eq!(app.mouse_tool, MouseTool::Select, "B alone is box select");
     let default_faces = app.scene.faces_with_role(&FaceRole::DefaultPatch);
     assert_eq!(default_faces.len(), 6, "its faces go to the default patch");
     let corners: Vec<DVec3> = block
@@ -191,8 +201,8 @@ fn alt_b_without_a_selection_makes_a_box_in_the_default_patch_and_opens_its_cell
     assert_eq!(element_counts(&app), (n_points, n_lines, n_faces));
     run_frame_with(&ctx, &mut app, 30, Vec::new());
     assert!(
-        app.block_window.is_none(),
-        "it closes when its block is gone"
+        app.step_tree.open.is_none(),
+        "the dialog closes when its step is gone"
     );
 }
 
@@ -205,10 +215,10 @@ fn a_box_on_a_face_inherits_its_counts_and_takes_the_shared_face_out_of_its_patc
         (id, block.clone())
     };
     old.cells = [4, 5, 6];
-    assert!(app.apply_edit(
-        Message::new(status::step::EDIT_BLOCK),
-        vec![mesh_model::ModelCommand::set_block(old_id, old.clone())]
-    ));
+    change_file(
+        &mut app,
+        vec![mesh_model::ModelCommand::set_block(old_id, old.clone())],
+    );
     let mm = 1e-3;
     let top_corners = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
     let top = points_at(
@@ -234,7 +244,7 @@ fn a_box_on_a_face_inherits_its_counts_and_takes_the_shared_face_out_of_its_patc
         &raised,
         mesh_model::FaceKind::Plain,
     ));
-    assert!(app.apply_edit(Message::new(status::step::CREATE_FACE), commands));
+    change_file(&mut app, commands);
     app.select_explicitly(ElementKind::Face, &[top.clone(), raised.clone()]);
     app.handle_action(InputAction::CreateBlock, &ctx);
     assert_eq!(n_blocks(&app), 2);
@@ -252,16 +262,17 @@ fn a_box_on_a_face_inherits_its_counts_and_takes_the_shared_face_out_of_its_patc
         5,
         "the shared face is internal now"
     );
-    assert_eq!(app.block_window.as_ref().unwrap().block, new_id);
+    assert!(made_by_open_step(&app).0.contains(&new_id));
 
     let along_x = (0..3)
         .find(|d| new_block.cells[*d] == 4)
         .expect("one direction runs along x");
     let mut wanted = new_block.cells;
     wanted[along_x] = 7;
-    app.block_window.as_mut().unwrap().counts = wanted;
+    app.open_block_window();
+    app.windows.block.as_mut().unwrap().counts = wanted;
     app.apply_block_window();
-    assert!(app.block_window.is_none());
+    assert!(app.windows.block.is_none());
     let model = &app.document().unwrap().model;
     assert_eq!(
         model.block(old_id).unwrap().cells,
@@ -271,7 +282,12 @@ fn a_box_on_a_face_inherits_its_counts_and_takes_the_shared_face_out_of_its_patc
     assert_eq!(model.block(new_id).unwrap().cells[along_x], 7);
     assert!(app.notice_text().unwrap().contains("1 block sharing edges"));
     assert_eq!(
-        app.history.labels().last().map(Message::resolve).as_deref(),
+        app.history
+            .edits
+            .labels()
+            .last()
+            .map(Message::resolve)
+            .as_deref(),
         Some("Edit block")
     );
 }
@@ -291,7 +307,7 @@ fn eight_corners_of_an_existing_block_select_it_and_a_lone_face_gives_a_note() {
     app.handle_action(InputAction::CreateBlock, &ctx);
     assert_eq!(n_blocks(&app), 1);
     assert!(app.notice_text().unwrap().contains("exists already"));
-    assert_eq!(app.selection.explicit(ElementKind::Block).len(), 1);
+    assert_eq!(app.pick.selection.explicit(ElementKind::Block).len(), 1);
 
     let face = app.scene.elements_of(ElementKind::Face)[0].clone();
     app.select_explicitly(ElementKind::Face, &[face]);
@@ -359,7 +375,7 @@ fn joining_automatically_turns_a_closed_loop_into_a_face_and_a_closed_shell_into
         n_faces + 1,
         "the triangle is joined"
     );
-    assert_eq!(app.selection.explicit(ElementKind::Face).len(), 1);
+    assert_eq!(app.pick.selection.explicit(ElementKind::Face).len(), 1);
     assert!(
         app.notice_text()
             .unwrap()
@@ -410,14 +426,13 @@ fn joining_automatically_turns_a_closed_loop_into_a_face_and_a_closed_shell_into
         }
         commands.extend(face_commands);
     }
-    assert!(app.apply_edit(crate::editing::test_step("Five faces"), commands));
+    change_file(&mut app, commands);
     assert_eq!(n_blocks(&app), 1);
     let last: Vec<Vec<mesh_model::VertexId>> = loops[5].iter().map(|v| vec![*v]).collect();
     app.select_explicitly(ElementKind::Point, &last);
     app.handle_action(InputAction::CreateFace, &ctx);
     assert_eq!(n_blocks(&app), 2, "the sixth face closes the shell");
-    assert!(app.block_window.is_some());
-    assert_eq!(app.selection.explicit(ElementKind::Block).len(), 1);
+    assert_eq!(app.pick.selection.explicit(ElementKind::Block).len(), 1);
     tap_and_wait(&ctx, &mut app, 60, egui::Key::Z, egui::Modifiers::COMMAND);
     assert_eq!(n_blocks(&app), 1, "one undo takes the face and the block");
 }
@@ -437,6 +452,7 @@ fn e_extrudes_the_picked_face_into_a_block_whose_outer_face_takes_its_patch() {
     press_with_cursor_at(&ctx, &mut app, 10, at, egui::Key::E, egui::Modifiers::NONE);
     assert_eq!(n_blocks(&app), 2);
     let outer: Vec<Vec<mesh_model::VertexId>> = app
+        .pick
         .selection
         .explicit(ElementKind::Face)
         .iter()
@@ -451,19 +467,36 @@ fn e_extrudes_the_picked_face_into_a_block_whose_outer_face_takes_its_patch() {
     assert_eq!(all.faces.len(), 6);
     let heights: Vec<f64> = outer[0].iter().map(|v| position_of(&app, *v).z).collect();
     assert!(heights.iter().all(|z| *z > 10.0 * mm && *z == heights[0]));
-    assert!(app.extrude_window.is_some(), "the Extrude dialog opens");
+    assert_eq!(made_by_open_step(&app).0.len(), 1, "its step is open");
     assert_eq!(
-        app.history.labels().last().map(Message::resolve).as_deref(),
+        app.history
+            .edits
+            .labels()
+            .last()
+            .map(Message::resolve)
+            .as_deref(),
         Some("Extrude faces")
     );
     tap_and_wait(&ctx, &mut app, 20, egui::Key::Z, egui::Modifiers::COMMAND);
     assert_eq!(n_blocks(&app), 1);
     assert!(
-        app.selection
+        app.pick
+            .selection
             .explicit(ElementKind::Face)
             .contains(&crate::selection::element_key(&top)),
         "the picked face is selected again"
     );
+}
+
+/// The blocks the open step made, and their corners.
+fn made_by_open_step(
+    app: &ViewportApp,
+) -> (Vec<mesh_model::BlockId>, Vec<[mesh_model::VertexId; 8]>) {
+    let index = app.step_tree.open.expect("a step is open");
+    let made = &app.history.edits.steps().steps()[index].made.blocks;
+    let model = &app.document().unwrap().model;
+    let corners = made.values().map(|id| model.block(*id).unwrap().vertices);
+    (made.values().copied().collect(), corners.collect())
 }
 
 /// The shared-edge problems the OpenFOAM 14 checks find in the app's model.
@@ -495,10 +528,10 @@ fn a_block_extruded_from_a_graded_one_takes_its_grading_and_a_new_ratio_carries_
         mesh_model::GradingEntry::Single(3.0),
         mesh_model::GradingEntry::Single(0.5),
     ]);
-    assert!(app.apply_edit(
-        Message::new(status::step::EDIT_BLOCK),
-        vec![mesh_model::ModelCommand::set_block(old_id, old.clone())]
-    ));
+    change_file(
+        &mut app,
+        vec![mesh_model::ModelCommand::set_block(old_id, old.clone())],
+    );
     let mm = 1e-3;
     let top = points_at(
         &app,
@@ -515,14 +548,11 @@ fn a_block_extruded_from_a_graded_one_takes_its_grading_and_a_new_ratio_carries_
         "the new block takes the grading of the shared edges"
     );
 
-    let first = app
-        .extrude_window
-        .as_ref()
-        .expect("the Extrude dialog")
-        .blocks[0];
+    let first = made_by_open_step(&app).1[0];
     app.open_block_window_on(first);
     let window = app
-        .block_window
+        .windows
+        .block
         .clone()
         .expect("the window opens on the new block");
     let new_block = app
@@ -552,9 +582,9 @@ fn a_block_extruded_from_a_graded_one_takes_its_grading_and_a_new_ratio_carries_
         (ratio - 2.0).abs() < 1e-9 || (ratio - 0.5).abs() < 1e-9,
         "the ratio along x is the old block's, turned if it runs the other way: {ratio}"
     );
-    app.block_window.as_mut().unwrap().gradings[along_x] = DirectionGrading::Ratio(ratio * 2.0);
+    app.windows.block.as_mut().unwrap().gradings[along_x] = DirectionGrading::Ratio(ratio * 2.0);
     app.apply_block_window();
-    assert!(app.block_window.is_none());
+    assert!(app.windows.block.is_none());
     assert_eq!(shared_edge_problems(&app), Vec::<String>::new());
     let model = &app.document().unwrap().model;
     let old_x = &model.block(old_id).unwrap().grading.edge_entries()[0];
@@ -583,16 +613,16 @@ fn a_direction_graded_edge_by_edge_opens_edge_by_edge_and_is_kept_until_given_on
     let mut entries = block.grading.edge_entries();
     entries[1] = mesh_model::GradingEntry::Single(3.0);
     block.grading = mesh_model::Grading::from_edge_entries(entries);
-    assert!(app.apply_edit(
-        Message::new(status::step::EDIT_BLOCK),
-        vec![mesh_model::ModelCommand::set_block(id, block.clone())]
-    ));
+    change_file(
+        &mut app,
+        vec![mesh_model::ModelCommand::set_block(id, block.clone())],
+    );
     app.select_explicitly(
         ElementKind::Block,
         &[crate::selection::element_key(&block.vertices)],
     );
     app.handle_action(InputAction::EditBlock, &ctx);
-    let window = app.block_window.clone().expect("one block selected");
+    let window = app.windows.block.clone().expect("one block selected");
     assert_eq!(
         window.gradings[0],
         DirectionGrading::EdgeByEdge,
@@ -600,7 +630,7 @@ fn a_direction_graded_edge_by_edge_opens_edge_by_edge_and_is_kept_until_given_on
     );
     assert_eq!(window.gradings[1], DirectionGrading::Ratio(1.0));
 
-    app.block_window.as_mut().unwrap().counts[1] += 1;
+    app.windows.block.as_mut().unwrap().counts[1] += 1;
     app.apply_block_window();
     let kept = app
         .document()
@@ -616,7 +646,7 @@ fn a_direction_graded_edge_by_edge_opens_edge_by_edge_and_is_kept_until_given_on
     );
 
     app.handle_action(InputAction::EditBlock, &ctx);
-    let window = app.block_window.as_mut().unwrap();
+    let window = app.windows.block.as_mut().unwrap();
     assert!(window.is_edge_grading, "it opens edge by edge");
     window.set_edge_grading(false);
     assert_eq!(window.gradings[0], DirectionGrading::EdgeByEdge);
@@ -652,13 +682,9 @@ fn segments_refining_one_wall_carry_over_reversed_where_a_neighbour_runs_the_oth
     let at = free_spot(&app);
     press_with_cursor_at(&ctx, &mut app, 10, at, egui::Key::E, egui::Modifiers::NONE);
     assert_eq!(n_blocks(&app), 2);
-    let first = app
-        .extrude_window
-        .as_ref()
-        .expect("the Extrude dialog")
-        .blocks[0];
+    let first = made_by_open_step(&app).1[0];
     app.open_block_window_on(first);
-    let new_id = app.block_window.as_ref().unwrap().block;
+    let new_id = app.windows.block.as_ref().unwrap().block;
 
     let old = app.document().unwrap().model.block(old_id).unwrap().clone();
     app.select_explicitly(
@@ -672,12 +698,12 @@ fn segments_refining_one_wall_carry_over_reversed_where_a_neighbour_runs_the_oth
     let mesh_model::GradingEntry::Multi(segments) = walls.clone() else {
         unreachable!("a wall layout is in segments");
     };
-    let window = app.block_window.as_mut().unwrap();
+    let window = app.windows.block.as_mut().unwrap();
     assert_eq!(window.block, old_id);
     window.counts[0] = 20;
     window.gradings[0] = DirectionGrading::Segments(segments);
     app.apply_block_window();
-    assert!(app.block_window.is_none(), "applied");
+    assert!(app.windows.block.is_none(), "applied");
     assert_eq!(shared_edge_problems(&app), Vec::<String>::new());
     assert!(app.notice_text().unwrap().contains("x1 2 segments"));
 
@@ -719,71 +745,6 @@ fn segments_refining_one_wall_carry_over_reversed_where_a_neighbour_runs_the_oth
 }
 
 #[test]
-fn the_extrude_dialog_types_the_depth_and_the_cells_along_the_extrusion() {
-    let ctx = egui::Context::default();
-    let mut app = app_with_open_fixture(&ctx);
-    let mm = 1e-3;
-    let top = points_at(
-        &app,
-        &[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]
-            .map(|(x, y)| DVec3::new(x * mm, y * mm, 10.0 * mm)),
-    );
-    app.select_explicitly(ElementKind::Face, std::slice::from_ref(&top));
-    let at = free_spot(&app);
-    press_with_cursor_at(&ctx, &mut app, 10, at, egui::Key::E, egui::Modifiers::NONE);
-    let extrusion = app
-        .extrude_window
-        .clone()
-        .expect("the Extrude dialog opens");
-    assert_eq!(extrusion.copies.len(), 4);
-    let first_depth =
-        crate::editing::extrude::current_depth(&app.document().unwrap().model, &extrusion.copies)
-            .unwrap();
-    assert!(
-        (extrusion.typed * mm - first_depth).abs() < 1e-15,
-        "shown in mm"
-    );
-    let heights = |app: &ViewportApp| -> Vec<f64> {
-        extrusion
-            .copies
-            .iter()
-            .map(|c| position_of(app, c.copy).z / mm)
-            .collect()
-    };
-    let all_at = |heights: Vec<f64>, z: f64| heights.iter().all(|h| (h - z).abs() < 1e-9);
-
-    app.set_extrusion_depth(25.0 * mm);
-    assert!(all_at(heights(&app), 35.0));
-    assert_eq!(
-        app.history.labels().last().map(Message::resolve).as_deref(),
-        Some("Extrude depth")
-    );
-    app.set_extrusion_depth(5.0 * mm);
-    assert!(all_at(heights(&app), 15.0));
-    tap_and_wait(&ctx, &mut app, 300, egui::Key::Z, egui::Modifiers::COMMAND);
-    assert!(all_at(heights(&app), 35.0), "one step back");
-    run_frames_from(&ctx, &mut app, 400, 2);
-    let shown = app.extrude_window.as_ref().unwrap().typed;
-    assert!(
-        (shown - 25.0).abs() < 1e-9,
-        "the field follows the undo: {shown}"
-    );
-    // The cells along the extrusion.
-    app.set_extrusion_cells(7);
-    let model = &app.document().unwrap().model;
-    let block = model
-        .iter_blocks()
-        .find(|(_, b)| b.vertices == extrusion.blocks[0])
-        .unwrap()
-        .1;
-    assert!(block.cells.contains(&7), "{:?}", block.cells);
-    // Another pick closes the dialog.
-    app.selection.clear();
-    run_frames_from(&ctx, &mut app, 500, 2);
-    assert!(app.extrude_window.is_none());
-}
-
-#[test]
 fn delete_removes_a_picked_block_completely_and_one_undo_brings_it_back() {
     let ctx = egui::Context::default();
     let mut app = app_with_open_fixture(&ctx);
@@ -798,7 +759,7 @@ fn delete_removes_a_picked_block_completely_and_one_undo_brings_it_back() {
     );
     assert_eq!(n_blocks(&app), 0);
     assert_eq!(element_counts(&app), (0, 0, 0));
-    assert!(app.selection.is_empty());
+    assert!(app.pick.selection.is_empty());
     assert!(
         app.document()
             .unwrap()
@@ -814,7 +775,7 @@ fn delete_removes_a_picked_block_completely_and_one_undo_brings_it_back() {
     );
     tap_and_wait(&ctx, &mut app, 20, egui::Key::Z, egui::Modifiers::COMMAND);
     assert_eq!(element_counts(&app), counts);
-    assert_eq!(app.selection.explicit(ElementKind::Block).len(), 1);
+    assert_eq!(app.pick.selection.explicit(ElementKind::Block).len(), 1);
 }
 
 #[test]
@@ -842,10 +803,10 @@ fn a_pointer_lost_inside_the_view_still_places_where_it_was_but_not_once_it_is_e
     let mut app = app_with_open_fixture(&ctx);
     let at = free_spot(&app);
     run_frame_with(&ctx, &mut app, 10, vec![egui::Event::PointerMoved(at)]);
-    assert!(app.pointer_in_pane.is_some());
+    assert!(app.view.pointer.is_some());
     // egui loses the pointer (as seen on Windows): the place in the view is kept.
     run_frame_with(&ctx, &mut app, 11, vec![egui::Event::PointerGone]);
-    assert!(app.pointer_in_pane.is_none());
+    assert!(app.view.pointer.is_none());
     app.handle_action(InputAction::CreateVertex, &ctx);
     let (_, position) = newest_point(&app);
     assert!(
@@ -853,7 +814,7 @@ fn a_pointer_lost_inside_the_view_still_places_where_it_was_but_not_once_it_is_e
         "under where the cursor was"
     );
     // Over the menu bar the pointer is known to be elsewhere: the focus point again.
-    app.selection.clear();
+    app.pick.selection.clear();
     run_frame_with(
         &ctx,
         &mut app,
@@ -863,6 +824,6 @@ fn a_pointer_lost_inside_the_view_still_places_where_it_was_but_not_once_it_is_e
     run_frame_with(&ctx, &mut app, 13, vec![]);
     app.handle_action(InputAction::CreateVertex, &ctx);
     let (_, position) = newest_point(&app);
-    let focus = app.panes.main().world_target;
+    let focus = app.view.panes.main().world_target;
     assert!(position.distance(focus) < 1e-12 * (1.0 + focus.length()));
 }

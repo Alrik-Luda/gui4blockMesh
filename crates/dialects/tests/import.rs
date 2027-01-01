@@ -87,7 +87,6 @@ fn the_master_fixture_imports_without_errors() {
     assert_eq!(out.model.iter_vertices().count(), 98);
     assert_eq!(out.model.iter_blocks().count(), 13);
     assert_eq!(out.model.iter_patches().count(), 12);
-    assert!(!out.model.has_unexported_changes());
     for (id, _) in out.model.iter_blocks() {
         assert_eq!(out.model.block_state(id), Some(ElementState::Closed));
     }

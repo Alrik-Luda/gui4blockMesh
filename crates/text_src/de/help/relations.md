@@ -116,9 +116,10 @@ ersten. Wählen Sie nur Flächen; die erste bleibt. Ein Verhältnis beginnt bei 
 Modell misst, und wird in der Liste gesetzt. Der Flächeninhalt ist der, den blockMesh
 vernetzt: die zwischen den Kanten der Fläche aufgespannte Oberfläche, gekrümmte Kanten
 eingeschlossen. Nur der Flächeninhalt wird gehalten, also dürfen die Seiten folgen; aber eine
-Fläche wird nie über die Grenzen auf der Seite Bearbeiten der
-[[help::preferences::WINDOW|Einstellungen]] hinaus umgeformt (anfangs ein Seitenverhältnis
-von 100:1, eine Ecke von 10°). Eine Bearbeitung, die mehr bräuchte, wird mit Nennung der
+Fläche wird nie über die Grenzen der Beziehung hinaus umgeformt (anfangs ein Seitenverhältnis
+von 100:1, eine Ecke von 10°). Der Dialog zu ihrem Schritt im Schrittbaum ändert sie; die Seite
+Bearbeiten der [[help::preferences::WINDOW|Einstellungen]] hat die, mit denen eine neue Beziehung
+beginnt. Eine Bearbeitung, die mehr bräuchte, wird mit Nennung der
 Fläche und der Grenze abgelehnt und kann die Flächeninhaltsbeziehung wie jeden anderen
 Widerspruch aufheben.
 
@@ -128,12 +129,13 @@ noch drehen dürfen, dann klicken Sie "Wie angehakt sperren" am Ende dieser Zeil
 Kästchen ist gesperrt, also drehen sich die Elemente ohne angehaktes "dreht um"-Kästchen gar
 nicht. [[help::command::mesh::LOCK]] sperrt in jede Richtung auf einmal, und
 [[help::command::mesh::UNLOCK]] nimmt die Sperren weg. Eine [[help::glossary::LOCK|Sperre]]
-hält auch gegen Ihre eigenen Bearbeitungen und wird nie aufgehoben.
+hält auch gegen Ihre eigenen Bearbeitungen und wird nie aufgehoben: Nur Gesperrtes zu
+verschieben ergibt keinen Schritt.
 
 **Verankern.** Ein [[help::glossary::ANCHOR|verankerter]] Punkt ist einer, den keine
 Beziehung bewegt, Sie aber schon. "Punkte verankern" verankert die gewählten Punkte, und
 "Anker lösen" gibt sie frei. Punkte, die Sie eingeben oder fangen, werden beim Platzieren
-verankert, solange die Seite Bearbeiten der [[help::preferences::WINDOW|Einstellungen]] das
+verankert, auch mit `Enter` auf einer Koordinate, die ein Punkt schon hat, solange die Seite Bearbeiten der [[help::preferences::WINDOW|Einstellungen]] das
 sagt, was sie anfangs tut.
 
 **Die Liste** zeigt jede Beziehung und Sperre, ob sie erfüllt ist und wie frei ihre Folgenden

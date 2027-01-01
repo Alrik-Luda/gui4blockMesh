@@ -23,12 +23,13 @@ pub use grading_checks::{CELL_SIZE_JUMP_FACTOR, STEEP_GRADING_FACTOR, steepest_s
 mod read;
 mod shared_edges;
 mod write;
+pub use write::patches_in_write_order;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use mesh_model::{
-    BlockId, BlockMeshModel, FaceKind, HEX_EDGE_CORNERS, HEX_FACE_CORNERS, LineShape, Scaling,
-    VertexId, hex_face_loops, is_same_loop,
+    BlockId, BlockMeshModel, FaceId, HEX_EDGE_CORNERS, HEX_FACE_CORNERS, LineId, LineShape,
+    Scaling, VertexId, hex_face_loops, is_same_loop,
 };
 
 use crate::{
@@ -60,7 +61,9 @@ pub(crate) struct WritableBlock {
 }
 
 /// The start of every comment that keeps loose geometry in a written dictionary: the
-/// heading, `// gui4blockMesh loose-edge (3 7)` and `// gui4blockMesh loose-face (3 7 8 9)`.
+/// heading, `// gui4blockMesh loose-edge (3 7)` and `// gui4blockMesh loose-face (3 7 8 9)`,
+/// or for a curved edge and a projected face what the lists `edges` and `faces` would say:
+/// `loose-edge arc 3 7 (0.5 1 0)`, `loose-face project (3 7 8 9) sphere`.
 pub(crate) const LOOSE_GEOMETRY_MARKER: &str = PROGRAM_COMMENT;
 
 /// The start of every comment gui4blockMesh writes for itself; blockMesh ignores them and the
@@ -70,11 +73,11 @@ pub const PROGRAM_COMMENT: &str = "// gui4blockMesh";
 /// Edges and faces that no written block uses, which a dictionary can keep only as comments.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LooseGeometry {
-    /// Straight lines that are no edge of a written block and no side of a loose face, as
-    /// their two ends.
-    pub(crate) edges: Vec<(VertexId, VertexId)>,
-    /// Plain faces that no written block uses, as loops.
-    pub(crate) faces: Vec<Vec<VertexId>>,
+    /// Lines that are no edge of a written block; straight sides of loose faces are left out,
+    /// as they come with the face.
+    pub(crate) edges: Vec<LineId>,
+    /// Faces that no written block uses.
+    pub(crate) faces: Vec<FaceId>,
 }
 
 /// Everything decided before a single character is written.
@@ -184,46 +187,54 @@ impl ExportPlan {
         })
     }
 
-    /// The loose geometry of `model` under this plan: plain faces of three or four labelled
-    /// points that no written block uses, and straight lines between labelled points that are
-    /// no edge of a written block and no side of one of those faces.
+    /// The edges of the written blocks by their points, the lower id first.
+    pub(crate) fn block_edges(&self, model: &BlockMeshModel) -> BTreeSet<(VertexId, VertexId)> {
+        let blocks = self.blocks.iter().filter_map(|b| model.block(b.id));
+        let edges =
+            blocks.flat_map(|b| HEX_EDGE_CORNERS.map(|corners| corners.map(|c| b.vertices[c])));
+        edges.map(|[a, b]| (a.min(b), a.max(b))).collect()
+    }
+
+    /// The loose geometry of `model` under this plan: faces of three or four labelled points
+    /// that no written block uses, and lines between labelled points that are no edge of a
+    /// written block; not the straight sides of those faces. In the order of their points, not
+    /// of their ids, which change when the file is read again.
     pub(crate) fn loose_geometry(&self, model: &BlockMeshModel) -> LooseGeometry {
-        let faces: Vec<Vec<VertexId>> = model
-            .iter_faces()
-            .filter(|(_, face)| {
-                matches!(face.kind, FaceKind::Plain)
-                    && (3..=4).contains(&face.vertices.len())
-                    && self.is_loop_writable(&face.vertices)
-                    && self.count_blocks_using_loop(&face.vertices) == 0
+        let mut faces: Vec<(FaceId, &Vec<VertexId>)> = (model.iter_faces())
+            .map(|(id, face)| (id, &face.vertices))
+            .filter(|(_, points)| {
+                (3..=4).contains(&points.len())
+                    && self.is_loop_writable(points)
+                    && self.count_blocks_using_loop(points) == 0
             })
-            .map(|(_, face)| face.vertices.clone())
             .collect();
+        faces.sort_by_cached_key(|(_, points)| {
+            let mut key = (*points).clone();
+            key.sort();
+            key
+        });
         let pair = |a: VertexId, b: VertexId| (a.min(b), a.max(b));
-        let mut taken: BTreeSet<(VertexId, VertexId)> = BTreeSet::new();
-        for written in &self.blocks {
-            let Some(block) = model.block(written.id) else {
-                continue;
-            };
-            for [start, end] in HEX_EDGE_CORNERS {
-                taken.insert(pair(block.vertices[start], block.vertices[end]));
-            }
-        }
-        for face in &faces {
-            for i in 0..face.len() {
-                taken.insert(pair(face[i], face[(i + 1) % face.len()]));
-            }
-        }
-        let edges = model
-            .iter_lines()
-            .filter(|(_, line)| {
-                matches!(line.shape, LineShape::Straight)
-                    && self.vertex_labels.contains_key(&line.start)
-                    && self.vertex_labels.contains_key(&line.end)
-                    && !taken.contains(&pair(line.start, line.end))
+        let of_blocks = self.block_edges(model);
+        let sides: BTreeSet<(VertexId, VertexId)> = (faces.iter())
+            .flat_map(|(_, points)| {
+                (0..points.len()).map(|i| pair(points[i], points[(i + 1) % points.len()]))
             })
-            .map(|(_, line)| (line.start, line.end))
             .collect();
-        LooseGeometry { edges, faces }
+        let mut edges: Vec<(LineId, (VertexId, VertexId))> = (model.iter_lines())
+            .filter(|(_, line)| {
+                let ends = pair(line.start, line.end);
+                self.vertex_labels.contains_key(&line.start)
+                    && self.vertex_labels.contains_key(&line.end)
+                    && !of_blocks.contains(&ends)
+                    && !(line.shape == LineShape::Straight && sides.contains(&ends))
+            })
+            .map(|(id, line)| (id, pair(line.start, line.end)))
+            .collect();
+        edges.sort_by_key(|(_, ends)| *ends);
+        LooseGeometry {
+            edges: edges.into_iter().map(|(id, _)| id).collect(),
+            faces: faces.into_iter().map(|(id, _)| id).collect(),
+        }
     }
 
     /// Label of a point.

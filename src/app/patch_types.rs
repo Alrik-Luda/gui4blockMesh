@@ -8,6 +8,7 @@
 
 use crate::ui::help::HelpHover;
 use crate::ui::number_field::{FieldUnit, number_text_field};
+use crate::ui::widgets::remark;
 use glam::DVec3;
 use mesh_model::{CoupleTransform, MappedCoupling, MappedOffset, PatchType};
 
@@ -622,41 +623,7 @@ impl TypeFields {
         unit: &str,
     ) -> TypeFieldsEvent {
         let mut event = TypeFieldsEvent::default();
-        ui.horizontal(|ui| {
-            ui.label(text_src::label(labels::patch_editor::TYPE));
-            egui::ComboBox::from_id_salt((id, "type"))
-                .selected_text(self.choice.label())
-                .width(FIELD_WIDTH)
-                .show_ui(ui, |ui| {
-                    for choice in TypeChoice::BASIC {
-                        ui.selectable_value(&mut self.choice, choice, choice.label())
-                            .help(choice.hint_id());
-                    }
-                    if is_coupling_offered {
-                        ui.separator();
-                        ui.label(
-                            egui::RichText::new(text_src::label(
-                                labels::patch_editor::COUPLED_AND_MAPPED,
-                            ))
-                            .small()
-                            .weak(),
-                        );
-                        for choice in TypeChoice::COUPLED {
-                            ui.selectable_value(&mut self.choice, choice, choice.label())
-                                .help(choice.hint_id());
-                        }
-                    }
-                    ui.separator();
-                    ui.selectable_value(
-                        &mut self.choice,
-                        TypeChoice::Other,
-                        TypeChoice::Other.label(),
-                    )
-                    .help(TypeChoice::Other.hint_id());
-                })
-                .response
-                .help(self.choice.hint_id());
-        });
+        self.show_choice(ui, id, is_coupling_offered);
         if !is_coupling_offered && TypeChoice::COUPLED.contains(&self.choice) {
             self.choice = TypeChoice::Patch;
         }
@@ -678,69 +645,13 @@ impl TypeFields {
             });
         }
         if self.choice.has_partner() {
-            ui.horizontal(|ui| {
-                ui.label(text_src::label(labels::patch_editor::NEIGHBOUR));
-                if self.region.trim().is_empty() {
-                    let shown = if self.neighbour.is_empty() {
-                        text_src::label(labels::patch_editor::PICK_PATCH)
-                    } else {
-                        self.neighbour.as_str()
-                    };
-                    egui::ComboBox::from_id_salt((id, "neighbour"))
-                        .selected_text(shown)
-                        .width(FIELD_WIDTH)
-                        .show_ui(ui, |ui| {
-                            for name in neighbours {
-                                ui.selectable_value(&mut self.neighbour, name.clone(), name);
-                            }
-                        });
-                } else {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.neighbour)
-                            .desired_width(FIELD_WIDTH)
-                            .hint_text(text_src::label(labels::patch_editor::PATCH_OF_THAT_REGION)),
-                    );
-                }
-            });
+            self.show_neighbour(ui, id, neighbours);
         }
         if self.choice.has_transform() {
             event.is_work_out_clicked = self.show_transform(ui, id, unit);
         }
         if self.choice == TypeChoice::MappedInternal {
-            ui.horizontal(|ui| {
-                ui.label(text_src::label(labels::patch_editor::SAMPLE_AT));
-                ui.radio_value(
-                    &mut self.is_offset_normal,
-                    false,
-                    text_src::label(labels::patch_editor::OFFSET_VECTOR),
-                );
-                ui.radio_value(
-                    &mut self.is_offset_normal,
-                    true,
-                    text_src::label(labels::patch_editor::DISTANCE_ALONG_NORMALS),
-                );
-            });
-            if self.is_offset_normal {
-                ui.horizontal(|ui| {
-                    ui.label(text_src::label(labels::patch_editor::DISTANCE));
-                    number_text_field(ui, &mut self.distance, NUMBER_WIDTH, FieldUnit::Length);
-                    ui.label(unit);
-                });
-                ui.label(
-                    egui::RichText::new(text_src::label(
-                        labels::patch_editor::NORMALS_POINT_OUT_OF_MESH,
-                    ))
-                    .small()
-                    .weak(),
-                );
-            } else {
-                vector_row(
-                    ui,
-                    text_src::label(labels::patch_editor::OFFSET),
-                    &mut self.offset,
-                    unit,
-                );
-            }
+            self.show_offset(ui, unit);
         }
         if self.choice == TypeChoice::MappedExtrudedWall {
             ui.checkbox(
@@ -749,6 +660,87 @@ impl TypeFields {
             );
         }
         event
+    }
+
+    /// The type dropdown, with the coupled and mapped types if they are offered.
+    fn show_choice(&mut self, ui: &mut egui::Ui, id: &str, is_coupling_offered: bool) {
+        ui.horizontal(|ui| {
+            ui.label(text_src::label(labels::patch_editor::TYPE));
+            let list = egui::ComboBox::from_id_salt((id, "type"))
+                .selected_text(self.choice.label())
+                .width(FIELD_WIDTH);
+            let shown = list.show_ui(ui, |ui| {
+                let mut offer = |ui: &mut egui::Ui, choice: TypeChoice| {
+                    ui.selectable_value(&mut self.choice, choice, choice.label())
+                        .help(choice.hint_id());
+                };
+                TypeChoice::BASIC.into_iter().for_each(|c| offer(ui, c));
+                if is_coupling_offered {
+                    ui.separator();
+                    remark(
+                        ui,
+                        text_src::label(labels::patch_editor::COUPLED_AND_MAPPED),
+                    );
+                    TypeChoice::COUPLED.into_iter().for_each(|c| offer(ui, c));
+                }
+                ui.separator();
+                offer(ui, TypeChoice::Other);
+            });
+            shown.response.help(self.choice.hint_id());
+        });
+    }
+
+    /// The partner: one of the mesh's patches, or the typed name of one of another region.
+    fn show_neighbour(&mut self, ui: &mut egui::Ui, id: &str, neighbours: &[String]) {
+        ui.horizontal(|ui| {
+            ui.label(text_src::label(labels::patch_editor::NEIGHBOUR));
+            if !self.region.trim().is_empty() {
+                let hint = text_src::label(labels::patch_editor::PATCH_OF_THAT_REGION);
+                let field = egui::TextEdit::singleline(&mut self.neighbour)
+                    .desired_width(FIELD_WIDTH)
+                    .hint_text(hint);
+                ui.add(field);
+                return;
+            }
+            let shown = if self.neighbour.is_empty() {
+                text_src::label(labels::patch_editor::PICK_PATCH)
+            } else {
+                self.neighbour.as_str()
+            };
+            egui::ComboBox::from_id_salt((id, "neighbour"))
+                .selected_text(shown)
+                .width(FIELD_WIDTH)
+                .show_ui(ui, |ui| {
+                    for name in neighbours {
+                        ui.selectable_value(&mut self.neighbour, name.clone(), name);
+                    }
+                });
+        });
+    }
+
+    /// Where a patch mapped from inside the mesh takes its values.
+    fn show_offset(&mut self, ui: &mut egui::Ui, unit: &str) {
+        ui.horizontal(|ui| {
+            ui.label(text_src::label(labels::patch_editor::SAMPLE_AT));
+            for (is_normal, name) in [
+                (false, labels::patch_editor::OFFSET_VECTOR),
+                (true, labels::patch_editor::DISTANCE_ALONG_NORMALS),
+            ] {
+                ui.radio_value(&mut self.is_offset_normal, is_normal, text_src::label(name));
+            }
+        });
+        if self.is_offset_normal {
+            ui.horizontal(|ui| {
+                ui.label(text_src::label(labels::patch_editor::DISTANCE));
+                number_text_field(ui, &mut self.distance, NUMBER_WIDTH, FieldUnit::Length);
+                ui.label(unit);
+            });
+            let normals = labels::patch_editor::NORMALS_POINT_OUT_OF_MESH;
+            remark(ui, text_src::label(normals));
+        } else {
+            let label = text_src::label(labels::patch_editor::OFFSET);
+            vector_row(ui, label, &mut self.offset, unit);
+        }
     }
 
     /// The transform dropdown and its fields; true if "Work out from the geometry" was

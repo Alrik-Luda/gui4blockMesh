@@ -49,9 +49,6 @@ the same number of cells.
 x{first} and x{second} of this block are linked through neighbouring blocks, so they need
 the same grading.
 
-## extrusion_changed
-The extrusion changed since; move its outer faces instead.
-
 ## select_one_block
 Select one block to edit (the block filter helps); {blocks} selected.
 

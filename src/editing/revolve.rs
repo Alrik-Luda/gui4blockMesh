@@ -16,9 +16,10 @@
 //! left out and counted. An edge that is a side of a picked face, or a point that is a
 //! corner of a picked edge or face, sweeps with it and adds nothing of its own.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use glam::DVec3;
+use mesh_model::compose::commands_to_add_closed_face;
 use mesh_model::{
     BlockMeshModel, FaceId, FaceKind, Line, LineShape, ModelCommand, Vertex, VertexId,
 };
@@ -128,7 +129,6 @@ pub fn commands_to_revolve(
     revolution: &Revolution,
     default_cells: u32,
 ) -> Result<Revolved, Message<ReportId>> {
-    let mut revolved = Revolved::default();
     let Some(axis) = revolution.direction.try_normalize() else {
         return Err(Message::new(report::revolve::NO_DIRECTION));
     };
@@ -139,314 +139,353 @@ pub fn commands_to_revolve(
     if revolution.segments < fewest {
         return Err(Message::new(report::revolve::TOO_FEW_SEGMENTS).with("n", fewest));
     }
-    // The faces, then the edges that are no side of them, then the points on neither.
-    let mut picked: Vec<(FaceId, Vec<VertexId>)> = Vec::new();
-    for face in &source.faces {
-        let Some(loop_ids) = model.face(*face).map(|f| f.vertices.clone()) else {
-            continue;
-        };
-        if model.find_blocks_using_face(*face).len() >= 2 || !(3..=4).contains(&loop_ids.len()) {
-            revolved.n_skipped += 1;
-            continue;
-        }
-        picked.push((*face, loop_ids));
-    }
-    let face_sides: Vec<(VertexId, VertexId)> = picked
-        .iter()
-        .flat_map(|(_, l)| (0..l.len()).map(move |i| (l[i], l[(i + 1) % l.len()])))
-        .collect();
-    let is_side = |(a, b): (VertexId, VertexId)| {
-        face_sides
-            .iter()
-            .any(|&(x, y)| (x, y) == (a, b) || (x, y) == (b, a))
-    };
-    let mut edges: Vec<(VertexId, VertexId)> = source
-        .edges
-        .iter()
-        .copied()
-        .filter(|&(a, b)| a != b && !is_side((a, b)) && model.find_line_between(a, b).is_some())
-        .collect();
-    edges.sort();
-    edges.dedup();
-    let is_used = |p: VertexId| {
-        picked.iter().any(|(_, l)| l.contains(&p)) || edges.iter().any(|&(a, b)| a == p || b == p)
-    };
-    let mut points: Vec<VertexId> = source
-        .points
-        .iter()
-        .copied()
-        .filter(|p| !is_used(*p) && model.vertex(*p).is_some())
-        .collect();
-    points.sort();
-    points.dedup();
-    if picked.is_empty() && edges.is_empty() && points.is_empty() {
+    let picked = Picked::of(model, source);
+    if picked.faces.is_empty() && picked.edges.is_empty() && picked.points.is_empty() {
         return Err(Message::new(report::revolve::NOTHING_TO_REVOLVE));
     }
-    let position = |id: VertexId| model.vertex(id).map(|v| v.world_position);
-    let corners: Vec<VertexId> = {
-        let mut corners: Vec<_> = picked
-            .iter()
-            .flat_map(|(_, l)| l.clone())
-            .chain(edges.iter().flat_map(|&(a, b)| [a, b]))
-            .chain(points.iter().copied())
+    let mut sweep = Sweep::new(model, &picked, *revolution, axis);
+    sweep.copy_corners(&picked)?;
+    for (face, loop_ids) in &picked.faces {
+        sweep.sweep_face(*face, loop_ids, default_cells)?;
+    }
+    let mut curved: Vec<(VertexId, VertexId)> = picked.face_sides();
+    for edge in &picked.edges {
+        if sweep.sweep_edge(*edge)? {
+            curved.push(*edge);
+        }
+    }
+    for point in &picked.points {
+        sweep.sweep_point(*point)?;
+    }
+    if sweep.revolved.n_swept == 0 {
+        return Err(Message::new(report::revolve::NOTHING_PROPER));
+    }
+    sweep.shape_edges(&picked, curved)?;
+    Ok(sweep.revolved)
+}
+
+/// What of a source sweeps on its own: the faces, the edges that are no side of them, and
+/// the points on neither.
+struct Picked {
+    faces: Vec<(FaceId, Vec<VertexId>)>,
+    edges: Vec<(VertexId, VertexId)>,
+    points: Vec<VertexId>,
+    /// How many faces two blocks share, or have another number of corners than 3 or 4.
+    n_skipped: usize,
+}
+
+impl Picked {
+    /// Those of `source` on `model`.
+    fn of(model: &BlockMeshModel, source: &RevolveSource) -> Self {
+        let mut picked = Self {
+            faces: Vec::new(),
+            edges: Vec::new(),
+            points: Vec::new(),
+            n_skipped: 0,
+        };
+        for face in &source.faces {
+            let Some(loop_ids) = model.face(*face).map(|f| f.vertices.clone()) else {
+                continue;
+            };
+            let is_shared = model.find_blocks_using_face(*face).len() >= 2;
+            if is_shared || !(3..=4).contains(&loop_ids.len()) {
+                picked.n_skipped += 1;
+            } else {
+                picked.faces.push((*face, loop_ids));
+            }
+        }
+        let sides = picked.face_sides();
+        let is_side = |(a, b)| sides.contains(&(a, b)) || sides.contains(&(b, a));
+        picked.edges = (source.edges.iter().copied())
+            .filter(|&(a, b)| a != b && !is_side((a, b)) && model.find_line_between(a, b).is_some())
+            .collect();
+        picked.edges.sort();
+        picked.edges.dedup();
+        let used: BTreeSet<VertexId> = picked.corners().into_iter().collect();
+        picked.points = (source.points.iter().copied())
+            .filter(|p| !used.contains(p) && model.vertex(*p).is_some())
+            .collect();
+        picked.points.sort();
+        picked.points.dedup();
+        picked
+    }
+
+    /// The sides of the faces.
+    fn face_sides(&self) -> Vec<(VertexId, VertexId)> {
+        (self.faces.iter())
+            .flat_map(|(_, l)| (0..l.len()).map(move |i| (l[i], l[(i + 1) % l.len()])))
+            .collect()
+    }
+
+    /// Every point of it, once.
+    fn corners(&self) -> Vec<VertexId> {
+        let mut corners: Vec<VertexId> = (self.faces.iter())
+            .flat_map(|(_, l)| l.iter().copied())
+            .chain(self.edges.iter().flat_map(|&(a, b)| [a, b]))
+            .chain(self.points.iter().copied())
             .collect();
         corners.sort();
         corners.dedup();
         corners
-    };
-    let size = {
-        let at: Vec<DVec3> = corners.iter().filter_map(|c| position(*c)).collect();
+    }
+}
+
+/// A revolve being worked out on a copy of the model.
+struct Sweep<'a> {
+    model: &'a BlockMeshModel,
+    scratch: BlockMeshModel,
+    revolution: Revolution,
+    /// The axis as a unit vector.
+    axis: DVec3,
+    /// How large what is picked is, with its distance from the axis point.
+    size: f64,
+    /// Each corner at each boundary: the corner itself at 0 (and at the end of a full turn),
+    /// its turned copy elsewhere, and the corner itself throughout if it is on the axis.
+    ring: BTreeMap<(VertexId, usize), VertexId>,
+    on_axis: BTreeSet<VertexId>,
+    revolved: Revolved,
+}
+
+impl<'a> Sweep<'a> {
+    /// The start: nothing swept yet.
+    fn new(
+        model: &'a BlockMeshModel,
+        picked: &Picked,
+        revolution: Revolution,
+        axis: DVec3,
+    ) -> Self {
+        let at: Vec<DVec3> = (picked.corners().iter())
+            .filter_map(|corner| Some(model.vertex(*corner)?.world_position))
+            .collect();
         let min = at.iter().copied().fold(DVec3::INFINITY, DVec3::min);
         let max = at.iter().copied().fold(DVec3::NEG_INFINITY, DVec3::max);
-        (max - min)
-            .length()
-            .max(revolution.point.distance(min))
-            .max(1e-12)
-    };
-    let is_on_axis = |at: DVec3| {
-        let from = at - revolution.point;
-        (from - axis * from.dot(axis)).length() <= ON_AXIS * size
-    };
-    let n = revolution.segments as usize;
-    let is_full = revolution.is_full_turn();
-
-    // The corners at every boundary: the corner itself at 0 (and at the end of a full
-    // turn), its turned copy elsewhere, and the corner itself throughout if on the axis.
-    let mut scratch = model.clone();
-    let mut ring: BTreeMap<(VertexId, usize), VertexId> = BTreeMap::new();
-    let mut on_axis: Vec<VertexId> = Vec::new();
-    let mut copies: Vec<(VertexId, usize, DVec3)> = Vec::new();
-    for corner in &corners {
-        let Some(at) = position(*corner) else {
-            continue;
-        };
-        let stays = is_on_axis(at);
-        if stays {
-            on_axis.push(*corner);
-        }
-        if stays {
-            for k in 0..=n {
-                ring.insert((*corner, k), *corner);
-            }
-            continue;
-        }
-        for k in 0..=n {
-            let is_start = k == 0 || (k == n && is_full);
-            if is_start {
-                ring.insert((*corner, k), *corner);
-            } else {
-                copies.push((*corner, k, revolution.turn_to(k as f64).apply(at)));
-            }
+        let extent = (max - min).length();
+        Self {
+            model,
+            scratch: model.clone(),
+            revolution,
+            axis,
+            size: extent.max(revolution.point.distance(min)).max(1e-12),
+            ring: BTreeMap::new(),
+            on_axis: BTreeSet::new(),
+            revolved: Revolved {
+                n_skipped: picked.n_skipped,
+                ..Revolved::default()
+            },
         }
     }
-    // Lone points on the axis are left out before any copy is made.
-    let (points, on_axis_points): (Vec<VertexId>, Vec<VertexId>) =
-        points.into_iter().partition(|p| !on_axis.contains(p));
-    revolved.n_skipped += on_axis_points.len();
-    for (corner, k, turned) in copies {
-        let id = scratch.allocate_vertex_id();
-        let command = ModelCommand::add_vertex(id, Vertex::at(turned));
-        apply_to(&mut scratch, std::slice::from_ref(&command))?;
-        revolved.commands.push(command);
-        revolved.origins.push(NewPoint {
-            id,
-            from: vec![corner],
-            index: k as u32,
-        });
-        ring.insert((corner, k), id);
+
+    /// The number of segments, which is that of the last boundary.
+    fn n(&self) -> usize {
+        self.revolution.segments as usize
     }
 
-    // The blocks, face by face, segment by segment.
-    for (face, loop_ids) in &picked {
-        let patch = model
-            .iter_patches()
-            .find(|p| p.faces.contains(face))
+    /// True where a boundary is made of the picked elements themselves.
+    fn is_start(&self, k: usize) -> bool {
+        k == 0 || (k == self.n() && self.revolution.is_full_turn())
+    }
+
+    /// Where a point of the copy is.
+    fn position(&self, id: VertexId) -> Option<DVec3> {
+        Some(self.scratch.vertex(id)?.world_position)
+    }
+
+    /// Runs `commands` on the copy and keeps them; a failure becomes the note.
+    fn run(&mut self, commands: Vec<ModelCommand>) -> Result<(), Message<ReportId>> {
+        apply_to_scratch(&mut self.scratch, &commands)
+            .map_err(|error| Message::new(report::revolve::FAILED).with_text("error", error))?;
+        self.revolved.commands.extend(commands);
+        Ok(())
+    }
+
+    /// Makes the turned copies of every corner that is not on the axis.
+    fn copy_corners(&mut self, picked: &Picked) -> Result<(), Message<ReportId>> {
+        for corner in picked.corners() {
+            let Some(at) = self.position(corner) else {
+                continue;
+            };
+            let from = at - self.revolution.point;
+            let distance = (from - self.axis * from.dot(self.axis)).length();
+            let stays = distance <= ON_AXIS * self.size;
+            if stays {
+                self.on_axis.insert(corner);
+            }
+            for k in 0..=self.n() {
+                if stays || self.is_start(k) {
+                    self.ring.insert((corner, k), corner);
+                    continue;
+                }
+                let turned = self.revolution.turn_to(k as f64).apply(at);
+                let id = self.scratch.allocate_vertex_id();
+                self.run(vec![ModelCommand::add_vertex(id, Vertex::at(turned))])?;
+                self.revolved.origins.push(NewPoint {
+                    id,
+                    from: vec![corner],
+                    index: k as u32,
+                });
+                self.ring.insert((corner, k), id);
+            }
+        }
+        Ok(())
+    }
+
+    /// Sweeps a face into a block for each segment; its patch goes to the end of a partial
+    /// turn.
+    fn sweep_face(
+        &mut self,
+        face: FaceId,
+        loop_ids: &[VertexId],
+        default_cells: u32,
+    ) -> Result<(), Message<ReportId>> {
+        let patch = (self.model.iter_patches())
+            .find(|p| p.faces.contains(&face))
             .map(|p| p.name.clone());
-        let mut made = Vec::new();
-        for k in 0..n {
-            let base: Vec<VertexId> = loop_ids.iter().map(|c| ring[&(*c, k)]).collect();
-            let top: Vec<VertexId> = loop_ids.iter().map(|c| ring[&(*c, k + 1)]).collect();
-            let hex = match (base.as_slice(), top.as_slice()) {
-                ([a, b, c, d], [e, f, g, h]) => [*a, *b, *c, *d, *e, *f, *g, *h],
-                ([a, b, c], [e, f, g]) => [*a, *b, *c, *a, *e, *f, *g, *e],
-                _ => continue,
-            };
-            let at = |id: VertexId| scratch.vertex(id).map(|v| v.world_position);
-            let Ok(hex) = right_handed(hex, at) else {
-                break;
-            };
-            made.push(hex);
-        }
-        if made.len() < n {
-            revolved.n_skipped += 1;
-            continue;
-        }
-        revolved.n_swept += 1;
-        for hex in made {
-            let commands = commands_to_add_block_with(
-                &mut scratch,
-                hex,
-                default_cells,
-                Some(revolution.cells_per_segment),
-            );
-            apply_to(&mut scratch, &commands)?;
-            revolved.commands.extend(commands);
+        let at_boundary =
+            |k: usize| -> Vec<VertexId> { loop_ids.iter().map(|c| self.ring[&(*c, k)]).collect() };
+        let blocks: Option<Vec<[VertexId; 8]>> = (0..self.n())
+            .map(|k| {
+                let hex = match (&at_boundary(k)[..], &at_boundary(k + 1)[..]) {
+                    ([a, b, c, d], [e, f, g, h]) => [*a, *b, *c, *d, *e, *f, *g, *h],
+                    ([a, b, c], [e, f, g]) => [*a, *b, *c, *a, *e, *f, *g, *e],
+                    _ => return None,
+                };
+                right_handed(hex, |id| self.position(id)).ok()
+            })
+            .collect();
+        let end = at_boundary(self.n());
+        let Some(blocks) = blocks else {
+            self.revolved.n_skipped += 1;
+            return Ok(());
+        };
+        self.revolved.n_swept += 1;
+        for hex in blocks {
+            let cells = Some(self.revolution.cells_per_segment);
+            let commands = commands_to_add_block_with(&mut self.scratch, hex, default_cells, cells);
+            self.run(commands)?;
             if (0..4).any(|i| hex[i] == hex[i + 4]) {
-                revolved.n_wedges += 1;
+                self.revolved.n_wedges += 1;
             }
-            revolved.blocks.push(hex);
+            self.revolved.blocks.push(hex);
         }
-        if !is_full {
-            let end: Vec<VertexId> = loop_ids.iter().map(|c| ring[&(*c, n)]).collect();
-            if let (Some(patch), Some(end_face)) = (patch, scratch.find_face_by_loop(&end)) {
-                let assign = commands_to_assign(
-                    &scratch,
-                    &[(end_face, false)],
-                    &PatchTarget::Existing(patch),
-                )?;
-                apply_to(&mut scratch, &assign.commands)?;
-                revolved.commands.extend(assign.commands);
+        if !self.revolution.is_full_turn() {
+            if let (Some(patch), Some(end_face)) = (patch, self.scratch.find_face_by_loop(&end)) {
+                let target = PatchTarget::Existing(patch);
+                let assign = commands_to_assign(&self.scratch, &[(end_face, false)], &target)?;
+                self.run(assign.commands)?;
             }
-            revolved.end_faces.push(end);
+            self.revolved.end_faces.push(end);
         }
+        Ok(())
     }
 
-    // The faces, edge by edge: a quad per segment, a triangle where an end is on the axis.
-    let mut swept_edges = Vec::new();
-    'edges: for &(a, b) in &edges {
-        if on_axis.contains(&a) && on_axis.contains(&b) {
-            revolved.n_skipped += 1;
-            continue;
-        }
+    /// Sweeps an edge into a face for each segment: a quad, or a triangle where an end is on
+    /// the axis. False if it makes no proper face: it lies on the axis, or sweeps along
+    /// itself (an arc about this axis).
+    fn sweep_edge(&mut self, (a, b): (VertexId, VertexId)) -> Result<bool, Message<ReportId>> {
         let mut loops = Vec::new();
-        for k in 0..n {
-            let mut loop_ids = vec![
-                ring[&(a, k)],
-                ring[&(b, k)],
-                ring[&(b, k + 1)],
-                ring[&(a, k + 1)],
-            ];
+        for k in 0..self.n() {
+            let corners = [(a, k), (b, k), (b, k + 1), (a, k + 1)];
+            let mut loop_ids: Vec<VertexId> = corners.iter().map(|at| self.ring[at]).collect();
             loop_ids.dedup();
             if loop_ids.first() == loop_ids.last() {
                 loop_ids.pop();
             }
-            // An edge that sweeps along itself (an arc about this axis) makes no face.
-            let at: Vec<DVec3> = loop_ids
-                .iter()
-                .filter_map(|id| scratch.vertex(*id))
-                .map(|v| v.world_position)
+            let at: Vec<DVec3> = (loop_ids.iter())
+                .filter_map(|id| self.position(*id))
                 .collect();
-            let is_flat = at
-                .iter()
-                .enumerate()
-                .any(|(i, p)| at[i + 1..].iter().any(|q| p.distance(*q) <= ON_AXIS * size));
+            let is_near = |p: &DVec3, q: &DVec3| p.distance(*q) <= ON_AXIS * self.size;
+            let is_flat =
+                (at.iter().enumerate()).any(|(i, p)| at[i + 1..].iter().any(|q| is_near(p, q)));
             if loop_ids.len() < 3 || is_flat {
-                revolved.n_skipped += 1;
-                continue 'edges;
+                self.revolved.n_skipped += 1;
+                return Ok(false);
             }
             loops.push(loop_ids);
         }
-        revolved.n_swept += 1;
+        self.revolved.n_swept += 1;
         for loop_ids in loops {
-            let commands = mesh_model::compose::commands_to_add_closed_face(
-                &mut scratch,
-                &loop_ids,
-                FaceKind::Plain,
-            );
-            apply_to(&mut scratch, &commands)?;
-            revolved.commands.extend(commands);
-            revolved.faces.push(loop_ids);
+            let kind = FaceKind::Plain;
+            let commands = commands_to_add_closed_face(&mut self.scratch, &loop_ids, kind);
+            self.run(commands)?;
+            self.revolved.faces.push(loop_ids);
         }
-        swept_edges.push((a, b));
-        if !is_full {
-            revolved.end_edges.push((ring[&(a, n)], ring[&(b, n)]));
+        if !self.revolution.is_full_turn() {
+            let end = [a, b].map(|corner| self.ring[&(corner, self.n())]);
+            self.revolved.end_edges.push(end.into());
         }
+        Ok(true)
     }
 
-    // The arcs, point by point.
-    for &p in &points {
-        revolved.n_swept += 1;
-        for k in 0..n {
-            let (start, end) = (ring[&(p, k)], ring[&(p, k + 1)]);
-            if scratch.find_line_between(start, end).is_none() {
-                let command = ModelCommand::add_line(
-                    scratch.allocate_line_id(),
-                    Line {
-                        start,
-                        end,
-                        shape: LineShape::Straight,
-                    },
-                );
-                apply_to(&mut scratch, std::slice::from_ref(&command))?;
-                revolved.commands.push(command);
+    /// Sweeps a point into a chain of arcs; one on the axis is left out.
+    fn sweep_point(&mut self, point: VertexId) -> Result<(), Message<ReportId>> {
+        if self.on_axis.contains(&point) {
+            self.revolved.n_skipped += 1;
+            return Ok(());
+        }
+        self.revolved.n_swept += 1;
+        for k in 0..self.n() {
+            let (start, end) = (self.ring[&(point, k)], self.ring[&(point, k + 1)]);
+            if self.scratch.find_line_between(start, end).is_none() {
+                let id = self.scratch.allocate_line_id();
+                let shape = LineShape::Straight;
+                self.run(vec![ModelCommand::add_line(id, Line { start, end, shape })])?;
             }
-            revolved.arcs.push((start, end));
+            self.revolved.arcs.push((start, end));
         }
-        if !is_full {
-            revolved.end_points.push(ring[&(p, n)]);
+        if !self.revolution.is_full_turn() {
+            let end = self.ring[&(point, self.n())];
+            self.revolved.end_points.push(end);
         }
-    }
-    if revolved.n_swept == 0 {
-        return Err(Message::new(report::revolve::NOTHING_PROPER));
+        Ok(())
     }
 
-    // The swept edges: arcs through the corner turned halfway.
-    let mut shapes: Vec<Line> = Vec::new();
-    for corner in corners.iter().filter(|c| !on_axis.contains(c)) {
-        let Some(at) = position(*corner) else {
-            continue;
-        };
-        for k in 0..n {
-            let middle = revolution.turn_to(k as f64 + 0.5).apply(at);
-            shapes.push(Line {
-                start: ring[&(*corner, k)],
-                end: ring[&(*corner, k + 1)],
-                shape: LineShape::ArcThroughPoint(middle),
-            });
-        }
-    }
-    // The curved picked edges and face sides, turned onto every boundary.
-    let mut turned_edges: Vec<(VertexId, VertexId)> =
-        face_sides.iter().copied().chain(swept_edges).collect();
-    turned_edges.sort();
-    turned_edges.dedup();
-    for (a, b) in turned_edges {
-        let Some(line) = model.find_line_between(a, b).and_then(|id| model.line(id)) else {
-            continue;
-        };
-        for k in 1..=n {
-            if k == n && is_full {
-                break;
-            }
-            let Some(shape) = mapped_shape(&line.shape, &revolution.turn_to(k as f64)) else {
+    /// Makes the edges the corners swept arcs through the corner turned halfway, and gives
+    /// every boundary the shapes of the picked edges and face sides, `curved`, turned onto it.
+    fn shape_edges(
+        &mut self,
+        picked: &Picked,
+        mut curved: Vec<(VertexId, VertexId)>,
+    ) -> Result<(), Message<ReportId>> {
+        let mut lines: Vec<Line> = Vec::new();
+        for corner in picked.corners() {
+            let Some(at) = self
+                .position(corner)
+                .filter(|_| !self.on_axis.contains(&corner))
+            else {
                 continue;
             };
-            shapes.push(Line {
-                start: ring[&(line.start, k)],
-                end: ring[&(line.end, k)],
-                shape,
-            });
+            for k in 0..self.n() {
+                let middle = self.revolution.turn_to(k as f64 + 0.5).apply(at);
+                lines.push(Line {
+                    start: self.ring[&(corner, k)],
+                    end: self.ring[&(corner, k + 1)],
+                    shape: LineShape::ArcThroughPoint(middle),
+                });
+            }
         }
+        curved.sort();
+        curved.dedup();
+        for (a, b) in curved {
+            let id = self.model.find_line_between(a, b);
+            let Some(line) = id.and_then(|id| self.model.line(id)) else {
+                continue;
+            };
+            for k in (1..=self.n()).filter(|k| !self.is_start(*k)) {
+                let turn = self.revolution.turn_to(k as f64);
+                lines.extend(mapped_shape(&line.shape, &turn).map(|shape| Line {
+                    start: self.ring[&(line.start, k)],
+                    end: self.ring[&(line.end, k)],
+                    shape,
+                }));
+            }
+        }
+        for line in lines {
+            if let Some(id) = self.scratch.find_line_between(line.start, line.end) {
+                self.run(vec![ModelCommand::set_line(id, line)])?;
+            }
+        }
+        Ok(())
     }
-    for curve in shapes {
-        let command = match scratch.find_line_between(curve.start, curve.end) {
-            Some(id) => ModelCommand::set_line(id, curve),
-            None => continue,
-        };
-        apply_to(&mut scratch, std::slice::from_ref(&command))?;
-        revolved.commands.push(command);
-    }
-    Ok(revolved)
-}
-
-/// Applies `commands` to `scratch`, the copy the revolve is worked out on; a failure
-/// becomes the note.
-fn apply_to(
-    scratch: &mut BlockMeshModel,
-    commands: &[ModelCommand],
-) -> Result<(), Message<ReportId>> {
-    apply_to_scratch(scratch, commands)
-        .map_err(|error| Message::new(report::revolve::FAILED).with_text("error", error))
 }
 
 #[cfg(test)]

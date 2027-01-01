@@ -27,7 +27,9 @@ Der Abschnitt Element zeigt das eine gewählte Element (Punkt, Kante, Fläche od
 Seine Maße nehmen eingegebene Werte sofort an, jeder ein Rückgängig-Schritt: die Position
 eines Punktes; die Region eines Blocks, die Position seines Punktes 0 und seine Längen
 entlang x1, x2 und x3 (eine eingegebene Länge verschiebt die fernen Ecken entlang der Kanten
-des Blocks); mit Tab in ein Feld zu gehen wählt seinen Wert aus. Die Enden, der Mittelpunkt
+des Blocks); mit Tab in ein Feld zu gehen wählt seinen Wert aus. Auch ein einzeln gewählter
+Kontrollpunkt einer gekrümmten Kante zeigt seine Position, hier und in den Optionen des
+Werkzeugs Verschieben. Die Enden, der Mittelpunkt
 und die Länge einer Kante und die Mitte einer Fläche werden gezeigt. Darunter sitzt der
 Editor des Elements: der [[help::edit_block::WINDOW|Blockeditor]],
 [[help::edit_face::WINDOW|Flächeneditor]] oder [[help::edit_edge::WINDOW|Kanteneditor]], für
@@ -43,7 +45,8 @@ fügt ihn den gewählten Elementen hinzu. Mit mehreren gewählten Elementen bitt
 Abschnitt, eines zu wählen. Öffnet sich ein Dialog, scrollt die Leiste ihn in Sicht.
 
 Es wird jeweils ein Dialog gezeigt: Einen anderen zu öffnen schließt den bisherigen und
-verwirft seine Änderungen wie Abbrechen. Jeder Dialog hat denselben Rahmen: seinen Titel
+verwirft seine Änderungen wie Abbrechen. Nur der Dialog Variablen bleibt neben den anderen
+offen, bis er geschlossen wird. Jeder Dialog hat denselben Rahmen: seinen Titel
 mit einem × zum Schließen, über einer Linie. Das × der Optionen eines Werkzeugs
 (Verschieben, Drehen, Skalieren, Unterteilen, Zuweisen) verlässt das Werkzeug, wie ein Klick
 auf seine leuchtende Schaltfläche; das × der anderen Dialoge schließt sie wie Abbrechen.

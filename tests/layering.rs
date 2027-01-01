@@ -12,10 +12,11 @@ use std::path::{Path, PathBuf};
 /// The crates from the bottom up: each may depend on those in lower layers only.
 const CRATE_LAYERS: &[&[&str]] = &[
     &["text_src"],
-    &["foam_dict", "geometry"],
+    &["foam_dict", "geometry", "step"],
     &["foam_io", "mesh_model"],
     &["diagnostics", "project_storage"],
     &["dialects"],
+    &["mesh_quality"],
 ];
 
 /// The crates that read and write files.
@@ -150,7 +151,9 @@ fn every_component_uses_only_components_below_it() {
     for entry in fs::read_dir("src").unwrap().flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        if path.is_dir() && name != "bin" && layer_of(&layers, &name).is_none() {
+        // The binaries, and the tests that write the user documentation, are above them all.
+        let is_component = path.is_dir() && !["bin", "user_docs"].contains(&name.as_str());
+        if is_component && layer_of(&layers, &name).is_none() {
             problems.push(format!("src/{name} has no layer in COMPONENT_LAYERS"));
         }
     }

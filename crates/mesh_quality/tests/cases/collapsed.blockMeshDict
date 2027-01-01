@@ -1,0 +1,17 @@
+// Three collapsed blocks around an axis. blockMesh joins the first and the last, but not the
+// first two: it goes round their common triangle from the wrong one of two equal corners.
+FoamFile { format ascii; class dictionary; object blockMeshDict; }
+vertices
+(
+    (0 0 0) (1 0 0) (1 0.1 -0.02) (0 0.1 -0.02) (1 0.1 0.02) (0 0.1 0.02)
+    (-0.5 0 0) (-0.5 0.1 -0.02) (-0.5 0.1 0.02) (2 0 0) (2 0.15 -0.03) (2 0.15 0.03)
+);
+blocks
+(
+    hex (0 1 2 3 0 1 4 5) (5 4 1) simpleGrading (1 1 1)
+    hex (0 5 3 0 6 8 7 6) (4 1 6) simpleGrading (1 1 1)
+    hex (1 9 10 2 1 9 11 4) (3 4 1) simpleGrading (1 1 1)
+);
+edges ();
+boundary ();
+defaultPatch { name walls; type wall; }

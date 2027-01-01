@@ -35,10 +35,12 @@ den Ausdruck. Jedes andere Feld rechnet den Ausdruck einmal aus: Um `L` zu versc
 verschiebt um den Wert, den `L` jetzt hat.
 
 Ausdrücke sind `#calc`-Ausdrücke: `+ - * /`, Klammern, `pow`, `sqrt`, `sin`, `cos`, `tan`,
-`degToRad`, `round`, `pi` und mehr. Variablen stehen in den Einheiten des Dictionarys, welche
-Einheit auch angezeigt wird, und Winkel in Grad. Jede Zeile zeigt den Wert der Variablen. Ein
-Feld der Tabelle zu verlassen wendet es an, mit allem, was die Variable verwendet, als einen
-Rückgängig-Schritt; ein neuer Name wird in jeden Ausdruck übernommen.
+`degToRad`, `round`, `pi` und mehr. Variablen stehen in den Einheiten des Dictionarys,
+welche Einheit auch angezeigt wird, und Winkel in Grad; ein neues Dictionary hat, solange es
+leer ist, die Einheit beim Schreiben aus den [[help::preferences::WINDOW|Einstellungen]].
+Jede Zeile zeigt den Wert der Variablen. Ein Feld der Tabelle zu verlassen wendet es an, mit
+allem, was die Variable verwendet, als einen Rückgängig-Schritt; ein neuer Name wird in
+jeden Ausdruck übernommen.
 
 Der Export kann stattdessen nur Zahlen schreiben, ohne die Variablen; siehe den
 [[help::export::WINDOW|Exportdialog]].

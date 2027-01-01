@@ -42,3 +42,10 @@ tip: Close gui4blockMesh
 
 Closes gui4blockMesh. As with [[help::command::file::CLOSE]], changes that have not been
 exported are autosaved first and offered back the next time the dictionary opens.
+
+## import_geometry
+tip: Read a STEP, STL or OBJ file and add it to the geometry
+
+Asks for a STEP, STL or OBJ file and opens [[help::geometry::IMPORT_WINDOW|Import geometry]],
+which adds it to the dictionary's [[help::glossary::GEOMETRY|geometry]], to project edges onto
+and to snap to.

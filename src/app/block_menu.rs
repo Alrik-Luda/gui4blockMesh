@@ -57,17 +57,17 @@ impl ViewportApp {
         hovered: Option<&Hovered>,
     ) {
         if self.is_assign_window_open() {
-            self.element_menu = None;
+            self.windows.element_menu = None;
             return;
         }
         if response.secondary_clicked() {
-            self.element_menu = self.element_menu_for(hovered);
+            self.windows.element_menu = self.element_menu_for(hovered);
         }
-        let Some(menu) = self.element_menu.clone() else {
+        let Some(menu) = self.windows.element_menu.clone() else {
             return;
         };
         let mut chosen = None;
-        let keymap = self.keymap.clone();
+        let keymap = self.settings.keymap.clone();
         let shown = response.context_menu(|ui| {
             if menu.face.is_some() {
                 ui.label(
@@ -109,7 +109,7 @@ impl ViewportApp {
             }
         });
         if (shown.is_none() && !response.secondary_clicked()) || chosen.is_some() {
-            self.element_menu = None;
+            self.windows.element_menu = None;
         }
         let Some((action, is_for_blocks)) = chosen else {
             return;
@@ -136,9 +136,10 @@ impl ViewportApp {
                         blocks: picked,
                     });
                 }
-                self.selection
+                self.pick
+                    .selection
                     .replace(ElementKind::Block, &element_key(&block.corners));
-                self.history.hold_selection(&self.selection);
+                self.history.edits.hold_selection(&self.pick.selection);
                 Some(ElementMenuState {
                     face: None,
                     blocks: vec![block.id],
@@ -146,9 +147,14 @@ impl ViewportApp {
             }
             Hovered::Face(face) => {
                 let key: Vec<VertexId> = element_key(&face.corners);
-                if !self.selection.explicit(ElementKind::Face).contains(&key) {
-                    self.selection.replace(ElementKind::Face, &key);
-                    self.history.hold_selection(&self.selection);
+                if !self
+                    .pick
+                    .selection
+                    .explicit(ElementKind::Face)
+                    .contains(&key)
+                {
+                    self.pick.selection.replace(ElementKind::Face, &key);
+                    self.history.edits.hold_selection(&self.pick.selection);
                 }
                 let blocks = self
                     .document
@@ -174,10 +180,10 @@ impl ViewportApp {
             .filter_map(|id| document.model.block(*id))
             .map(|block| element_key(&block.vertices))
             .collect();
-        self.selection.clear();
+        self.pick.selection.clear();
         for key in &keys {
-            self.selection.add(ElementKind::Block, key);
+            self.pick.selection.add(ElementKind::Block, key);
         }
-        self.history.hold_selection(&self.selection);
+        self.history.edits.hold_selection(&self.pick.selection);
     }
 }

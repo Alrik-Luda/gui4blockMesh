@@ -34,7 +34,8 @@ moves by the value `L` has now.
 
 Expressions are `#calc` expressions: `+ - * /`, brackets, `pow`, `sqrt`, `sin`, `cos`,
 `tan`, `degToRad`, `round`, `pi` and more. Variables are in the dictionary's units, whatever
-unit is shown, and angles in degrees. Each row shows the variable's value. Leaving a field of
+unit is shown, and angles in degrees; a new dictionary has the write-back unit of the
+[[help::preferences::WINDOW|Preferences]] as long as it is empty. Each row shows the variable's value. Leaving a field of
 the table applies it, with everything that uses the variable, as one undo step; a new name is
 carried into every expression.
 

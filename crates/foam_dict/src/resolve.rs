@@ -18,6 +18,9 @@
 //!
 //! The latest definition of a keyword wins.
 
+mod lookup;
+
+use self::lookup::{Found, lookup};
 use crate::calc::{ExprValue, Numbers, evaluate};
 use crate::includes::{IncludeError, IncludeResolver};
 use crate::lexer::EVAL_DIRECTIVE;
@@ -27,6 +30,9 @@ use text_src::{Message, ReportId, report};
 
 /// Maximum depth of nested `#include`s.
 const MAX_INCLUDE_DEPTH: usize = 32;
+/// Most values and characters variables may put in, all together: variables that hold each
+/// other twice double with every step, and would fill the memory.
+const MOST_PUT_IN: usize = 5_000_000;
 
 /// What kind of problem the resolver found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +50,8 @@ pub enum DiagnosticKind {
     IncludeCycle,
     /// `#include`s are nested too deeply.
     IncludeTooDeep,
+    /// The variables put in more than fits.
+    TooMuchPutIn,
     /// A `#calc` or `#eval` expression could not be evaluated.
     CalcFailed,
 }
@@ -74,6 +82,7 @@ pub fn resolve(dict: &Dict, includes: &dyn IncludeResolver) -> Resolved {
         includes,
         diagnostics: Vec::new(),
         include_stack: Vec::new(),
+        n_put_in: 0,
     };
     let mut scopes = vec![Dict::default()];
     context.resolve_entries(&dict.entries, &mut scopes);
@@ -98,21 +107,36 @@ pub fn parse_resolved(
     Ok(resolved)
 }
 
-/// What a variable lookup found.
-enum Found {
-    Values(Vec<Value>),
-    Dict(Dict),
-}
-
 struct Context<'a> {
     includes: &'a dyn IncludeResolver,
     diagnostics: Vec<Diagnostic>,
     include_stack: Vec<String>,
+    /// How many values and characters variables have put in so far.
+    n_put_in: usize,
 }
 
 impl Context<'_> {
     fn report(&mut self, kind: DiagnosticKind, message: Message<ReportId>) {
         self.diagnostics.push(Diagnostic { kind, message });
+    }
+
+    /// [`lookup`], with `None` once variables have put in [`MOST_PUT_IN`]; that is told once.
+    fn put_in(&mut self, name: &str, scopes: &[Dict]) -> Option<Found> {
+        if self.n_put_in > MOST_PUT_IN {
+            return None;
+        }
+        let found = lookup(name, scopes)?;
+        self.n_put_in += match &found {
+            Found::Values(values) => values.iter().map(size_of).sum(),
+            Found::Dict(dict) => size_of_dict(dict),
+        };
+        if self.n_put_in > MOST_PUT_IN {
+            self.report(
+                DiagnosticKind::TooMuchPutIn,
+                Message::new(report::import::macros::TOO_MUCH_PUT_IN).with("name", name),
+            );
+        }
+        Some(found)
     }
 
     /// Resolves `entries` into the innermost scope of `scopes`.
@@ -138,7 +162,7 @@ impl Context<'_> {
                     let name = keyword
                         .trim_start_matches('$')
                         .trim_matches(|c| c == '{' || c == '}');
-                    match lookup(name, scopes) {
+                    match self.put_in(name, scopes) {
                         Some(Found::Dict(dict)) => {
                             for merged in dict.entries {
                                 push_entry(scopes, merged);
@@ -378,7 +402,7 @@ impl Context<'_> {
                     out.push(Value::Word(word.clone()));
                 }
                 Value::Word(word) => match macro_name(word) {
-                    Some(name) => match lookup(name, scopes) {
+                    Some(name) => match self.put_in(name, scopes) {
                         Some(Found::Values(found)) => out.extend(found),
                         Some(Found::Dict(dict)) => out.push(Value::Dict(dict)),
                         None => {
@@ -477,7 +501,7 @@ impl Context<'_> {
                 i += 1;
                 continue;
             }
-            match lookup(&name, scopes) {
+            match self.put_in(&name, scopes) {
                 Some(Found::Values(values))
                     if values.len() == 1 && text_of(&values[0]).is_some() =>
                 {
@@ -585,6 +609,27 @@ fn eval_expression_text(expression: &str) -> String {
 }
 
 /// Appends an entry to the innermost scope.
+/// How many values `value` holds, and characters in strings.
+fn size_of(value: &Value) -> usize {
+    match value {
+        Value::List(items) | Value::Square(items) => 1 + items.iter().map(size_of).sum::<usize>(),
+        Value::Dict(dict) => 1 + size_of_dict(dict),
+        Value::Str(text) | Value::Word(text) | Value::Verbatim(text) => 1 + text.len(),
+        Value::Int(_) | Value::Float(_) => 1,
+    }
+}
+
+/// [`size_of`] of all in `dict`.
+fn size_of_dict(dict: &Dict) -> usize {
+    let of = |entry: &Entry| match entry {
+        Entry::Dict { dict, .. } => 1 + size_of_dict(dict),
+        Entry::Values { values, .. } | Entry::Directive { args: values, .. } => {
+            1 + values.iter().map(size_of).sum::<usize>()
+        }
+    };
+    dict.entries.iter().map(of).sum()
+}
+
 fn push_entry(scopes: &mut [Dict], entry: Entry) {
     if let Some(scope) = scopes.last_mut() {
         scope.entries.push(entry);
@@ -673,82 +718,5 @@ fn number_value(number: f64) -> Value {
         Value::Int(number as i64)
     } else {
         Value::Float(number)
-    }
-}
-
-/// Finds the latest entry named `keyword` directly inside `dict`.
-fn find_latest<'a>(dict: &'a Dict, keyword: &str) -> Option<&'a Entry> {
-    dict.entries
-        .iter()
-        .rev()
-        .find(|e| e.keyword() == Some(keyword))
-}
-
-fn entry_to_found(entry: Option<Entry>) -> Option<Found> {
-    match entry? {
-        Entry::Values { values, .. } => Some(Found::Values(values)),
-        Entry::Dict { dict, .. } => Some(Found::Dict(dict)),
-        Entry::Directive { .. } => None,
-    }
-}
-
-/// Looks up `name` (see the module docs for the syntax) in `scopes`, innermost first.
-fn lookup(name: &str, scopes: &[Dict]) -> Option<Found> {
-    if let Some(path) = name.strip_prefix('!') {
-        return lookup_slashed(scopes.first()?, path);
-    }
-    if name.contains('/') {
-        return lookup_relative_slashed(name, scopes);
-    }
-    if let Some(path) = name.strip_prefix(':') {
-        return lookup_path(scopes.first()?, path);
-    }
-    if name.starts_with('.') {
-        let n_dots = name.chars().take_while(|c| *c == '.').count();
-        let scope = scopes.get(scopes.len().checked_sub(n_dots)?)?;
-        return lookup_path(scope, &name[n_dots..]);
-    }
-    scopes
-        .iter()
-        .rev()
-        .find_map(|scope| lookup_path(scope, name))
-}
-
-/// `a/b/c` inside one scope: each segment names a sub-dictionary, the last one the entry.
-fn lookup_slashed(scope: &Dict, path: &str) -> Option<Found> {
-    let mut segments = path.split('/').filter(|s| !s.is_empty());
-    let first = segments.next()?;
-    let mut found = entry_to_found(find_latest(scope, first).cloned())?;
-    for segment in segments {
-        match found {
-            Found::Dict(inner) => found = entry_to_found(find_latest(&inner, segment).cloned())?,
-            Found::Values(_) => return None,
-        }
-    }
-    Some(found)
-}
-
-/// `domain/xMin` or `../xMin`: leading `..` segments step out of the current scope, then the
-/// first remaining segment is searched from the innermost scope outwards, as OpenFOAM does.
-fn lookup_relative_slashed(name: &str, scopes: &[Dict]) -> Option<Found> {
-    let n_up = name.split('/').take_while(|s| *s == "..").count();
-    let rest: Vec<&str> = name.split('/').skip(n_up).collect();
-    let visible = scopes.len().checked_sub(n_up)?;
-    let path = rest.join("/");
-    scopes[..visible]
-        .iter()
-        .rev()
-        .find_map(|scope| lookup_slashed(scope, &path))
-}
-
-/// Resolves a possibly dotted `path` inside one scope; a literal keyword match wins.
-fn lookup_path(scope: &Dict, path: &str) -> Option<Found> {
-    if let Some(entry) = find_latest(scope, path) {
-        return entry_to_found(Some(entry.clone()));
-    }
-    let (head, rest) = path.split_once('.')?;
-    match entry_to_found(find_latest(scope, head).cloned())? {
-        Found::Dict(inner) => lookup_path(&inner, rest),
-        Found::Values(_) => None,
     }
 }

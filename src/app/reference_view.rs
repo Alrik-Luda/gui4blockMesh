@@ -119,7 +119,7 @@ impl ViewportApp {
     ) {
         let font = egui::FontId::proportional(12.0);
         for (reference, corners) in self.references_on_screen(camera, rect) {
-            let is_picked = self.selection.references().contains(&reference.name);
+            let is_picked = self.pick.selection.references().contains(&reference.name);
             let is_hovered = hovered == Some(reference.name.as_str());
             let colour = if is_picked {
                 SELECTION_COLOUR
@@ -157,14 +157,14 @@ impl ViewportApp {
     /// A click on a reference (nothing of the mesh under the pointer): picks it alone, or
     /// with `Shift` adds it or takes it out. False if no reference is hovered.
     pub(super) fn click_reference(&mut self, is_shift_held: bool) -> bool {
-        let Some(name) = self.hovered_reference.clone() else {
+        let Some(name) = self.pick.hovered_reference.clone() else {
             return false;
         };
         if is_shift_held {
-            self.selection.toggle_reference(&name);
+            self.pick.selection.toggle_reference(&name);
         } else {
-            self.highlight = Default::default();
-            self.selection.replace_reference(&name);
+            self.pick.highlight = Default::default();
+            self.pick.selection.replace_reference(&name);
         }
         true
     }

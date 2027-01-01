@@ -1,12 +1,16 @@
 //! The element data stored in the model: points, lines, faces, blocks, patches and settings.
 
-use std::collections::BTreeMap;
+mod patch;
+mod settings;
 
-use geometry::GeometryEntry;
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{FaceId, VertexId};
+pub use self::patch::{CoupleTransform, MappedCoupling, MappedOffset, Patch, PatchType};
+pub use self::settings::{
+    Bound, DefaultPatch, NonConformalCouple, NonConformalSetup, Scaling, Settings, Variable,
+};
+use crate::ids::VertexId;
 
 /// A point in model space (metres).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -199,8 +203,9 @@ impl GradingEntry {
     /// The sizes of the `n_cells` cells along an edge of `length`, from its start, placed
     /// as blockMesh places them: each segment fills its share of the length with its cells,
     /// growing by its expansion ratio from the first to the last (a segment without cells
-    /// adds none).
+    /// adds none). More than [`MOST_CELLS_ALONG`] are taken for that many.
     pub fn cell_sizes(&self, length: f64, n_cells: u32) -> Vec<f64> {
+        let n_cells = n_cells.min(MOST_CELLS_ALONG);
         let segments = self.normalised_segments();
         let mut sizes = Vec::with_capacity(n_cells as usize);
         for (segment, cells) in segments.iter().zip(self.section_cells(n_cells)) {
@@ -220,6 +225,10 @@ impl GradingEntry {
         sizes
     }
 }
+
+/// The most cells along one direction of a block that the program works with: more in a file
+/// are kept, and drawn and checked as if they were this many.
+pub const MOST_CELLS_ALONG: u32 = 100_000;
 
 /// One segment of a multi-grading: `(fraction cells expansion)`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -297,494 +306,10 @@ pub struct Block {
     pub name: Option<String>,
 }
 
-/// The type of a boundary patch.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum PatchType {
-    /// Generic patch.
-    Patch,
-    /// Wall.
-    Wall,
-    /// Empty (2D).
-    Empty,
-    /// Symmetry plane.
-    SymmetryPlane,
-    /// Symmetry.
-    Symmetry,
-    /// Wedge.
-    Wedge,
-    /// `cyclic`: the faces are coupled one to one with the faces of the neighbour patch,
-    /// through `transform`.
-    Cyclic {
-        /// Name of the paired patch (`neighbourPatch`).
-        neighbour_patch: String,
-        /// How this side maps onto the neighbour.
-        #[serde(default)]
-        transform: CoupleTransform,
-    },
-    /// `cyclicSlip`: a cyclic whose points slide along the interface on mesh motion.
-    CyclicSlip {
-        /// Name of the paired patch (`neighbourPatch`).
-        neighbour_patch: String,
-        /// How this side maps onto the neighbour.
-        transform: CoupleTransform,
-    },
-    /// `mapped`: takes values from another patch (patch to patch); its transform is
-    /// worked out from the geometry unless given.
-    Mapped(MappedCoupling),
-    /// `mappedWall`: a wall taking values from another patch, as for a coupled wall between
-    /// two regions; no transform unless given.
-    MappedWall(MappedCoupling),
-    /// `mappedInternal`: takes values from the cells at an offset from its faces, as for a
-    /// developed inlet.
-    MappedInternal {
-        /// The region sampled (`neighbourRegion`); `None` is this mesh.
-        neighbour_region: Option<String>,
-        /// Where the cells are sampled.
-        offset: MappedOffset,
-    },
-    /// `mappedExtrudedWall`: a wall coupled with a region extruded from it (films,
-    /// thermal baffles); it has no transform.
-    MappedExtrudedWall {
-        /// The coupled region (`neighbourRegion`); `None` is this mesh.
-        neighbour_region: Option<String>,
-        /// The coupled patch of that region (`neighbourPatch`).
-        neighbour_patch: String,
-        /// `isExtrudedRegion`: true on the side of the extruded region.
-        is_extruded_region: bool,
-    },
-    /// Any other type word, kept verbatim.
-    Other(String),
-}
-
-/// How one side of a coupled patch maps onto the other: OpenFOAM 14's `cyclicTransform`
-/// (`transformType` with `rotationAxis`, `rotationCentre` and `rotationAngle`, or with
-/// `separation`).
-///
-/// Lengths are metres in the model; the dictionary has them in its own units, scaled like
-/// the vertices (blockMesh sets the length unit to its scale before it reads the patches).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub enum CoupleTransform {
-    /// No `transformType` entry. For `cyclic`, `cyclicSlip` and `mapped` OpenFOAM works the
-    /// transform out from the geometry of the two patches; for `mappedWall` it means none.
-    #[default]
-    Automatic,
-    /// `transformType none`: the two sides coincide.
-    None,
-    /// `transformType rotational`.
-    Rotational {
-        /// `rotationAxis` (any length; OpenFOAM normalises it).
-        axis: DVec3,
-        /// `rotationCentre`, a point on the axis, in metres.
-        centre: DVec3,
-        /// `rotationAngle` in degrees; `None` lets OpenFOAM work it out from the geometry.
-        angle_degrees: Option<f64>,
-    },
-    /// `transformType translational`.
-    Translational {
-        /// `separation` in metres: the shift that carries the neighbour onto this patch;
-        /// `None` lets OpenFOAM work it out from the geometry.
-        separation: Option<DVec3>,
-    },
-}
-
-impl CoupleTransform {
-    /// The transform the neighbour side must have to agree with this one: the same axis and
-    /// centre with the opposite angle, or the opposite separation.
-    pub fn inverse(&self) -> CoupleTransform {
-        match self {
-            CoupleTransform::Rotational {
-                axis,
-                centre,
-                angle_degrees,
-            } => CoupleTransform::Rotational {
-                axis: *axis,
-                centre: *centre,
-                angle_degrees: angle_degrees.map(|a| -a),
-            },
-            CoupleTransform::Translational { separation } => CoupleTransform::Translational {
-                separation: separation.map(|s| -s),
-            },
-            other => other.clone(),
-        }
-    }
-
-    /// The `transformType` word, or `None` for [`CoupleTransform::Automatic`].
-    pub fn type_word(&self) -> Option<&'static str> {
-        match self {
-            CoupleTransform::Automatic => None,
-            CoupleTransform::None => Some("none"),
-            CoupleTransform::Rotational { .. } => Some("rotational"),
-            CoupleTransform::Translational { .. } => Some("translational"),
-        }
-    }
-}
-
-/// The partner of a `mapped` or `mappedWall` patch.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct MappedCoupling {
-    /// The region of the partner (`neighbourRegion`); `None` is this mesh.
-    pub neighbour_region: Option<String>,
-    /// The partner patch (`neighbourPatch`).
-    pub neighbour_patch: String,
-    /// How this side maps onto the partner.
-    pub transform: CoupleTransform,
-}
-
-/// Where a `mappedInternal` patch samples the cells.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum MappedOffset {
-    /// `distance`: along the face normals, in metres. The normals point out of the mesh, so
-    /// sampling inside needs a negative distance.
-    Normal {
-        /// The distance in metres.
-        distance: f64,
-    },
-    /// `offset`: the same vector for every face, in metres.
-    Direction {
-        /// The offset vector in metres.
-        offset: DVec3,
-    },
-}
-
-impl PatchType {
-    /// The type word as a blockMeshDict writes it, for example `symmetryPlane`.
-    pub fn type_word(&self) -> &str {
-        match self {
-            PatchType::Patch => "patch",
-            PatchType::Wall => "wall",
-            PatchType::Empty => "empty",
-            PatchType::SymmetryPlane => "symmetryPlane",
-            PatchType::Symmetry => "symmetry",
-            PatchType::Wedge => "wedge",
-            PatchType::Cyclic { .. } => "cyclic",
-            PatchType::CyclicSlip { .. } => "cyclicSlip",
-            PatchType::Mapped(_) => "mapped",
-            PatchType::MappedWall(_) => "mappedWall",
-            PatchType::MappedInternal { .. } => "mappedInternal",
-            PatchType::MappedExtrudedWall { .. } => "mappedExtrudedWall",
-            PatchType::Other(word) => word,
-        }
-    }
-
-    /// The partner patch this type names (`neighbourPatch`), if it names one.
-    pub fn neighbour_patch(&self) -> Option<&str> {
-        match self {
-            PatchType::Cyclic {
-                neighbour_patch, ..
-            }
-            | PatchType::CyclicSlip {
-                neighbour_patch, ..
-            }
-            | PatchType::MappedExtrudedWall {
-                neighbour_patch, ..
-            } => Some(neighbour_patch),
-            PatchType::Mapped(coupling) | PatchType::MappedWall(coupling) => {
-                Some(&coupling.neighbour_patch)
-            }
-            _ => None,
-        }
-    }
-
-    /// The region of the partner (`neighbourRegion`); `None` for this mesh or a type without
-    /// a partner region.
-    pub fn neighbour_region(&self) -> Option<&str> {
-        match self {
-            PatchType::Mapped(coupling) | PatchType::MappedWall(coupling) => {
-                coupling.neighbour_region.as_deref()
-            }
-            PatchType::MappedInternal {
-                neighbour_region, ..
-            }
-            | PatchType::MappedExtrudedWall {
-                neighbour_region, ..
-            } => neighbour_region.as_deref(),
-            _ => None,
-        }
-    }
-
-    /// The same type naming `name` as its partner patch (a type without one is unchanged).
-    pub fn with_neighbour_patch(&self, name: &str) -> PatchType {
-        let mut changed = self.clone();
-        match &mut changed {
-            PatchType::Cyclic {
-                neighbour_patch, ..
-            }
-            | PatchType::CyclicSlip {
-                neighbour_patch, ..
-            }
-            | PatchType::MappedExtrudedWall {
-                neighbour_patch, ..
-            } => *neighbour_patch = name.to_string(),
-            PatchType::Mapped(coupling) | PatchType::MappedWall(coupling) => {
-                coupling.neighbour_patch = name.to_string();
-            }
-            _ => {}
-        }
-        changed
-    }
-
-    /// The transform of a coupled type, if it has one.
-    pub fn transform(&self) -> Option<&CoupleTransform> {
-        match self {
-            PatchType::Cyclic { transform, .. } | PatchType::CyclicSlip { transform, .. } => {
-                Some(transform)
-            }
-            PatchType::Mapped(coupling) | PatchType::MappedWall(coupling) => {
-                Some(&coupling.transform)
-            }
-            _ => None,
-        }
-    }
-
-    /// True for `cyclic` and `cyclicSlip`, whose faces must match the neighbour's one to one.
-    pub fn is_cyclic(&self) -> bool {
-        matches!(
-            self,
-            PatchType::Cyclic { .. } | PatchType::CyclicSlip { .. }
-        )
-    }
-
-    /// True for the coupled and mapped types (they name a partner or sample another place).
-    pub fn is_coupled(&self) -> bool {
-        self.is_cyclic()
-            || matches!(
-                self,
-                PatchType::Mapped(_)
-                    | PatchType::MappedWall(_)
-                    | PatchType::MappedInternal { .. }
-                    | PatchType::MappedExtrudedWall { .. }
-            )
-    }
-
-    /// The type the partner patch needs so the pair agrees: the same type naming `own_name`,
-    /// with the inverse transform (and, for `mappedExtrudedWall`, the other side of the
-    /// extrusion). `None` for types without a partner in this mesh.
-    pub fn partner_type(&self, own_name: &str) -> Option<PatchType> {
-        if self.neighbour_region().is_some() {
-            return None;
-        }
-        Some(match self {
-            PatchType::Cyclic { transform, .. } => PatchType::Cyclic {
-                neighbour_patch: own_name.to_string(),
-                transform: transform.inverse(),
-            },
-            PatchType::CyclicSlip { transform, .. } => PatchType::CyclicSlip {
-                neighbour_patch: own_name.to_string(),
-                transform: transform.inverse(),
-            },
-            PatchType::Mapped(coupling) => PatchType::Mapped(MappedCoupling {
-                neighbour_region: None,
-                neighbour_patch: own_name.to_string(),
-                transform: coupling.transform.inverse(),
-            }),
-            PatchType::MappedWall(coupling) => PatchType::MappedWall(MappedCoupling {
-                neighbour_region: None,
-                neighbour_patch: own_name.to_string(),
-                transform: coupling.transform.inverse(),
-            }),
-            PatchType::MappedExtrudedWall {
-                is_extruded_region, ..
-            } => PatchType::MappedExtrudedWall {
-                neighbour_region: None,
-                neighbour_patch: own_name.to_string(),
-                is_extruded_region: !is_extruded_region,
-            },
-            _ => return None,
-        })
-    }
-}
-
-/// A boundary patch.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Patch {
-    /// Unique patch name.
-    pub name: String,
-    /// Patch type.
-    pub patch_type: PatchType,
-    /// Block faces assigned to the patch.
-    pub faces: Vec<FaceId>,
-    /// The patch groups it belongs to (`inGroups`), in the order written; a patch may be in
-    /// several.
-    #[serde(default)]
-    pub groups: Vec<String>,
-}
-
-/// How the mesh is scaled (the keywords are mutually exclusive).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Scaling {
-    /// No scaling keyword.
-    None,
-    /// `units [mm]`: the unit name.
-    Units(String),
-    /// `scale 0.001`.
-    Scale(f64),
-    /// `convertToMeters 0.001`.
-    ConvertToMeters(f64),
-}
-
-/// The default patch for faces not assigned to any patch.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct DefaultPatch {
-    /// Patch name.
-    pub name: String,
-    /// Patch type.
-    pub patch_type: PatchType,
-}
-
-/// Global dictionary settings.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Settings {
-    /// Scaling keyword.
-    pub scaling: Scaling,
-    /// `verbose`.
-    pub is_verbose: bool,
-    /// `checkBlockFaceOrientation`.
-    pub does_check_block_face_orientation: bool,
-    /// `defaultPatch`, if set.
-    pub default_patch: Option<DefaultPatch>,
-    /// `mergePatchPairs` as (master, slave) names.
-    pub merge_patch_pairs: Vec<(String, String)>,
-    /// The `geometry` dictionary entries that `project` refers to.
-    pub geometry: Vec<GeometryEntry>,
-    /// Top-level entries gui4blockMesh does not model (for example `mergeTolerance`), as
-    /// complete dictionary text, written back unchanged on export.
-    #[serde(default)]
-    pub passthrough_entries: Vec<String>,
-    /// Entries of a patch that gui4blockMesh does not model (for example `transform`), by patch
-    /// name, as dictionary text written back unchanged inside that patch.
-    #[serde(default)]
-    pub patch_passthrough: BTreeMap<String, Vec<String>>,
-    /// Patch names in the order they are written; patches not listed follow alphabetically.
-    #[serde(default)]
-    pub patch_order: Vec<String>,
-    /// Patch faces collapsed to a line or point (for example the faces on a wedge axis), by
-    /// patch name, as the four corners written in the file. They are not faces of the model
-    /// but are written back so blockMesh still creates the patch.
-    #[serde(default)]
-    pub patch_degenerate_faces: BTreeMap<String, Vec<Vec<crate::ids::VertexId>>>,
-    /// The non-conformal couples OpenFOAM 14's createNonConformalCouples makes after
-    /// blockMesh, kept in `createNonConformalCouplesDict` beside the blockMeshDict.
-    #[serde(default)]
-    pub non_conformal: NonConformalSetup,
-    /// The relations between edges and points. blockMesh never sees them; the
-    /// export keeps them as marked comments.
-    #[serde(default)]
-    pub relations: Vec<crate::relations::Relation>,
-    /// The locked elements and what each keeps, kept like the relations.
-    #[serde(default)]
-    pub locks: BTreeMap<crate::relations::LockedElement, crate::relations::LockAxes>,
-    /// The reference planes and axes. blockMesh never sees them; the export keeps them as
-    /// marked comments.
-    #[serde(default)]
-    pub references: Vec<crate::references::Reference>,
-    /// The variables, in the order they are listed: written at the top of the dictionary.
-    #[serde(default)]
-    pub variables: Vec<Variable>,
-    /// Point coordinates given by an expression, by point and axis (x, y, z).
-    #[serde(default)]
-    pub point_expressions: BTreeMap<crate::ids::VertexId, [Option<Bound>; 3]>,
-    /// Cell counts given by an expression, by block and direction (x1, x2, x3).
-    #[serde(default)]
-    pub cell_expressions: BTreeMap<crate::ids::BlockId, [Option<Bound>; 3]>,
-}
-
-/// A named value: a number or an expression over the variables before it
-/// (`foam_dict::expressions`), in dictionary units.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Variable {
-    /// Its name, a dictionary word.
-    pub name: String,
-    /// Its expression: a number, or `#calc` syntax with plain variable names.
-    pub expression: String,
-}
-
-/// Something given by an expression, with the value it gave last (metres for a coordinate,
-/// the count for cells): an edit that leaves it at another value ends the binding.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Bound {
-    /// The expression, in dictionary units.
-    pub expression: String,
-    /// What it gave when last applied.
-    pub value: f64,
-}
-
-/// A non-conformal couple: createNonConformalCouples adds a `nonConformalCyclic` pair
-/// `<name>_on_<patch>` over the two original patches, which stay as they are (type `patch`
-/// or `wall`) and need not match face for face.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct NonConformalCouple {
-    /// The couple's name (the dictionary keyword); the coupled patches are named after it.
-    pub name: String,
-    /// The original patch of the owner side.
-    pub owner_patch: String,
-    /// The original patch of the neighbour side.
-    pub neighbour_patch: String,
-    /// The transform from the neighbour to the owner; its lengths are metres, which is also
-    /// what the dictionary has (createNonConformalCouples runs on the mesh in metres).
-    pub transform: CoupleTransform,
-}
-
-/// The contents of `createNonConformalCouplesDict`: the couples modelled and what is kept
-/// as written.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct NonConformalSetup {
-    /// The couples, in file order.
-    pub couples: Vec<NonConformalCouple>,
-    /// Couple entries gui4blockMesh does not model (between regions, with `owner` and
-    /// `neighbour` dictionaries or patch fields), as dictionary text written back unchanged.
-    pub kept_couples: Vec<String>,
-    /// Top-level entries other than `nonConformalCouples` (such as `fields yes;`), as
-    /// dictionary text written back unchanged.
-    pub kept_entries: Vec<String>,
-    /// True if the file existed when the dictionary was read, so the export writes it back
-    /// even when every couple was removed.
-    pub was_read: bool,
-}
-
-impl NonConformalSetup {
-    /// True if there is nothing to write: no couple, nothing kept and no file read.
-    pub fn is_empty(&self) -> bool {
-        self.couples.is_empty()
-            && self.kept_couples.is_empty()
-            && self.kept_entries.is_empty()
-            && !self.was_read
-    }
-
-    /// The couples a patch is an original patch of, with the other side's name.
-    pub fn partners_of<'a>(&'a self, patch: &'a str) -> impl Iterator<Item = &'a str> + 'a {
-        self.couples.iter().filter_map(move |c| {
-            if c.owner_patch == patch {
-                Some(c.neighbour_patch.as_str())
-            } else if c.neighbour_patch == patch {
-                Some(c.owner_patch.as_str())
-            } else {
-                None
-            }
-        })
-    }
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            scaling: Scaling::None,
-            is_verbose: false,
-            does_check_block_face_orientation: true,
-            default_patch: None,
-            merge_patch_pairs: Vec::new(),
-            geometry: Vec::new(),
-            passthrough_entries: Vec::new(),
-            patch_passthrough: BTreeMap::new(),
-            patch_order: Vec::new(),
-            patch_degenerate_faces: BTreeMap::new(),
-            non_conformal: NonConformalSetup::default(),
-            relations: Vec::new(),
-            locks: BTreeMap::new(),
-            references: Vec::new(),
-            variables: Vec::new(),
-            point_expressions: BTreeMap::new(),
-            cell_expressions: BTreeMap::new(),
-        }
+impl Block {
+    /// How many cells it has.
+    pub fn n_cells(&self) -> u64 {
+        (self.cells.iter()).fold(1, |n, cells| n.saturating_mul(u64::from(*cells)))
     }
 }
 
@@ -796,17 +321,6 @@ pub enum ElementState {
     Closed,
     /// A part is missing; the geometry is in an illegal intermediate state.
     Broken,
-}
-
-/// Whether an element differs from the last export.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ChangeState {
-    /// Same as at the last export (or load).
-    Unchanged,
-    /// Created since the last export.
-    Added,
-    /// Modified since the last export.
-    Edited,
 }
 
 #[cfg(test)]

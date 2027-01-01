@@ -64,248 +64,242 @@ fn is_word_terminator(c: char) -> bool {
 
 /// Splits `source` into tokens; comments are skipped and counted.
 pub(crate) fn tokenize(source: &str) -> Result<Lexed, ParseError> {
-    let chars: Vec<char> = source.chars().collect();
-    let (mut i, mut line, mut column) = (0usize, 1usize, 1usize);
-    let mut tokens = Vec::new();
-    let mut n_comments_dropped = 0;
-    // After `#eval` (and an optional field size), a `{` opens the expression, not a dictionary.
-    let mut is_eval_body_next = false;
-
-    // Advances one character, tracking the position.
-    macro_rules! advance {
-        () => {{
-            if chars[i] == '\n' {
-                line += 1;
-                column = 1;
-            } else {
-                column += 1;
-            }
-            i += 1;
-        }};
-    }
-    let error_at = |kind, line, column| ParseError { kind, line, column };
-
-    while i < chars.len() {
-        let c = chars[i];
-        let next = chars.get(i + 1).copied();
-        let (start_line, start_column) = (line, column);
-        let is_token_start =
-            !(c.is_whitespace() || (c == '/' && matches!(next, Some('/') | Some('*'))));
-        let is_eval_body_waiting = is_token_start && std::mem::take(&mut is_eval_body_next);
-        if c.is_whitespace() {
-            advance!();
-        } else if c == '/' && next == Some('/') {
-            let start = i;
-            while i < chars.len() && chars[i] != '\n' {
-                advance!();
-            }
-            let comment: String = chars[start..i].iter().collect();
-            if !is_banner_comment(&comment) {
-                n_comments_dropped += 1;
-            }
-        } else if c == '/' && next == Some('*') {
-            let start = i;
-            advance!();
-            advance!();
-            loop {
-                if i >= chars.len() {
-                    return Err(error_at(
-                        ParseErrorKind::UnterminatedComment,
-                        start_line,
-                        start_column,
-                    ));
-                }
-                if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
-                    advance!();
-                    advance!();
-                    break;
-                }
-                advance!();
-            }
-            let comment: String = chars[start..i].iter().collect();
-            if !is_banner_comment(&comment) {
-                n_comments_dropped += 1;
-            }
-        } else if c == '{' && is_eval_body_waiting {
-            advance!();
-            let (body_line, body_column) = (line, column);
-            let mut depth = 1usize;
-            let mut body = String::new();
-            loop {
-                let Some(&ch) = chars.get(i) else {
-                    return Err(error_at(
-                        ParseErrorKind::UnexpectedEnd,
-                        start_line,
-                        start_column,
-                    ));
-                };
-                advance!();
-                match ch {
-                    '{' => depth += 1,
-                    '}' => {
-                        depth -= 1;
-                        if depth == 0 {
-                            break;
-                        }
-                    }
-                    _ => {}
-                }
-                body.push(ch);
-            }
-            tokens.push(Token {
-                kind: TokenKind::Str(body),
-                line: body_line,
-                column: body_column,
-            });
-        } else if c == '$' && next == Some('{') && chars.get(i + 2) == Some(&'{') {
-            // `${{ expression }}`, the openfoam.com shorthand for `#eval{ expression }`.
-            advance!();
-            advance!();
-            advance!();
-            let (body_line, body_column) = (line, column);
-            let mut depth = 0usize;
-            let mut body = String::new();
-            loop {
-                let Some(&ch) = chars.get(i) else {
-                    return Err(error_at(
-                        ParseErrorKind::UnexpectedEnd,
-                        start_line,
-                        start_column,
-                    ));
-                };
-                if ch == '}' && depth == 0 && chars.get(i + 1) == Some(&'}') {
-                    advance!();
-                    advance!();
-                    break;
-                }
-                match ch {
-                    '{' => depth += 1,
-                    '}' => depth = depth.saturating_sub(1),
-                    _ => {}
-                }
-                body.push(ch);
-                advance!();
-            }
-            tokens.push(Token {
-                kind: TokenKind::Word(EVAL_DIRECTIVE.to_string()),
-                line: start_line,
-                column: start_column,
-            });
-            tokens.push(Token {
-                kind: TokenKind::Str(body),
-                line: body_line,
-                column: body_column,
-            });
-        } else if c == '"' {
-            advance!();
-            let mut text = String::new();
-            loop {
-                if i >= chars.len() {
-                    return Err(error_at(
-                        ParseErrorKind::UnterminatedString,
-                        start_line,
-                        start_column,
-                    ));
-                }
-                if chars[i] == '\\' && chars.get(i + 1) == Some(&'"') {
-                    text.push('"');
-                    advance!();
-                    advance!();
-                } else if chars[i] == '"' {
-                    advance!();
-                    break;
-                } else {
-                    text.push(chars[i]);
-                    advance!();
-                }
-            }
-            tokens.push(Token {
-                kind: TokenKind::Str(text),
-                line: start_line,
-                column: start_column,
-            });
-        } else if c == '#' && next == Some('{') {
-            advance!();
-            advance!();
-            let mut text = String::new();
-            loop {
-                if i >= chars.len() {
-                    return Err(error_at(
-                        ParseErrorKind::UnterminatedCodeBlock,
-                        start_line,
-                        start_column,
-                    ));
-                }
-                if chars[i] == '#' && chars.get(i + 1) == Some(&'}') {
-                    advance!();
-                    advance!();
-                    break;
-                }
-                text.push(chars[i]);
-                advance!();
-            }
-            tokens.push(Token {
-                kind: TokenKind::Code(text),
-                line: start_line,
-                column: start_column,
-            });
-        } else if let Some(kind) = match c {
-            '(' => Some(TokenKind::LParen),
-            ')' => Some(TokenKind::RParen),
-            '{' => Some(TokenKind::LBrace),
-            '}' => Some(TokenKind::RBrace),
-            '[' => Some(TokenKind::LBracket),
-            ']' => Some(TokenKind::RBracket),
-            ';' => Some(TokenKind::Semicolon),
-            _ => None,
-        } {
-            advance!();
-            tokens.push(Token {
-                kind,
-                line: start_line,
-                column: start_column,
-            });
-        } else {
-            let mut word = String::new();
-            while i < chars.len() {
-                if chars[i] == '{' && word.ends_with('$') {
-                    // `${name}` macro reference: keep the braces inside the word.
-                    while i < chars.len() && chars[i] != '}' {
-                        word.push(chars[i]);
-                        advance!();
-                    }
-                    if i < chars.len() {
-                        word.push('}');
-                        advance!();
-                    }
-                    continue;
-                }
-                if is_word_terminator(chars[i]) {
-                    break;
-                }
-                let at_comment = chars[i] == '/'
-                    && matches!(chars.get(i + 1), Some('/') | Some('*'))
-                    && !word.is_empty();
-                if at_comment {
-                    break;
-                }
-                word.push(chars[i]);
-                advance!();
-            }
-            is_eval_body_next = word == EVAL_DIRECTIVE
-                || (is_eval_body_waiting && word.chars().all(|c| c.is_ascii_digit()));
-            tokens.push(Token {
-                kind: TokenKind::Word(word),
-                line: start_line,
-                column: start_column,
-            });
-        }
+    let mut lexer = Lexer {
+        chars: source.chars().collect(),
+        i: 0,
+        line: 1,
+        column: 1,
+        tokens: Vec::new(),
+        n_comments_dropped: 0,
+        is_eval_body_next: false,
+    };
+    while lexer.i < lexer.chars.len() {
+        lexer.read_next()?;
     }
     Ok(Lexed {
-        tokens,
-        n_comments_dropped,
-        end_line: line,
-        end_column: column,
+        tokens: lexer.tokens,
+        n_comments_dropped: lexer.n_comments_dropped,
+        end_line: lexer.line,
+        end_column: lexer.column,
+    })
+}
+
+/// A 1-based line and column.
+type Place = (usize, usize);
+
+/// The text being split and how far it has been read.
+struct Lexer {
+    chars: Vec<char>,
+    /// The next character.
+    i: usize,
+    line: usize,
+    column: usize,
+    tokens: Vec<Token>,
+    n_comments_dropped: usize,
+    /// After `#eval` (and an optional field size), a `{` opens the expression, not a
+    /// dictionary.
+    is_eval_body_next: bool,
+}
+
+impl Lexer {
+    /// The character `ahead` places after the next one.
+    fn peek(&self, ahead: usize) -> Option<char> {
+        self.chars.get(self.i + ahead).copied()
+    }
+
+    /// True if the text goes on with `text`.
+    fn is_at(&self, text: &str) -> bool {
+        (text.chars().enumerate()).all(|(n, c)| self.peek(n) == Some(c))
+    }
+
+    /// Takes the next character, if there is one.
+    fn take(&mut self) -> Option<char> {
+        let c = self.peek(0)?;
+        if c == '\n' {
+            self.line += 1;
+            self.column = 1;
+        } else {
+            self.column += 1;
+        }
+        self.i += 1;
+        Some(c)
+    }
+
+    /// Passes over `n` characters.
+    fn skip(&mut self, n: usize) {
+        for _ in 0..n {
+            self.take();
+        }
+    }
+
+    fn place(&self) -> Place {
+        (self.line, self.column)
+    }
+
+    fn push(&mut self, kind: TokenKind, (line, column): Place) {
+        self.tokens.push(Token { kind, line, column });
+    }
+
+    /// Reads white space, a comment or a token.
+    fn read_next(&mut self) -> Result<(), ParseError> {
+        let start = self.place();
+        let Some(c) = self.peek(0) else {
+            return Ok(());
+        };
+        if c.is_whitespace() {
+            self.skip(1);
+            return Ok(());
+        }
+        if self.is_at("//") || self.is_at("/*") {
+            return self.read_comment();
+        }
+        let is_eval_body_waiting = std::mem::take(&mut self.is_eval_body_next);
+        if c == '{' && is_eval_body_waiting {
+            self.skip(1);
+            let body_start = self.place();
+            let body = self.expression(false, start)?;
+            self.push(TokenKind::Str(body), body_start);
+        } else if self.is_at("${{") {
+            // `${{ expression }}`, the openfoam.com shorthand for `#eval{ expression }`.
+            self.skip(3);
+            let body_start = self.place();
+            let body = self.expression(true, start)?;
+            self.push(TokenKind::Word(EVAL_DIRECTIVE.to_string()), start);
+            self.push(TokenKind::Str(body), body_start);
+        } else if c == '"' {
+            self.skip(1);
+            let text = self.string(start)?;
+            self.push(TokenKind::Str(text), start);
+        } else if self.is_at("#{") {
+            self.skip(2);
+            let code = self.up_to("#}", ParseErrorKind::UnterminatedCodeBlock, start)?;
+            self.push(TokenKind::Code(code), start);
+        } else if let Some(kind) = sign(c) {
+            self.skip(1);
+            self.push(kind, start);
+        } else {
+            let word = self.word();
+            self.is_eval_body_next = word == EVAL_DIRECTIVE
+                || (is_eval_body_waiting && word.chars().all(|c| c.is_ascii_digit()));
+            self.push(TokenKind::Word(word), start);
+        }
+        Ok(())
+    }
+
+    /// Passes over a comment and counts it if it says something.
+    fn read_comment(&mut self) -> Result<(), ParseError> {
+        let (first, start) = (self.i, self.place());
+        let is_block = self.is_at("/*");
+        self.skip(2);
+        if is_block {
+            self.up_to("*/", ParseErrorKind::UnterminatedComment, start)?;
+        } else {
+            while self.peek(0).is_some_and(|c| c != '\n') {
+                self.skip(1);
+            }
+        }
+        let comment: String = self.chars[first..self.i].iter().collect();
+        if !is_banner_comment(&comment) {
+            self.n_comments_dropped += 1;
+        }
+        Ok(())
+    }
+
+    /// The text up to `end`, which is passed over; `problem` at `start` if it never comes.
+    fn up_to(
+        &mut self,
+        end: &str,
+        problem: ParseErrorKind,
+        start: Place,
+    ) -> Result<String, ParseError> {
+        let mut text = String::new();
+        while !self.is_at(end) {
+            let Some(c) = self.take() else {
+                return Err(error_at(problem, start));
+            };
+            text.push(c);
+        }
+        self.skip(end.chars().count());
+        Ok(text)
+    }
+
+    /// An expression up to the brace that closes it (two of them with `is_double`), which is
+    /// passed over. Braces inside it come in pairs.
+    fn expression(&mut self, is_double: bool, start: Place) -> Result<String, ParseError> {
+        let end = if is_double { "}}" } else { "}" };
+        let mut depth = 0usize;
+        let mut body = String::new();
+        while !(depth == 0 && self.is_at(end)) {
+            let Some(c) = self.take() else {
+                return Err(error_at(ParseErrorKind::UnexpectedEnd, start));
+            };
+            match c {
+                '{' => depth += 1,
+                '}' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            body.push(c);
+        }
+        self.skip(end.len());
+        Ok(body)
+    }
+
+    /// The rest of a string whose opening quote was read; `\"` in it is a quote.
+    fn string(&mut self, start: Place) -> Result<String, ParseError> {
+        let mut text = String::new();
+        loop {
+            if self.is_at("\\\"") {
+                self.skip(1);
+            } else if self.is_at("\"") {
+                self.skip(1);
+                return Ok(text);
+            }
+            let Some(c) = self.take() else {
+                return Err(error_at(ParseErrorKind::UnterminatedString, start));
+            };
+            text.push(c);
+        }
+    }
+
+    /// A bare word. `${name}` in it keeps its braces.
+    fn word(&mut self) -> String {
+        let mut word = String::new();
+        while let Some(c) = self.peek(0) {
+            if c == '{' && word.ends_with('$') {
+                while let Some(c) = self.take() {
+                    word.push(c);
+                    if c == '}' {
+                        break;
+                    }
+                }
+                continue;
+            }
+            let is_comment = !word.is_empty() && (self.is_at("//") || self.is_at("/*"));
+            if is_word_terminator(c) || is_comment {
+                break;
+            }
+            word.push(c);
+            self.skip(1);
+        }
+        word
+    }
+}
+
+fn error_at(kind: ParseErrorKind, (line, column): Place) -> ParseError {
+    ParseError { kind, line, column }
+}
+
+/// The token of a sign that stands for itself.
+fn sign(c: char) -> Option<TokenKind> {
+    Some(match c {
+        '(' => TokenKind::LParen,
+        ')' => TokenKind::RParen,
+        '{' => TokenKind::LBrace,
+        '}' => TokenKind::RBrace,
+        '[' => TokenKind::LBracket,
+        ']' => TokenKind::RBracket,
+        ';' => TokenKind::Semicolon,
+        _ => return None,
     })
 }
 

@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 
 use geometry::GeometryShape;
 use mesh_model::{
-    BlockMeshModel, CoupleTransform, FaceKind, Grading, GradingEntry, LineShape, MappedOffset,
-    PatchType, Scaling,
+    BlockMeshModel, CoupleTransform, Face, FaceKind, Grading, GradingEntry, Line, LineShape,
+    MappedOffset, PatchType, Scaling, VertexId,
 };
 
 use super::format::{BANNER, FOOTER, direction, exact, is_valid_word, number, point};
@@ -45,17 +45,22 @@ pub(crate) fn render_entries(model: &BlockMeshModel, plan: &ExportPlan) -> Strin
         .keeps_loose_geometry
         .then(|| plan.loose_geometry(model));
     if let Some(loose) = &loose {
-        write_loose_geometry(&mut out, loose, plan);
+        write_loose_geometry(&mut out, model, loose, plan);
     }
     super::relation_comments::write(&mut out, model, plan, loose.as_ref());
     out
 }
 
 /// Loose edges and faces as comments that blockMesh ignores and the reader reads back: a
-/// heading, then one `// gui4blockMesh loose-edge (3 7)` or `// gui4blockMesh loose-face
-/// (3 7 8 9)` line each. Every line starts with the marker, so none counts as a comment that
-/// a later import drops.
-fn write_loose_geometry(out: &mut String, loose: &LooseGeometry, plan: &ExportPlan) {
+/// heading, then a line each. A straight edge or a plain face is written as its points,
+/// `// gui4blockMesh loose-edge (3 7)`, any other as its entry in `edges` or `faces` would be.
+/// Every line starts with the marker, so none counts as a comment that a later import drops.
+fn write_loose_geometry(
+    out: &mut String,
+    model: &BlockMeshModel,
+    loose: &LooseGeometry,
+    plan: &ExportPlan,
+) {
     if loose.edges.is_empty() && loose.faces.is_empty() {
         return;
     }
@@ -63,21 +68,19 @@ fn write_loose_geometry(out: &mut String, loose: &LooseGeometry, plan: &ExportPl
         out,
         "{LOOSE_GEOMETRY_MARKER}: edges and faces no block uses, kept for the GUI"
     );
-    for (start, end) in &loose.edges {
-        let _ = writeln!(
-            out,
-            "{LOOSE_GEOMETRY_MARKER} loose-edge ({} {})",
-            plan.label(*start),
-            plan.label(*end)
-        );
+    let labels = |points: &[VertexId]| {
+        let labels: Vec<&str> = points.iter().map(|v| plan.label(*v)).collect();
+        labels.join(" ")
+    };
+    for line in loose.edges.iter().filter_map(|id| model.line(*id)) {
+        let text = edge_text(line, plan)
+            .unwrap_or_else(|| format!("({})", labels(&[line.start, line.end])));
+        let _ = writeln!(out, "{LOOSE_GEOMETRY_MARKER} loose-edge {text}");
     }
-    for face in &loose.faces {
-        let labels: Vec<&str> = face.iter().map(|v| plan.label(*v)).collect();
-        let _ = writeln!(
-            out,
-            "{LOOSE_GEOMETRY_MARKER} loose-face ({})",
-            labels.join(" ")
-        );
+    for face in loose.faces.iter().filter_map(|id| model.face(*id)) {
+        let text = face_text(face, &plan.loop_labels(&face.vertices))
+            .unwrap_or_else(|| format!("({})", labels(&face.vertices)));
+        let _ = writeln!(out, "{LOOSE_GEOMETRY_MARKER} loose-face {text}");
     }
     out.push('\n');
 }
@@ -265,74 +268,70 @@ fn points_text(points: &[glam::DVec3], factor: f64) -> String {
     format!("({})", parts.join(" "))
 }
 
-/// The `edges` list: every line that is not straight.
+/// The `edges` list: every edge of a written block that is not straight. blockMesh stops at a
+/// curve that is on no block; those are kept as comments ([`write_loose_geometry`]).
 fn write_edges(out: &mut String, model: &BlockMeshModel, plan: &ExportPlan) {
-    let mut lines = Vec::new();
-    for (_, line) in model.iter_lines() {
-        let (a, b) = (plan.label(line.start), plan.label(line.end));
-        if !(plan.vertex_labels.contains_key(&line.start)
-            && plan.vertex_labels.contains_key(&line.end))
-        {
-            continue;
+    let block_edges = plan.block_edges(model);
+    let entries = (model.iter_lines())
+        .filter(|(_, line)| {
+            block_edges.contains(&(line.start.min(line.end), line.start.max(line.end)))
+        })
+        .filter_map(|(_, line)| edge_text(line, plan));
+    write_list(out, "edges", entries.collect());
+}
+
+/// A line as its entry in `edges`; `None` if it is straight.
+fn edge_text(line: &Line, plan: &ExportPlan) -> Option<String> {
+    let (a, b, f) = (plan.label(line.start), plan.label(line.end), plan.factor);
+    Some(match &line.shape {
+        LineShape::Straight => return None,
+        LineShape::ArcThroughPoint(through) => format!("arc {a} {b} {}", point(*through, f)),
+        LineShape::ArcAngleAxis { angle_deg, axis } => {
+            format!("arc {a} {b} {} {}", exact(*angle_deg), direction(*axis))
         }
-        let f = plan.factor;
-        let text = match &line.shape {
-            LineShape::Straight => continue,
-            LineShape::ArcThroughPoint(through) => format!("arc {a} {b} {}", point(*through, f)),
-            LineShape::ArcAngleAxis { angle_deg, axis } => {
-                format!("arc {a} {b} {} {}", exact(*angle_deg), direction(*axis))
-            }
-            LineShape::Spline(points) if !points.is_empty() => {
-                format!("spline {a} {b} {}", points_text(points, f))
-            }
-            LineShape::PolyLine(points) if !points.is_empty() => {
-                format!("polyLine {a} {b} {}", points_text(points, f))
-            }
-            LineShape::BSpline(points) if !points.is_empty() => {
-                format!("BSpline {a} {b} {}", points_text(points, f))
-            }
-            LineShape::Spline(_) | LineShape::PolyLine(_) | LineShape::BSpline(_) => continue,
-            LineShape::Project(names) => format!("project {a} {b} ({})", names.join(" ")),
-            LineShape::ProjectCurve(names) => {
-                format!("projectCurve {a} {b} ({})", names.join(" "))
-            }
-        };
-        lines.push(text);
-    }
-    if lines.is_empty() {
-        return;
-    }
-    out.push_str("edges\n(\n");
-    for text in lines {
-        let _ = writeln!(out, "    {text}");
-    }
-    out.push_str(");\n\n");
+        LineShape::Spline(points) if !points.is_empty() => {
+            format!("spline {a} {b} {}", points_text(points, f))
+        }
+        LineShape::PolyLine(points) if !points.is_empty() => {
+            format!("polyLine {a} {b} {}", points_text(points, f))
+        }
+        LineShape::BSpline(points) if !points.is_empty() => {
+            format!("BSpline {a} {b} {}", points_text(points, f))
+        }
+        LineShape::Spline(_) | LineShape::PolyLine(_) | LineShape::BSpline(_) => return None,
+        LineShape::Project(names) => format!("project {a} {b} ({})", names.join(" ")),
+        LineShape::ProjectCurve(names) => format!("projectCurve {a} {b} ({})", names.join(" ")),
+    })
 }
 
 /// The `faces` list: projected and swept faces that a written block uses.
 fn write_faces(out: &mut String, model: &BlockMeshModel, plan: &ExportPlan) {
-    let mut lines = Vec::new();
-    for (_, face) in model.iter_faces() {
-        if face.vertices.len() < 3
-            || !plan.is_loop_writable(&face.vertices)
-            || plan.count_blocks_using_loop(&face.vertices) == 0
-        {
-            continue;
-        }
-        let labels = plan.loop_labels(&face.vertices);
-        match &face.kind {
-            FaceKind::Plain => {}
-            FaceKind::Project(geometry) => lines.push(format!("project ({labels}) {geometry}")),
-            FaceKind::Sweep(fraction) => {
-                lines.push(format!("sweep ({labels}) {}", exact(*fraction)));
-            }
-        }
+    let entries = (model.iter_faces())
+        .filter(|(_, face)| {
+            face.vertices.len() >= 3
+                && plan.is_loop_writable(&face.vertices)
+                && plan.count_blocks_using_loop(&face.vertices) > 0
+        })
+        .filter_map(|(_, face)| face_text(face, &plan.loop_labels(&face.vertices)));
+    write_list(out, "faces", entries.collect());
+}
+
+/// A face as its entry in `faces`; `None` if it is plain.
+fn face_text(face: &Face, labels: &str) -> Option<String> {
+    match &face.kind {
+        FaceKind::Plain => None,
+        FaceKind::Project(geometry) => Some(format!("project ({labels}) {geometry}")),
+        FaceKind::Sweep(fraction) => Some(format!("sweep ({labels}) {}", exact(*fraction))),
     }
-    if lines.is_empty() {
+}
+
+/// The list `name` with one entry per line; nothing without entries.
+fn write_list(out: &mut String, name: &str, entries: Vec<String>) {
+    if entries.is_empty() {
         return;
     }
-    out.push_str("faces\n(\n");
-    for text in lines {
+    let _ = writeln!(out, "{name}\n(");
+    for text in entries {
         let _ = writeln!(out, "    {text}");
     }
     out.push_str(");\n\n");
@@ -473,7 +472,7 @@ fn write_coupling_entries(out: &mut String, patch_type: &PatchType, factor: f64)
 
 /// Patches in the order of the imported file, new ones after them alphabetically, and the
 /// patch named like the default patch last: blockMesh requires that.
-pub(crate) fn patches_in_write_order(model: &BlockMeshModel) -> Vec<&mesh_model::Patch> {
+pub fn patches_in_write_order(model: &BlockMeshModel) -> Vec<&mesh_model::Patch> {
     let settings = model.settings();
     let default_name = settings
         .default_patch

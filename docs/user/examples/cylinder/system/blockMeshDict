@@ -1,0 +1,157 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     | Website:  https://openfoam.org
+    \\  /    A nd           | Version:  14
+     \\/     M anipulation  |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      blockMeshDict;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+units [m];
+
+vertices
+(
+    (0.235355339059 0.235355339059 0)
+    (0.164644660941 0.235355339059 0)
+    (0.164644660941 0.164644660941 0)
+    (0.235355339059 0.164644660941 0)
+    (0 0 0)
+    (0.4 0 0)
+    (0.4 0.41 0)
+    (0 0.41 0)
+    (0.235355339059 0.235355339059 0.01)
+    (0.164644660941 0.235355339059 0.01)
+    (0.164644660941 0.164644660941 0.01)
+    (0.235355339059 0.164644660941 0.01)
+    (0 0 0.01)
+    (0.4 0 0.01)
+    (0.4 0.41 0.01)
+    (0 0.41 0.01)
+    (2.2 0 0)
+    (2.2 0.41 0)
+    (2.2 0 0.01)
+    (2.2 0.41 0.01)
+);
+
+blocks
+(
+    hex (5 6 0 3 13 14 8 11) (32 32 1) simpleGrading (1 0.125 1)
+    hex (8 9 15 14 0 1 7 6) (32 32 1) simpleGrading (1 8 1)
+    hex (12 15 9 10 4 7 1 2) (32 32 1) simpleGrading (1 0.125 1)
+    hex (10 11 13 12 2 3 5 4) (32 32 1) simpleGrading (1 8 1)
+    hex (5 6 14 13 16 17 19 18) (32 1 100) simpleGrading (1 1 2.5)
+);
+
+edges
+(
+    arc 0 1 (0.2 0.25 0)
+    arc 1 2 (0.15 0.2 0)
+    arc 2 3 (0.2 0.15 0)
+    arc 3 0 (0.25 0.2 0)
+    arc 11 8 (0.25 0.2 0.01)
+    arc 8 9 (0.2 0.25 0.01)
+    arc 9 10 (0.15 0.2 0.01)
+    arc 10 11 (0.2 0.15 0.01)
+);
+
+defaultPatch
+{
+    name    frontAndBack;
+    type    empty;
+}
+
+boundary
+(
+    cylinder
+    {
+        type wall;
+        faces
+        (
+            (3 11 8 0)
+            (8 9 1 0)
+            (10 2 1 9)
+            (10 11 3 2)
+        );
+    }
+    inlet
+    {
+        type patch;
+        faces
+        (
+            (12 15 7 4)
+        );
+    }
+    outlet
+    {
+        type patch;
+        faces
+        (
+            (16 17 19 18)
+        );
+    }
+    walls
+    {
+        type wall;
+        faces
+        (
+            (14 6 7 15)
+            (12 4 5 13)
+            (5 16 18 13)
+            (6 14 19 17)
+        );
+    }
+);
+
+// gui4blockMesh: relations, locks, anchors and reference geometry, kept for the GUI
+// gui4blockMesh anchor 0 1 2 3 4 5 6 7
+
+
+// gui4blockMesh steps 1 digits 12 loose yes body 0d29201b6c1129b751a0c596806aa604000009d7
+// gui4blockMesh opened| units [m];
+// gui4blockMesh opened| vertices
+// gui4blockMesh opened| (
+// gui4blockMesh opened| );
+// gui4blockMesh opened| blocks
+// gui4blockMesh opened| (
+// gui4blockMesh opened| );
+// gui4blockMesh opened| boundary
+// gui4blockMesh opened| (
+// gui4blockMesh opened| );
+// gui4blockMesh opened-points
+// gui4blockMesh step vertex new 0 (0.25 0.2 0) anchored
+// gui4blockMesh step revolve segments 4 angle full cells 24 fallback 10 at (0.2 0.2 0) along (0 0 1) points 1.1 made 1.1#1 1
+// gui4blockMesh + 1.1#2 2 1.1#3 3
+// gui4blockMesh step rotate 45 axis (0 0 1) pivot middle anchored points 1.1 2.1 2.2 2.3
+// gui4blockMesh step vertex new 4 (0 0 0) anchored
+// gui4blockMesh step vertex new 5 (0.4 0 0) anchored
+// gui4blockMesh step vertex new 6 (0.4 0.41 0) anchored
+// gui4blockMesh step vertex new 7 (0 0.41 0) anchored
+// gui4blockMesh step face 5.1 6.1 1.1 2.3
+// gui4blockMesh step face 1.1 2.1 7.1 6.1
+// gui4blockMesh step face 4.1 7.1 2.1 2.2
+// gui4blockMesh step face 2.2 2.3 5.1 4.1
+// gui4blockMesh step extrude depth 0.01 toward (0 0 1) cells 10 typed 1 faces 8 (1.1 2.3 5.1 6.1) 9 (1.1 2.1 6.1 7.1) 10 (2.1
+// gui4blockMesh + 2.2 4.1 7.1) 11 (2.2 2.3 4.1 5.1) copies 1.1 8 2.1 9 2.2 10 2.3 11 4.1 12 5.1 13 6.1 14 7.1 15
+// gui4blockMesh step extrude depth 1.8 toward (0.4082482904638631 0.40824829046386313 0.816496580927726) cells 10 typed 80
+// gui4blockMesh + faces 12 (5.1 6.1 12.6 12.7) copies 5.1 16 6.1 17 12.6 18 12.7 19
+// gui4blockMesh step cells 12 (2.2 2.3 4.1 5.1 12.3 12.4 12.5 12.6) counts (32 32 -) x2 (8)
+// gui4blockMesh step cells 12 (2.1 2.2 4.1 7.1 12.2 12.3 12.5 12.8) counts (32 - -)
+// gui4blockMesh step cells 12 (1.1 2.3 5.1 6.1 12.1 12.4 12.6 12.7) counts (32 - -)
+// gui4blockMesh step cells 12 (1.1 2.1 6.1 7.1 12.1 12.2 12.7 12.8) counts (32 - -)
+// gui4blockMesh step cells 13 (5.1 6.1 12.6 12.7 13.1 13.2 13.3 13.4) counts (- - 100) x3 (2.5)
+// gui4blockMesh step assign-faces new cylinder type Wall groups () faces 12 (1.1 2.1 12.1 12.2) 12 (1.1 2.3 12.1 12.4) 12 (2.1
+// gui4blockMesh + 2.2 12.2 12.3) 12 (2.2 2.3 12.3 12.4)
+// gui4blockMesh step assign-faces new inlet type Patch groups () faces 12 (4.1 7.1 12.5 12.8)
+// gui4blockMesh step assign-faces new outlet type Patch groups () faces 13 (13.1 13.2 13.3 13.4)
+// gui4blockMesh step assign-faces new walls type Wall groups () faces 12 (4.1 5.1 12.5 12.6) 12 (6.1 7.1 12.7 12.8) 13 (5.1
+// gui4blockMesh + 12.6 13.1 13.3) 13 (6.1 12.7 13.2 13.4)
+// gui4blockMesh step edit-default-patch name frontAndBack type Empty
+
+// ************************************************************************* //

@@ -1,6 +1,9 @@
 //! The edge tools: Mesh > Edge shape, the handles, the edge editor's
 //! shape, copying to the matching edges and projecting.
 
+use crate::input::shortcuts::InputAction;
+use crate::selection::ElementKind;
+use crate::selection::SelectionFilter;
 use mesh_model::LineShape;
 
 use super::*;
@@ -56,10 +59,15 @@ fn arc_from_the_menu_bulges_out_and_its_handle_drags_it_in_one_undo_step() {
         "it bulges away from the block"
     );
     assert_eq!(
-        app.history.labels().last().map(Message::resolve).as_deref(),
+        app.history
+            .edits
+            .labels()
+            .last()
+            .map(Message::resolve)
+            .as_deref(),
         Some("Edge shape: Arc")
     );
-    let n_steps = app.history.labels().len();
+    let n_steps = app.history.edits.labels().len();
 
     // Drag the diamond 30 px to the right in the select tool: it slides along the arc,
     // which keeps its circle.
@@ -84,13 +92,18 @@ fn arc_from_the_menu_bulges_out_and_its_handle_drags_it_in_one_undo_step() {
     assert!(
         before.centre.distance(after.centre) < 1e-9 && (before.radius - after.radius).abs() < 1e-9
     );
-    assert!(app.history.labels().len() > n_steps);
+    assert!(app.history.edits.labels().len() > n_steps);
     assert_eq!(
-        app.history.labels().last().map(Message::resolve).as_deref(),
+        app.history
+            .edits
+            .labels()
+            .last()
+            .map(Message::resolve)
+            .as_deref(),
         Some("Shape edge")
     );
     assert_eq!(
-        app.selection.control_points().len(),
+        app.pick.selection.control_points().len(),
         1,
         "the dragged control point is picked"
     );
@@ -111,16 +124,22 @@ fn control_points_are_picked_by_click_and_box_and_moved_by_the_move_tool_under_i
     // A click on the middle diamond picks it alone.
     let at = screen_of(&app, points[1]);
     click(&ctx, &mut app, 30, at);
-    let picked: Vec<_> = app.selection.control_points().iter().copied().collect();
+    let picked: Vec<_> = app
+        .pick
+        .selection
+        .control_points()
+        .iter()
+        .copied()
+        .collect();
     assert_eq!(picked, [crate::selection::ControlPoint::new(a, b, 1)]);
-    assert!(app.selection.points().is_empty());
+    assert!(app.pick.selection.points().is_empty());
     assert_eq!(
         app.resting_pivot(),
         Some(points[1]),
         "the pivot is the control point"
     );
     // A box around all three takes them (the handles stay shown through the picked one).
-    app.mouse_tool = MouseTool::Box(BoxMode::Replace);
+    app.pick.mouse_tool = MouseTool::Box(BoxMode::Replace);
     let corners: Vec<egui::Pos2> = points.iter().map(|p| screen_of(&app, *p)).collect();
     let area = egui::Rect::from_points(&corners).expand(8.0);
     let frame = drag_held(
@@ -132,12 +151,12 @@ fn control_points_are_picked_by_click_and_box_and_moved_by_the_move_tool_under_i
         egui::Modifiers::NONE,
     );
     assert_eq!(
-        app.selection.control_points().len(),
+        app.pick.selection.control_points().len(),
         3,
         "the box takes them all"
     );
     // The move tool moves the picked one along x only with X locked.
-    app.mouse_tool = MouseTool::Select;
+    app.pick.mouse_tool = MouseTool::Select;
     let at = screen_of(&app, points[1]);
     click(&ctx, &mut app, frame, at);
     run_frame_with(
@@ -174,8 +193,13 @@ fn control_points_are_picked_by_click_and_box_and_moved_by_the_move_tool_under_i
         "only the picked one"
     );
     assert_eq!(
-        app.history.labels().last().map(Message::resolve).as_deref(),
-        Some("Move points")
+        app.history
+            .edits
+            .labels()
+            .last()
+            .map(Message::resolve)
+            .as_deref(),
+        Some("Shape edge")
     );
     // Delete takes it out of the spline.
     app.handle_action(InputAction::DeleteSelection, &ctx);
@@ -205,7 +229,7 @@ fn edit_edge_sets_the_shape_and_copies_it_to_the_matching_edges() {
     app.handle_action(InputAction::EditEdge, &ctx);
     run_frames_from(&ctx, &mut app, 11, 1);
     let model = app.document().unwrap().model.clone();
-    let window = app.edge_window.as_mut().expect("open");
+    let window = app.windows.edge.as_mut().expect("open");
     let (start, end) = (window.start, window.end);
     let p = |id| model.vertex(id).unwrap().world_position;
     let place = super::super::edge_shape_fields::EdgePlace {
@@ -218,7 +242,7 @@ fn edit_edge_sets_the_shape_and_copies_it_to_the_matching_edges() {
     window.shape = super::super::edge_shape_fields::ShapeFields::of(&place, &wanted, 0.001);
     window.copies_to_matching = true;
     app.apply_edge_window();
-    assert!(app.edge_window.is_none());
+    assert!(app.windows.edge.is_none());
     let (a2, b2) = if start == a { (a, b) } else { (b, a) };
     assert!(matches!(
         shape_of(&app, a2, b2),
@@ -233,7 +257,12 @@ fn edit_edge_sets_the_shape_and_copies_it_to_the_matching_edges() {
         .count();
     assert_eq!(n_arcs, 4, "the edge and its three matching edges");
     assert_eq!(
-        app.history.labels().last().map(Message::resolve).as_deref(),
+        app.history
+            .edits
+            .labels()
+            .last()
+            .map(Message::resolve)
+            .as_deref(),
         Some("Edit edge"),
         "one step"
     );
@@ -258,7 +287,7 @@ fn the_check_finds_an_arc_point_on_the_edge_line() {
         &LineShape::ArcThroughPoint(middle),
     )
     .unwrap();
-    app.apply_edit(crate::editing::test_step("test"), vec![command]);
+    change_file(&mut app, vec![command]);
     let reports = crate::project::check_reports(&app.document().unwrap().model);
     assert!(
         reports
@@ -312,7 +341,7 @@ fn diamonds_show_on_one_edge_only_and_a_box_with_a_point_takes_just_the_point() 
         .unwrap()
         .1
         .vertices;
-    app.selection.add(
+    app.pick.selection.add(
         ElementKind::Line,
         &crate::selection::element_key(&[corners[3], corners[2]]),
     );
@@ -326,9 +355,9 @@ fn diamonds_show_on_one_edge_only_and_a_box_with_a_point_takes_just_the_point() 
         panic!("a spline");
     };
     // A box over the start point and the first diamond.
-    app.selection_filter = SelectionFilter::Only(ElementKind::Point);
-    app.view_options.mode = crate::viewport::scene::DisplayMode::XRay;
-    app.mouse_tool = MouseTool::Box(BoxMode::Replace);
+    app.pick.filter = SelectionFilter::Only(ElementKind::Point);
+    app.view.options.mode = crate::viewport::scene::DisplayMode::XRay;
+    app.pick.mouse_tool = MouseTool::Box(BoxMode::Replace);
     let start = app
         .document()
         .unwrap()
@@ -346,9 +375,12 @@ fn diamonds_show_on_one_edge_only_and_a_box_with_a_point_takes_just_the_point() 
         area.max,
         egui::Modifiers::NONE,
     );
-    assert!(app.selection.points().contains(&a), "the point is taken");
     assert!(
-        app.selection.control_points().is_empty(),
+        app.pick.selection.points().contains(&a),
+        "the point is taken"
+    );
+    assert!(
+        app.pick.selection.control_points().is_empty(),
         "the diamond is not"
     );
 }

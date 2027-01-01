@@ -1,6 +1,6 @@
 # Getting started
 
-_Last changed: 2026-12-24_
+_Last changed: 2026-12-25_
 
 ## Installing
 
@@ -148,7 +148,7 @@ crashes, a report is written to its `crash-reports` folder; please attach it whe
 ## Next
 
 - [Workflows](workflows.md): step by step through common tasks
-- [Tutorial: a small turbine](tutorial.md): a first walk through the program, step by step
+- [Tutorials](tutorials/README.md): eight meshes from start to finish, the first in 20 minutes
 - [Tools](tools.md): every tool and window, with its commands
 - [Reference](reference.md): the full text of every window and command
 - [Glossary](glossary.md): the words of blockMesh and of the program

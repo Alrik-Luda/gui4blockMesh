@@ -46,6 +46,14 @@ pub enum IssueKind {
     IncompatibleTransforms,
     /// The transform does not carry one side of a cyclic pair onto the other.
     CyclicGeometryMismatch,
+    /// The cells on the two sides of a cyclic pair do not lie opposite each other.
+    CyclicCellMismatch,
+    /// A `wedge` patch that is not a plane at a small angle to a coordinate plane.
+    WedgePatch,
+    /// A face belongs to more than two blocks.
+    FaceOfManyBlocks,
+    /// The patches of a pair of `mergePatchPairs` do not lie on each other.
+    MergePairApart,
     /// An edge's shape blockMesh cannot build (an arc point on the edge's line, an angle
     /// that is not above zero) or that is likely a mistake (a spline turning back).
     EdgeShape,
@@ -75,6 +83,8 @@ pub enum IssueKind {
     SweepFraction,
     /// A block between two `empty` or `wedge` faces has more than one cell across them.
     TwoDimensionalCells,
+    /// The mesh has more points than OpenFOAM can number.
+    TooManyCells,
     /// An expansion ratio, or a length or cell share of a multi-grading, is not a positive
     /// number.
     InvalidGrading,

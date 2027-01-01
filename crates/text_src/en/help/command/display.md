@@ -43,7 +43,8 @@ tip: Show or hide the cell divisions on the block faces
 Shows or hides the cell divisions: on every block face, the grid of cells blockMesh will
 make, from the block's [[help::glossary::CELL_COUNT|cell counts]] and
 [[help::glossary::GRADING|grading]]. The points along each edge are placed as blockMesh
-places them. The cells inside a block are not drawn.
+places them. The cells inside a block are not drawn, and on a face of more than a million
+cells only every second, third or further line.
 
 ## colour_by_region
 tip: Colour the outer faces by region instead of by patch, or back

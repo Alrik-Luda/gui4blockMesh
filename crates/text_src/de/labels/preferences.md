@@ -14,12 +14,6 @@ laufend
 ## check_while_dragging
 Prüfen beim Ziehen
 
-## typed_tool_values
-Eingegebene Werkzeugwerte
-
-## apply_at_once
-sofort anwenden
-
 ## typed_or_snapped
 eingegeben oder gefangen
 

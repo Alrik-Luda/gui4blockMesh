@@ -20,7 +20,7 @@ er wird aus seinen Eckpunkten geschrieben.
 Fläche {id} hat eine Linie oder einen Punkt verloren, die nicht neu gezeichnet wurden.
 
 ## face_not_used_by_block
-Fläche {id} ist projiziert oder überstrichen, aber kein Block verwendet sie; sie wird ausgelassen.
+Fläche {id} ist projiziert oder überstrichen, aber kein Block verwendet sie; blockMesh bekommt sie nicht.
 
 ## point_name_invalid
 Der Name von Punkt {id} ist kein gültiges, eindeutiges Wort; stattdessen wird sein Index
@@ -93,6 +93,10 @@ verwenden, sind nicht mit Blöcken verbunden, die den anderen verwenden.
 Block {block} liegt zwischen zwei empty- oder wedge-Flächen, hat aber {n_cells} Zellen quer
 dazu; ein 2D-Netz braucht genau 1.
 
+## too_many_cells
+Die Blöcke haben {n_cells} Zellen; so viele Punkte kann OpenFOAM nicht nummerieren. Verringern
+Sie die Zellanzahlen.
+
 ## arc_point_on_line
 Der Bogen der Kante {name} hat seinen Punkt auf der Linie der Kante; blockMesh bricht ab
 ("lies on the line of edge"). Verschieben Sie den Punkt von der Linie weg.
@@ -111,8 +115,43 @@ Der Bogen der Kante {name} dreht um {angle_deg}°, eine volle Umdrehung oder meh
 Der Bogen der Kante {name} hat seine Achse entlang der Kante, also macht blockMesh eine
 gerade Linie daraus.
 
+## curve_is_a_point
+Alle Punkte der gekrümmten Kante {name} liegen an einer Stelle; blockMesh stürzt daran ab.
+
 ## curve_points_coincide
 Zwei benachbarte Punkte der gekrümmten Kante {name} fallen zusammen.
+
+## cyclic_cells_do_not_meet
+count: n
+one: Ein Netzpunkt auf den Kanten von `{name}` hat kein Gegenstück auf `{partner_name}`, obwohl die beiden gekoppelt sind. blockMesh nimmt das hin, aber checkMesh lehnt das Netz ab, und Löser koppeln Zellen, die sich nicht gegenüberliegen: Geben Sie beiden Seiten die gleichen Zellen, Gradierungen und Kurven.
+other: {n} Netzpunkte auf den Kanten von `{name}` haben kein Gegenstück auf `{partner_name}`, obwohl die beiden gekoppelt sind. blockMesh nimmt das hin, aber checkMesh lehnt das Netz ab, und Löser koppeln Zellen, die sich nicht gegenüberliegen: Geben Sie beiden Seiten die gleichen Zellen, Gradierungen und Kurven.
+
+## wedge_oblique
+Der wedge-Patch `{patch}` liegt an keiner Koordinatenebene an, und OpenFOAM 14 bricht daran
+ab. Drehen Sie das Netz so, dass der Keil gleichmäßig zu beiden Seiten der xy-, xz- oder
+yz-Ebene liegt.
+
+## wedge_in_coordinate_plane
+Der wedge-Patch `{patch}` liegt in einer Koordinatenebene, und OpenFOAM 14 bricht daran ab.
+Die beiden wedge-Patches müssen gleichmäßig zu beiden Seiten dieser Ebene liegen, jeder um
+den halben Keilwinkel gedreht.
+
+## face_of_many_blocks
+Die Blöcke {blocks} haben alle die Fläche zwischen den Punkten {points}. Eine Fläche verbindet
+höchstens zwei Blöcke; bei einem dritten bricht blockMesh ab oder macht ein
+Netz, das checkMesh ablehnt.
+
+## wedge_not_flat
+Der wedge-Patch `{patch}` ist keine Ebene. Seine Zellen drehen sich dann nicht gleichmäßig um
+die Achse, und checkMesh lehnt das Netz ab.
+
+## merge_pair_apart
+`mergePatchPairs` führt `{first_patch}` mit `{second_patch}` zusammen, aber die beiden liegen
+nicht aufeinander: blockMesh lässt die Blöcke unverbunden oder bricht mit einem
+Gleitkommafehler ab.
+
+## curve_of_no_block
+Die gekrümmte Kante {name} liegt an keinem Block; blockMesh bekommt sie nicht.
 
 ## curve_turns_back
 Die gekrümmte Kante {name} kehrt an einem ihrer Punkte in sich zurück; prüfen Sie deren
@@ -173,8 +212,9 @@ Länge null.
 Block {block} ist verdreht: {n_negative} seiner {n_measured} Ecken sind linkshändig.
 
 ## twisted_block_reported
-Block {block} ist verdreht: {n_negative} seiner {n_measured} Ecken sind linkshändig.
-blockMesh wird es melden, außer checkBlockFaceOrientation ist aus.
+count: n
+one: Block {block} ist verdreht: {n} seiner Flächen zeigt nach innen. blockMesh bricht daran ab, außer checkBlockFaceOrientation ist aus.
+other: Block {block} ist verdreht: {n} seiner Flächen zeigen nach innen. blockMesh bricht daran ab, außer checkBlockFaceOrientation ist aus.
 
 ## incompatible_transforms
 Patch `{own_name}` und sein Nachbar `{neighbour_name}` haben unverträgliche

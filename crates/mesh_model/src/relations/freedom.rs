@@ -24,6 +24,7 @@
 //! at a singular place (an arc exactly flat, two edges exactly on top of each other) they
 //! may say more freedom than a finite move has.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::solve::{Goal, Unknown, jacobian_at};
@@ -91,137 +92,122 @@ pub fn count(model: &BlockMeshModel) -> Freedom {
     if relations.is_empty() {
         return Freedom::default();
     }
-    let scale = model_scale(model);
-    let fixed = pinned_coordinates(model, &settings.locks);
-    // The unknowns: every coordinate of the named points that is not locked, and the
-    // handles read.
-    let mut points: BTreeSet<VertexId> = BTreeSet::new();
-    let mut handles: BTreeSet<(LineId, usize)> = BTreeSet::new();
-    let mut element_handles: BTreeMap<LineId, Vec<usize>> = BTreeMap::new();
-    for relation in relations {
-        points.extend(relation.points.iter().copied());
-        for id in &relation.edges {
-            if let Some(line) = model.line(*id) {
-                points.extend([line.start, line.end]);
-            }
-        }
-        for (line, index) in relation.read_handles(model) {
-            handles.insert((line, index));
-            element_handles.entry(line).or_default().push(index);
-        }
-    }
     let direction_locks = direction_goals(model, &settings.locks);
-    for goal in &direction_locks {
-        if let Goal::KeepsDirection { start, end, .. } = goal {
-            points.extend([*start, *end]);
-        }
-    }
-    let mut unknowns = Vec::new();
-    for point in &points {
-        let flags = fixed.get(point).copied().unwrap_or_default();
-        unknowns.extend(
-            Axis::ALL
-                .into_iter()
-                .filter(|axis| !flags[axis.index()])
-                .map(|axis| Unknown::Point(*point, axis)),
-        );
-    }
-    for (line, index) in &handles {
-        unknowns.extend(Axis::ALL.map(|axis| Unknown::Handle(*line, *index, axis)));
-    }
+    let unknowns = unknowns_of(model, &direction_locks);
     let n = unknowns.len();
     // The equations: locks first (they are the ground), then the relations in order.
     let mut goals: Vec<Goal> = direction_locks;
     let n_locks = goals.len();
     goals.extend(relations.iter().map(Goal::Holds));
-    let (jacobian, row_starts) = jacobian_at(model, &goals, &unknowns, scale);
+    let (jacobian, row_starts) = jacobian_at(model, &goals, &unknowns, model_scale(model));
     let mut basis: Vec<Vec<f64>> = Vec::new();
     let mut redundant = Vec::with_capacity(relations.len());
-    for (g, goal) in goals.iter().enumerate() {
+    for g in 0..goals.len() {
         let rows: Vec<Vec<f64>> = (row_starts[g]..row_starts[g + 1])
             .map(|r| jacobian[r * n..(r + 1) * n].to_vec())
             .collect();
         let own_rank = rank_of(&rows);
-        let mut added = 0;
+        let n_before = basis.len();
         for row in rows {
-            if let Some(direction) = orthogonal_part(&basis, row) {
-                basis.push(direction);
-                added += 1;
-            }
+            let direction = orthogonal_part(&basis, row);
+            basis.extend(direction);
         }
         if g >= n_locks {
-            redundant.push(added < own_rank && matches!(goal, Goal::Holds(_)));
+            redundant.push(basis.len() - n_before < own_rank);
         }
     }
-    let total_free = n - basis.len();
-    // An element's freedom: how many independent free directions move its coordinates.
-    let column = |u: &Unknown| unknowns.iter().position(|v| v == u);
     let mut elements = BTreeMap::new();
-    for relation in relations {
-        for element in relation.elements() {
-            if elements.contains_key(&element) {
-                continue;
-            }
-            let mut columns = Vec::new();
-            let mut n_coordinates = 0;
-            let mut push_point = |p: VertexId, columns: &mut Vec<usize>| {
-                for axis in Axis::ALL {
-                    n_coordinates += 1;
-                    columns.extend(column(&Unknown::Point(p, axis)));
-                }
-            };
-            match element {
-                RelatedElement::Point(p) => push_point(p, &mut columns),
-                RelatedElement::Edge(id) => {
-                    if let Some(line) = model.line(id) {
-                        push_point(line.start, &mut columns);
-                        push_point(line.end, &mut columns);
-                    }
-                    for index in element_handles.get(&id).into_iter().flatten() {
-                        for axis in Axis::ALL {
-                            n_coordinates += 1;
-                            columns.extend(column(&Unknown::Handle(id, *index, axis)));
-                        }
-                    }
-                }
-            }
-            // Rows of the projector onto the free directions, I − QᵀQ, at those columns.
-            let projected: Vec<Vec<f64>> = columns
-                .iter()
-                .map(|c| {
-                    let mut row = vec![0.0; n];
-                    row[*c] = 1.0;
-                    for q in &basis {
-                        let weight = q[*c];
-                        if weight != 0.0 {
-                            row.iter_mut().zip(q).for_each(|(r, qv)| *r -= weight * qv);
-                        }
-                    }
-                    row
-                })
-                .collect();
-            // These rows are at most of unit length (a column of the identity, less its
-            // part along the equations): one that is next to nothing is rounding, and
-            // would look like a whole direction once scaled up.
-            let projected: Vec<Vec<f64>> = projected
-                .into_iter()
-                .filter(|row| norm(row) > DEPENDENT_SHARE)
-                .collect();
-            let free = rank_of(&projected);
-            let definition = if free == 0 {
-                Definition::Fully
-            } else if free >= n_coordinates {
-                Definition::Free(free)
-            } else {
-                Definition::Partly(free)
-            };
-            elements.insert(element, definition);
+    for element in relations.iter().flat_map(|relation| relation.elements()) {
+        if let Entry::Vacant(place) = elements.entry(element) {
+            let coordinates = coordinates_of(model, element);
+            place.insert(definition(&coordinates, &unknowns, &basis));
         }
     }
     Freedom {
         redundant,
         elements,
-        total_free,
+        total_free: n - basis.len(),
+    }
+}
+
+/// The unknowns: every coordinate of the points the relations and `direction_locks` name that
+/// is not locked, and the handles the relations read.
+fn unknowns_of(model: &BlockMeshModel, direction_locks: &[Goal]) -> Vec<Unknown> {
+    let settings = model.settings();
+    let mut points: BTreeSet<VertexId> = BTreeSet::new();
+    let mut handles: BTreeSet<(LineId, usize)> = BTreeSet::new();
+    for relation in &settings.relations {
+        points.extend(relation.points.iter().copied());
+        let lines = relation.edges.iter().filter_map(|id| model.line(*id));
+        points.extend(lines.flat_map(|line| [line.start, line.end]));
+        handles.extend(relation.read_handles(model));
+    }
+    for goal in direction_locks {
+        if let Goal::KeepsDirection { start, end, .. } = goal {
+            points.extend([*start, *end]);
+        }
+    }
+    let fixed = pinned_coordinates(model, &settings.locks);
+    let is_free =
+        |point: VertexId, axis: Axis| !fixed.get(&point).is_some_and(|flags| flags[axis.index()]);
+    let mut unknowns = Vec::new();
+    for point in points {
+        let free = Axis::ALL.into_iter().filter(|axis| is_free(point, *axis));
+        unknowns.extend(free.map(|axis| Unknown::Point(point, axis)));
+    }
+    for (line, index) in handles {
+        unknowns.extend(Axis::ALL.map(|axis| Unknown::Handle(line, index, axis)));
+    }
+    unknowns
+}
+
+/// All coordinates of an element: of its points, and of the handles relations read of it.
+fn coordinates_of(model: &BlockMeshModel, element: RelatedElement) -> Vec<Unknown> {
+    let of_point = |id: VertexId| Axis::ALL.map(|axis| Unknown::Point(id, axis));
+    match element {
+        RelatedElement::Point(id) => of_point(id).to_vec(),
+        RelatedElement::Edge(id) => {
+            let ends = model.line(id).map(|line| [line.start, line.end]);
+            let mut coordinates: Vec<Unknown> =
+                ends.into_iter().flatten().flat_map(of_point).collect();
+            let relations = model.settings().relations.iter();
+            for (line, index) in relations.flat_map(|relation| relation.read_handles(model)) {
+                if line == id {
+                    let of_handle = Axis::ALL.map(|axis| Unknown::Handle(id, index, axis));
+                    coordinates.extend(of_handle);
+                }
+            }
+            coordinates
+        }
+    }
+}
+
+/// How far an element with these coordinates is defined: by how many independent free
+/// directions (those the equations' `basis` leaves) move them.
+fn definition(coordinates: &[Unknown], unknowns: &[Unknown], basis: &[Vec<f64>]) -> Definition {
+    let columns = (coordinates.iter()).filter_map(|c| unknowns.iter().position(|u| u == c));
+    // Rows of the projector onto the free directions, I − QᵀQ, at those columns.
+    let projected = columns.map(|column| {
+        let mut row = vec![0.0; unknowns.len()];
+        row[column] = 1.0;
+        for q in basis {
+            let weight = q[column];
+            if weight != 0.0 {
+                row.iter_mut().zip(q).for_each(|(r, qv)| *r -= weight * qv);
+            }
+        }
+        row
+    });
+    // These rows are at most of unit length (a column of the identity, less its part along the
+    // equations): one that is next to nothing is rounding, and would look like a whole
+    // direction once scaled up.
+    let rows: Vec<Vec<f64>> = projected
+        .filter(|row| norm(row) > DEPENDENT_SHARE)
+        .collect();
+    match rank_of(&rows) {
+        0 => Definition::Fully,
+        free if free >= coordinates.len() => Definition::Free(free),
+        free => Definition::Partly(free),
     }
 }
 

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use dialects::Dialect;
 use dialects::openfoam14::OpenFoam14;
 use foam_dict::NoIncludes;
-use mesh_model::{BlockMeshModel, ChangeState, ElementKey, Scaling};
+use mesh_model::{BlockMeshModel, Scaling};
 use project_storage::*;
 
 /// A fresh folder under the system temp dir, removed when dropped.
@@ -167,10 +167,6 @@ fn a_saved_project_keeps_its_unexported_edits_and_can_still_undo_them_after_relo
     let back = store.load_record(&id).unwrap().unwrap();
     let mut model = back.working_model.unwrap();
     let mut history = back.undo_history.unwrap();
-    assert_eq!(
-        model.change_state(&ElementKey::Vertex(vertex)),
-        Some(ChangeState::Edited)
-    );
     assert_eq!(history.undo(&mut model).as_deref(), Some("Move point"));
     assert_eq!(model.vertex(vertex), Some(&original));
 }
@@ -287,19 +283,11 @@ fn an_autosaved_master_model_comes_back_identical_with_its_change_flags() {
             vec![mesh_model::ModelCommand::set_vertex(vertex, moved)],
         )
         .unwrap();
-    assert_eq!(
-        model.change_state(&ElementKey::Vertex(vertex)),
-        Some(ChangeState::Edited)
-    );
 
     let autosave = AutosaveFile::new(model.clone(), Some("/c/blockMeshDict".into()), None, 1000);
     store.write_autosave(&id, &autosave).unwrap();
     let back = store.read_autosave(&id).unwrap().unwrap();
     assert_eq!(back.model, model);
-    assert_eq!(
-        back.model.change_state(&ElementKey::Vertex(vertex)),
-        Some(ChangeState::Edited)
-    );
     assert_eq!(back.saved_unix_seconds, 1000);
 }
 
@@ -372,6 +360,29 @@ fn a_damaged_autosave_is_moved_aside_and_recovery_then_offers_nothing() {
 }
 
 #[test]
+fn an_autosave_whose_mesh_names_missing_points_is_moved_aside() {
+    let temp = TempFolder::new();
+    let store = temp.store();
+    let id = ProjectId::untitled("t");
+    let text = "vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1)); \
+                blocks (hex (0 1 2 3 4 5 6 7) (1 1 1) simpleGrading (1 1 1)); boundary ();";
+    let model = OpenFoam14.read(text, &NoIncludes).unwrap().model;
+    let point = model.iter_vertices().next().unwrap().0;
+    let autosave = AutosaveFile::new(model.clone(), None, None, 1);
+    store.write_autosave(&id, &autosave).unwrap();
+    let found = store.read_autosave(&id).unwrap().expect("offered");
+    assert_eq!(found.model.lines_at(point), model.lines_at(point));
+
+    let path = (temp.0.join("store/autosaves").join(id.as_str())).join("guiDict.save");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let damaged = text.replacen(&format!("start:({})", point.0), "start:(999)", 1);
+    assert_ne!(damaged, text);
+    std::fs::write(&path, damaged).unwrap();
+    let error = store.read_autosave(&id).unwrap_err();
+    assert!(matches!(error, StoreError::Corrupt { .. }), "{error:?}");
+}
+
+#[test]
 fn dictionary_status_covers_every_combination() {
     let mut record = ProjectRecord::new("x");
     let now = fingerprint_bytes(b"now");
@@ -398,5 +409,28 @@ fn views_and_settings_from_before_the_new_fields_still_load() {
     assert!(
         settings.viewport.orientation_gizmo == project_storage::OrientationGizmoSetting::Axes
             && !settings.viewport.has_controls_on_right
+    );
+}
+
+#[test]
+fn a_model_saved_by_version_0_4_0_still_reads() {
+    // It kept which elements had changed since the export, in the model and in the commands.
+    let model = "(vertices: {(3): (world_position: (1.0, 2.0, 3.0), projection_geometry: [], \
+                 name: None, is_anchored: false)}, lines: {}, faces: {}, blocks: {}, patches: {}, \
+                 settings: SETTINGS, next_raw_id: 4, changes: {Vertex((3)): Added}, \
+                 removed_baseline: [Line((1))])";
+    let settings = ron::to_string(BlockMeshModel::new().settings()).unwrap();
+    let model: BlockMeshModel = ron::from_str(&model.replace("SETTINGS", &settings)).unwrap();
+    assert_eq!(model.iter_vertices().count(), 1);
+    let command = "RemoveLine(id: (1))";
+    assert!(ron::from_str::<mesh_model::ModelCommand>(command).is_ok());
+    let vertex = "(world_position: (1.0, 2.0, 3.0), projection_geometry: [], name: None, \
+                  is_anchored: false)";
+    let command = format!("AddVertex(id: (3), vertex: {vertex}, flag: Exact(Edited))");
+    let read: mesh_model::ModelCommand = ron::from_str(&command).unwrap();
+    let (id, vertex) = model.iter_vertices().next().unwrap();
+    assert_eq!(
+        read,
+        mesh_model::ModelCommand::add_vertex(id, vertex.clone())
     );
 }

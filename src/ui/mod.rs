@@ -10,3 +10,4 @@ pub mod overlay;
 pub mod status_bar;
 pub mod tab_select;
 pub mod welcome;
+pub mod widgets;

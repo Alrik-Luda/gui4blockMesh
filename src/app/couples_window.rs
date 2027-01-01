@@ -12,7 +12,7 @@ use super::ViewportApp;
 use super::patch_types::{
     FIELD_WIDTH, TRANSFORMS_NONE_BY_DEFAULT, TransformFields, work_out_button,
 };
-use crate::editing::patches::{commands_to_set_couple, couple_problem, free_couple_name};
+use crate::editing::patches::{couple_problem, free_couple_name};
 use diagnostics::Severity;
 use text_src::{Message, ReportId, help, labels, report, status};
 
@@ -141,7 +141,7 @@ impl ViewportApp {
             return;
         }
         self.close_tool_windows();
-        self.couples_window = Some(self.couples_window_for(Some(0)));
+        self.windows.couples = Some(self.couples_window_for(Some(0)));
     }
 
     /// The window showing the couple at `index` (a new one if there is none there).
@@ -173,114 +173,109 @@ impl ViewportApp {
     pub(super) fn show_couples_window(&mut self, ctx: &egui::Context, dock: Option<&mut egui::Ui>) {
         let unit = self.unit_label();
         let names = self.scene.patch_names();
-        let (Some(window), Some(document)) = (&mut self.couples_window, &self.document) else {
+        let (Some(window), Some(document)) = (&mut self.windows.couples, &self.document) else {
             return;
         };
         let setup = &document.model.settings().non_conformal;
         let mut choice = None;
         let mut is_open = true;
-        super::side_panel::dialog_frame(
-            ctx,
-            dock,
+        super::side_panel::Dialog::new(
+            "couples_window",
             text_src::label(labels::couples::NON_CONFORMAL_COUPLES),
-            egui::Id::new("couples_window"),
-            &mut is_open,
-            egui::Align2::RIGHT_BOTTOM,
-            |ui| {
-                crate::ui::help::window_area(ui, text_src::help::couples::WINDOW);
+            text_src::help::couples::WINDOW,
+        )
+        .show(ctx, dock, &mut is_open, |ui| {
+            ui.label(
+                egui::RichText::new(text_src::label(
+                    labels::couples::COUPLES_TWO_PATCHES_WHOSE_CELLS,
+                ))
+                .small()
+                .weak(),
+            );
+            if setup.couples.is_empty() {
                 ui.label(
-                    egui::RichText::new(text_src::label(
-                        labels::couples::COUPLES_TWO_PATCHES_WHOSE_CELLS,
-                    ))
+                    egui::RichText::new(text_src::label(labels::couples::NO_COUPLES_YET)).weak(),
+                );
+            }
+            for (i, couple) in setup.couples.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let text = format!(
+                        "{}: {} – {}{}",
+                        couple.name,
+                        couple.owner_patch,
+                        couple.neighbour_patch,
+                        couple
+                            .transform
+                            .type_word()
+                            .map_or(String::new(), |w| format!(", {w}"))
+                    );
+                    if ui
+                        .selectable_label(window.editing == Some(i), text)
+                        .clicked()
+                    {
+                        choice = Some(CouplesChoice::Show(i));
+                    }
+                    if ui
+                        .small_button(text_src::label(labels::common::REMOVE))
+                        .clicked()
+                    {
+                        choice = Some(CouplesChoice::Remove(i));
+                    }
+                });
+            }
+            if !setup.kept_couples.is_empty() {
+                ui.label(
+                    egui::RichText::new(
+                        Message::new(status::window::couples::KEPT_AS_WRITTEN)
+                            .with_text(
+                                "couples",
+                                Message::new(report::count::MORE_COUPLES)
+                                    .with("n", setup.kept_couples.len()),
+                            )
+                            .resolve(),
+                    )
                     .small()
                     .weak(),
                 );
-                if setup.couples.is_empty() {
-                    ui.label(
-                        egui::RichText::new(text_src::label(labels::couples::NO_COUPLES_YET))
-                            .weak(),
-                    );
+            }
+            ui.separator();
+            ui.label(
+                egui::RichText::new(match window.editing {
+                    Some(_) => text_src::label(labels::couples::COUPLE),
+                    None => text_src::label(labels::couples::NEW_COUPLE),
+                })
+                .strong(),
+            );
+            if window.fields.show(ui, "couple", &names, &unit) {
+                choice = Some(CouplesChoice::WorkOut);
+            }
+            ui.horizontal(|ui| {
+                let apply = if window.editing.is_some() {
+                    text_src::label(labels::common::APPLY)
+                } else {
+                    text_src::label(labels::couples::ADD)
+                };
+                if ui.button(apply).clicked() {
+                    choice = Some(CouplesChoice::Apply);
                 }
-                for (i, couple) in setup.couples.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        let text = format!(
-                            "{}: {} – {}{}",
-                            couple.name,
-                            couple.owner_patch,
-                            couple.neighbour_patch,
-                            couple
-                                .transform
-                                .type_word()
-                                .map_or(String::new(), |w| format!(", {w}"))
-                        );
-                        if ui
-                            .selectable_label(window.editing == Some(i), text)
-                            .clicked()
-                        {
-                            choice = Some(CouplesChoice::Show(i));
-                        }
-                        if ui
-                            .small_button(text_src::label(labels::common::REMOVE))
-                            .clicked()
-                        {
-                            choice = Some(CouplesChoice::Remove(i));
-                        }
-                    });
+                if window.editing.is_some()
+                    && ui
+                        .button(text_src::label(labels::couples::NEW_COUPLE))
+                        .clicked()
+                {
+                    choice = Some(CouplesChoice::New);
                 }
-                if !setup.kept_couples.is_empty() {
-                    ui.label(
-                        egui::RichText::new(
-                            Message::new(status::window::couples::KEPT_AS_WRITTEN)
-                                .with_text(
-                                    "couples",
-                                    Message::new(report::count::MORE_COUPLES)
-                                        .with("n", setup.kept_couples.len()),
-                                )
-                                .resolve(),
-                        )
-                        .small()
-                        .weak(),
-                    );
-                }
-                ui.separator();
-                ui.label(
-                    egui::RichText::new(match window.editing {
-                        Some(_) => text_src::label(labels::couples::COUPLE),
-                        None => text_src::label(labels::couples::NEW_COUPLE),
-                    })
-                    .strong(),
-                );
-                if window.fields.show(ui, "couple", &names, &unit) {
-                    choice = Some(CouplesChoice::WorkOut);
-                }
-                ui.horizontal(|ui| {
-                    let apply = if window.editing.is_some() {
-                        text_src::label(labels::common::APPLY)
-                    } else {
-                        text_src::label(labels::couples::ADD)
-                    };
-                    if ui.button(apply).clicked() {
-                        choice = Some(CouplesChoice::Apply);
-                    }
-                    if window.editing.is_some()
-                        && ui
-                            .button(text_src::label(labels::couples::NEW_COUPLE))
-                            .clicked()
-                    {
-                        choice = Some(CouplesChoice::New);
-                    }
-                });
-            },
-        );
+            });
+        });
         if !is_open {
-            self.couples_window = None;
+            self.windows.couples = None;
             return;
         }
         match choice {
             Some(CouplesChoice::Show(i)) => {
-                self.couples_window = Some(self.couples_window_for(Some(i)))
+                self.windows.couples = Some(self.couples_window_for(Some(i)))
             }
-            Some(CouplesChoice::New) => self.couples_window = Some(self.couples_window_for(None)),
+            Some(CouplesChoice::New) => self.windows.couples = Some(self.couples_window_for(None)),
             Some(CouplesChoice::Remove(i)) => self.remove_couple(i),
             Some(CouplesChoice::Apply) => self.apply_couples_window(),
             Some(CouplesChoice::WorkOut) => self.work_out_couple_transform(),
@@ -290,46 +285,40 @@ impl ViewportApp {
 
     /// Add or Apply in the couples window: one undo step.
     pub(super) fn apply_couples_window(&mut self) {
-        let (Some(window), Some(document)) = (&self.couples_window, &self.document) else {
+        let (Some(window), Some(document)) = (&self.windows.couples, &self.document) else {
             return;
         };
         let couple = match window.fields.value() {
             Ok(couple) => couple,
             Err(problem) => {
-                self.notices.post(Severity::Warning, problem);
+                self.messages.notices.post(Severity::Warning, problem);
                 return;
             }
         };
         let index = window.editing;
         if let Some(problem) = couple_problem(&document.model, &couple, index) {
-            self.notices.post(Severity::Warning, problem);
+            self.messages.notices.post(Severity::Warning, problem);
             return;
         }
-        let commands = commands_to_set_couple(&document.model, index, Some(couple.clone()));
         let label = Message::new(match index {
             Some(_) => status::step::EDIT_COUPLE,
             None => status::step::ADD_COUPLE,
         })
         .with("name", &couple.name);
-        let is_done = if self.has_step_tree {
-            let own = index.and_then(|i| document.model.settings().non_conformal.couples.get(i));
-            let mark = Mark::Couple {
-                couple: own.map(|own| own.name.clone()),
-                to: couple.clone(),
-            };
-            self.take_mark(label, mark)
-        } else {
-            self.apply_edit(label, commands)
+        let own = index.and_then(|i| document.model.settings().non_conformal.couples.get(i));
+        let mark = Mark::Couple {
+            couple: own.map(|own| own.name.clone()),
+            to: couple.clone(),
         };
-        if is_done {
+        if self.take_mark(label, mark) {
             let n_couples = self
                 .document
                 .as_ref()
                 .map_or(0, |d| d.model.settings().non_conformal.couples.len());
             let shown = index.unwrap_or(n_couples.saturating_sub(1));
             self.step_tree.open = None;
-            self.couples_window = Some(self.couples_window_for(Some(shown)));
-            self.notices.post(
+            self.windows.couples = Some(self.couples_window_for(Some(shown)));
+            self.messages.notices.post(
                 Severity::Note,
                 Message::new(report::couples::COUPLE_WRITTEN)
                     .with("couple_name", &couple.name)
@@ -352,27 +341,21 @@ impl ViewportApp {
             .get(index)
             .map(|c| c.name.clone())
             .unwrap_or_default();
-        let commands = commands_to_set_couple(&document.model, Some(index), None);
         let label = Message::new(status::step::REMOVE_COUPLE).with("name", &name);
-        let is_done = if self.has_step_tree {
-            self.take_mark(label, Mark::RemoveCouple(name))
-        } else {
-            self.apply_edit(label, commands)
-        };
-        if is_done {
+        if self.take_mark(label, Mark::RemoveCouple(name)) {
             self.step_tree.open = None;
-            self.couples_window = Some(self.couples_window_for(Some(0)));
+            self.windows.couples = Some(self.couples_window_for(Some(0)));
         }
     }
 
     /// "Work out from the geometry" in the couples window: the transform that carries the
     /// neighbour onto the owner, as OpenFOAM 14 finds it from their faces.
     pub(super) fn work_out_couple_transform(&mut self) {
-        let (Some(window), Some(document)) = (&mut self.couples_window, &self.document) else {
+        let (Some(window), Some(document)) = (&mut self.windows.couples, &self.document) else {
             return;
         };
         if let Some(problem) = window.fields.work_out(&document.model) {
-            self.notices.post(Severity::Note, problem);
+            self.messages.notices.post(Severity::Note, problem);
         }
     }
 }

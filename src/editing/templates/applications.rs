@@ -119,18 +119,14 @@ pub fn labyrinth_seal(c: f64, n: u32) -> String {
     let shaft = 50.0 * c;
     let (tip, top) = (shaft + c, shaft + 6.0 * c);
     let (tooth, cavity, chamber) = (2.0 * c, 6.0 * c, 6.0 * c);
-    let mut xs = vec![0.0, chamber];
-    let mut is_tooth = vec![false];
-    for i in 0..3 {
-        if i > 0 {
-            xs.push(xs.last().unwrap() + cavity);
-            is_tooth.push(false);
-        }
-        xs.push(xs.last().unwrap() + tooth);
-        is_tooth.push(true);
-    }
-    xs.push(xs.last().unwrap() + chamber);
-    is_tooth.push(false);
+    // The lengths along the shaft, and which of them are teeth.
+    let lengths = [chamber, tooth, cavity, tooth, cavity, tooth, chamber];
+    let is_tooth = [false, true, false, true, false, true, false];
+    let mut xs = vec![0.0];
+    xs.extend(lengths.iter().scan(0.0, |x, length| {
+        *x += length;
+        Some(*x)
+    }));
     let cell = c / f64::from(n);
     let n_up = 2 * n;
     let g_up = grading_to_match(top - tip, n_up, cell);

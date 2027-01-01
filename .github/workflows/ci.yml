@@ -1,17 +1,26 @@
+# Checks the program on Linux, macOS and Windows.
+#
+# In a private repository, where CI minutes are few, only a push to the branch `ci` or
+# Actions > ci > Run workflow starts it. In a public one it also runs for every push to main and
+# every pull request.
 name: ci
-on: [push, pull_request]
+on:
+  push:
+    branches: [main, ci]
+  pull_request:
+  workflow_dispatch:
 
 jobs:
   check:
+    if: github.ref_name == 'ci' || github.event_name == 'workflow_dispatch' || !github.event.repository.private
     strategy:
       # A failure on one system must not hide the result of the other.
       fail-fast: false
       matrix:
-        # Windows is built for each release (release.yml); its tests are run on request.
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with: { components: "rustfmt, clippy" }
       - uses: Swatinem/rust-cache@v2
@@ -21,7 +30,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --no-fail-fast
   deny:
+    if: github.ref_name == 'ci' || github.event_name == 'workflow_dispatch' || !github.event.repository.private
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2

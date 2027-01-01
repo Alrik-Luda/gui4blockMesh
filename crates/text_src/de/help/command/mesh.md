@@ -287,3 +287,12 @@ needs: Namen aus Buchstaben, Ziffern und `_` und Ausdrücke, die sich ausrechnen
 
 Öffnet den [[help::variables::WINDOW|Dialog Variablen]]: Namen mit Zahlen oder Ausdrücken,
 oben in das blockMeshDict geschrieben und in den Feldern verwendet, die eine Zahl enthalten.
+
+## quality
+tip: Den Dialog Netzqualität öffnen oder schließen: was checkMesh zu diesem Netz sagen würde
+needs: Blöcke, deren Zellen zusammenpassen. Ein Netz mit mehr als 5 Millionen Zellen wird nur
+  auf Wunsch ausgerechnet.
+
+Öffnet den [[help::mesh_quality::WINDOW|Dialog Netzqualität]] oder schließt ihn, wenn er offen
+ist: Nicht-Orthogonalität, Schiefe, Seitenverhältnis und Volumen der Zellen, die blockMesh
+erzeugen würde, und wo die schlechtesten davon sind.

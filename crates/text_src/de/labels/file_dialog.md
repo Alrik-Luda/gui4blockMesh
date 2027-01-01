@@ -36,7 +36,7 @@ Einen Case-Ordner öffnen
 Das neue blockMeshDict schreiben nach
 
 ## add_surface_file_stl_or
-Eine Oberflächendatei hinzufügen (STL oder OBJ)
+Geometrie importieren (STEP, STL oder OBJ)
 
 ## open
 Öffnen

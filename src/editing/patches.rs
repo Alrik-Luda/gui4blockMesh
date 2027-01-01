@@ -54,11 +54,17 @@ pub struct PatchChange {
 /// The model faces of `keys` (selection keys), each with whether it is internal (used by two
 /// blocks). Keys with no face in the model are skipped.
 pub fn faces_of_keys(model: &BlockMeshModel, keys: &[Vec<VertexId>]) -> Vec<(FaceId, bool)> {
-    let wanted: BTreeSet<Vec<VertexId>> = keys.iter().map(|k| element_key(k)).collect();
-    model
-        .iter_faces()
-        .filter(|(_, face)| wanted.contains(&element_key(&face.vertices)))
-        .map(|(id, _)| (id, model.find_blocks_using_face(id).len() >= 2))
+    let found: BTreeSet<FaceId> = (keys.iter().map(|key| element_key(key)))
+        .flat_map(|key| {
+            let at_one = key.first().map(|point| model.faces_at(*point));
+            let is_it = move |id: &FaceId| {
+                (model.face(*id)).is_some_and(|face| element_key(&face.vertices) == key)
+            };
+            at_one.unwrap_or_default().into_iter().filter(is_it)
+        })
+        .collect();
+    (found.into_iter())
+        .map(|id| (id, model.find_blocks_using_face(id).len() >= 2))
         .collect()
 }
 
@@ -168,13 +174,24 @@ pub fn commands_to_assign(
                 faces: joining,
                 groups: groups.clone(),
             }));
-            let mut settings = model.settings().clone();
-            ensure_in_order(model, &mut settings);
-            settings.patch_order.push(name.clone());
-            change.commands.push(ModelCommand::set_settings(settings));
+            change.commands.push(command_to_list(model, [name.clone()]));
         }
     }
     Ok(change)
+}
+
+/// The command that puts the patches `new`, just added to `model`, after all others, in this
+/// order. Without it they would be sorted in by name until the file is read again.
+pub(super) fn command_to_list(
+    model: &BlockMeshModel,
+    new: impl IntoIterator<Item = String>,
+) -> ModelCommand {
+    let new: Vec<String> = new.into_iter().collect();
+    let mut settings = model.settings().clone();
+    ensure_in_order(model, &mut settings);
+    settings.patch_order.retain(|name| !new.contains(name));
+    settings.patch_order.extend(new);
+    ModelCommand::set_settings(settings)
 }
 
 /// Writes the current order of all patches into `settings`, so a patch added at the end
@@ -253,130 +270,29 @@ pub fn commands_to_edit_patch(
     if let Some(problem) = patch_name_problem(model, new_name, Some(old_name)) {
         return Err(problem);
     }
-    let mut notes = Vec::new();
-    // The other patches that change, by name, in their final state.
-    let mut others: BTreeMap<String, Patch> = BTreeMap::new();
-    if new_name != old_name {
-        for other in model.iter_patches().filter(|p| p.name != old_name) {
-            if other.patch_type.neighbour_region().is_none()
-                && other.patch_type.neighbour_patch() == Some(old_name)
-            {
-                let mut renamed = other.clone();
-                renamed.patch_type = other.patch_type.with_neighbour_patch(new_name);
-                others.insert(other.name.clone(), renamed);
-            }
-        }
-    }
-    let new_partner = patch_type
-        .neighbour_patch()
-        .filter(|_| patch_type.neighbour_region().is_none())
-        .map(str::to_string);
-    if does_couple_partner {
-        let old_partner = old
-            .patch_type
-            .neighbour_patch()
-            .filter(|_| old.patch_type.neighbour_region().is_none());
-        if let Some(old_partner) = old_partner
-            && Some(old_partner) != new_partner.as_deref()
-            && old_partner != old_name
-            && let Some(current) = others
-                .get(old_partner)
-                .cloned()
-                .or_else(|| model.patch(old_partner).cloned())
-            && matches!(current.patch_type.neighbour_patch(), Some(n) if n == old_name || n == new_name)
-        {
-            let mut uncoupled = current;
-            uncoupled.patch_type = if patch_type.is_coupled() {
-                PatchType::Patch
-            } else {
-                patch_type.clone()
-            };
-            notes.push(
-                Message::new(report::patches::UNCOUPLED)
-                    .with("patch", &uncoupled.name)
-                    .with("partner", new_name)
-                    .with("patch_type", uncoupled.patch_type.type_word()),
-            );
-            others.insert(uncoupled.name.clone(), uncoupled);
-        }
-        if let Some(partner) = &new_partner
-            && partner != new_name
-        {
-            let Some(current) = others
-                .get(partner)
-                .cloned()
-                .or_else(|| model.patch(partner).cloned())
-            else {
-                return Err(
-                    Message::new(report::patches::NO_PARTNER_PATCH).with("partner", partner)
-                );
-            };
-            let wanted = patch_type
-                .partner_type(new_name)
-                .expect("a type naming a partner in this mesh has a partner type");
-            if current.patch_type != wanted {
-                let mut coupled = current;
-                coupled.patch_type = wanted;
-                let has_transform = coupled.patch_type.transform().is_some_and(|t| {
-                    matches!(
-                        t,
-                        CoupleTransform::Rotational { .. } | CoupleTransform::Translational { .. }
-                    )
-                });
-                notes.push(
-                    Message::new(if has_transform {
-                        report::patches::COUPLED_BACK_INVERSE
-                    } else {
-                        report::patches::COUPLED_BACK
-                    })
-                    .with("patch", partner)
-                    .with("patch_type", coupled.patch_type.type_word())
-                    .with("partner", new_name),
-                );
-                others.insert(partner.clone(), coupled);
-            }
-        }
-    }
     let edited = Patch {
         name: new_name.to_string(),
         patch_type,
         faces: old.faces.clone(),
         groups,
     };
-
-    let mut settings = model.settings().clone();
-    let mut is_settings_changed = false;
-    // Entries kept as written belong to the type they were read with.
-    let mut drop_stale_entries = |name: &str, before: &PatchType, after: &PatchType| {
-        if before.type_word() != after.type_word()
-            && let Some(entries) = settings.patch_passthrough.remove(name)
-        {
-            notes.push(
-                Message::new(report::patches::KEPT_ENTRIES_LOST)
-                    .with("patch", name)
-                    .with("n", entries.len())
-                    .with("patch_type", before.type_word())
-                    .with_text(
-                        "keywords",
-                        text_src::joined_names(
-                            entries
-                                .iter()
-                                .map(|e| e.split_whitespace().next().unwrap_or("")),
-                            report::common::LIST_COMMA,
-                        )
-                        .expect("entries are not empty"),
-                    ),
-            );
-            is_settings_changed = true;
-        }
-    };
-    drop_stale_entries(old_name, &old.patch_type, &edited.patch_type);
-    for other in others.values() {
-        if let Some(before) = model.patch(&other.name) {
-            drop_stale_entries(&other.name, &before.patch_type, &other.patch_type);
-        }
+    let mut others = OtherPatches::naming(model, old_name, new_name);
+    if does_couple_partner {
+        others.uncouple_former_partner(old, &edited);
+        others.couple_partner(&edited)?;
     }
 
+    let mut settings = model.settings().clone();
+    // Entries kept as written belong to the type they were read with.
+    let mut notes = others.notes;
+    let n_notes = notes.len();
+    notes.extend(drop_stale_entries(&mut settings, old, &edited.patch_type));
+    for other in others.changed.values() {
+        if let Some(before) = model.patch(&other.name) {
+            notes.extend(drop_stale_entries(&mut settings, before, &other.patch_type));
+        }
+    }
+    let mut is_settings_changed = notes.len() > n_notes;
     let mut commands = Vec::new();
     if new_name == old_name {
         commands.push(ModelCommand::set_patch(edited));
@@ -386,42 +302,163 @@ pub fn commands_to_edit_patch(
         });
         commands.push(ModelCommand::add_patch(edited));
         ensure_in_order(model, &mut settings);
-        for name in &mut settings.patch_order {
-            if name == old_name {
-                *name = new_name.to_string();
-            }
-        }
-        if let Some(entries) = settings.patch_passthrough.remove(old_name) {
-            settings
-                .patch_passthrough
-                .insert(new_name.to_string(), entries);
-        }
-        if let Some(faces) = settings.patch_degenerate_faces.remove(old_name) {
-            settings
-                .patch_degenerate_faces
-                .insert(new_name.to_string(), faces);
-        }
-        for (master, slave) in &mut settings.merge_patch_pairs {
-            for name in [master, slave] {
-                if name == old_name {
-                    *name = new_name.to_string();
-                }
-            }
-        }
-        for couple in &mut settings.non_conformal.couples {
-            for name in [&mut couple.owner_patch, &mut couple.neighbour_patch] {
-                if name == old_name {
-                    *name = new_name.to_string();
-                }
-            }
-        }
+        rename_in_settings(&mut settings, old_name, new_name);
         is_settings_changed = true;
     }
-    commands.extend(others.into_values().map(ModelCommand::set_patch));
+    commands.extend(others.changed.into_values().map(ModelCommand::set_patch));
     if is_settings_changed {
         commands.push(ModelCommand::set_settings(settings));
     }
     Ok(PatchEdit { commands, notes })
+}
+
+/// The patches that change because another one is edited.
+struct OtherPatches<'a> {
+    model: &'a BlockMeshModel,
+    /// By name, each in its final state.
+    changed: BTreeMap<String, Patch>,
+    notes: Vec<Message<ReportId>>,
+}
+
+/// The patch of this mesh a type names as its neighbour.
+fn partner_of(patch_type: &PatchType) -> Option<&str> {
+    (patch_type.neighbour_patch()).filter(|_| patch_type.neighbour_region().is_none())
+}
+
+impl<'a> OtherPatches<'a> {
+    /// The patches that name `old_name` as their neighbour, naming `new_name` instead.
+    fn naming(model: &'a BlockMeshModel, old_name: &str, new_name: &str) -> Self {
+        let is_affected = |patch: &&Patch| {
+            new_name != old_name
+                && patch.name != old_name
+                && partner_of(&patch.patch_type) == Some(old_name)
+        };
+        let renamed = |patch: &Patch| {
+            let mut renamed = patch.clone();
+            renamed.patch_type = patch.patch_type.with_neighbour_patch(new_name);
+            (patch.name.clone(), renamed)
+        };
+        Self {
+            model,
+            changed: (model.iter_patches().filter(is_affected))
+                .map(renamed)
+                .collect(),
+            notes: Vec::new(),
+        }
+    }
+
+    /// A patch as it stands with the changes so far.
+    fn current(&self, name: &str) -> Option<Patch> {
+        (self.changed.get(name).or_else(|| self.model.patch(name))).cloned()
+    }
+
+    /// Uncouples the partner `old` had if `edited` names another one: it becomes `patch`, or
+    /// what the edited patch becomes if that is no longer coupled.
+    fn uncouple_former_partner(&mut self, old: &Patch, edited: &Patch) {
+        let former = partner_of(&old.patch_type).filter(|former| {
+            *former != old.name && Some(*former) != partner_of(&edited.patch_type)
+        });
+        let Some(mut partner) = former.and_then(|former| self.current(former)) else {
+            return;
+        };
+        let named = partner.patch_type.neighbour_patch();
+        if !named.is_some_and(|n| n == old.name || n == edited.name) {
+            return;
+        }
+        partner.patch_type = if edited.patch_type.is_coupled() {
+            PatchType::Patch
+        } else {
+            edited.patch_type.clone()
+        };
+        self.notes.push(
+            Message::new(report::patches::UNCOUPLED)
+                .with("patch", &partner.name)
+                .with("partner", &edited.name)
+                .with("patch_type", partner.patch_type.type_word()),
+        );
+        self.changed.insert(partner.name.clone(), partner);
+    }
+
+    /// Gives the partner `edited` names the matching type.
+    ///
+    /// # Errors
+    /// A partner that does not exist.
+    fn couple_partner(&mut self, edited: &Patch) -> Result<(), Message<ReportId>> {
+        let Some(name) = partner_of(&edited.patch_type).filter(|name| *name != edited.name) else {
+            return Ok(());
+        };
+        let Some(mut partner) = self.current(name) else {
+            return Err(Message::new(report::patches::NO_PARTNER_PATCH).with("partner", name));
+        };
+        let wanted = (edited.patch_type.partner_type(&edited.name))
+            .expect("a type naming a partner in this mesh has a partner type");
+        if partner.patch_type == wanted {
+            return Ok(());
+        }
+        partner.patch_type = wanted;
+        let has_transform = partner.patch_type.transform().is_some_and(|t| {
+            matches!(
+                t,
+                CoupleTransform::Rotational { .. } | CoupleTransform::Translational { .. }
+            )
+        });
+        let note = if has_transform {
+            report::patches::COUPLED_BACK_INVERSE
+        } else {
+            report::patches::COUPLED_BACK
+        };
+        self.notes.push(
+            Message::new(note)
+                .with("patch", name)
+                .with("patch_type", partner.patch_type.type_word())
+                .with("partner", &edited.name),
+        );
+        self.changed.insert(name.to_string(), partner);
+        Ok(())
+    }
+}
+
+/// Drops the entries kept as written for `before` if its type word changes to that of
+/// `after`; says so if there were any.
+fn drop_stale_entries(
+    settings: &mut Settings,
+    before: &Patch,
+    after: &PatchType,
+) -> Option<Message<ReportId>> {
+    let word = before.patch_type.type_word();
+    if word == after.type_word() {
+        return None;
+    }
+    let entries = settings.patch_passthrough.remove(&before.name)?;
+    let keywords = (entries.iter()).map(|e| e.split_whitespace().next().unwrap_or(""));
+    let note = Message::new(report::patches::KEPT_ENTRIES_LOST)
+        .with("patch", &before.name)
+        .with("n", entries.len())
+        .with("patch_type", word);
+    Some(
+        match text_src::joined_names(keywords, report::common::LIST_COMMA) {
+            Some(names) => note.with_text("keywords", names),
+            None => note.with("keywords", ""),
+        },
+    )
+}
+
+/// Renames a patch wherever the settings name it.
+fn rename_in_settings(settings: &mut Settings, old_name: &str, new_name: &str) {
+    if let Some(entries) = settings.patch_passthrough.remove(old_name) {
+        (settings.patch_passthrough).insert(new_name.to_string(), entries);
+    }
+    if let Some(faces) = settings.patch_degenerate_faces.remove(old_name) {
+        (settings.patch_degenerate_faces).insert(new_name.to_string(), faces);
+    }
+    let pairs = settings.merge_patch_pairs.iter_mut();
+    let couples = settings.non_conformal.couples.iter_mut();
+    let names = (settings.patch_order.iter_mut())
+        .chain(pairs.flat_map(|(master, slave)| [master, slave]))
+        .chain(couples.flat_map(|c| [&mut c.owner_patch, &mut c.neighbour_patch]));
+    for name in names.filter(|name| *name == old_name) {
+        *name = new_name.to_string();
+    }
 }
 
 /// What a coincident patch pair from Split becomes in OpenFOAM 14.

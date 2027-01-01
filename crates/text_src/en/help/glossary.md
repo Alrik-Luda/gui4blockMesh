@@ -330,3 +330,38 @@ tip: A ready-made mesh such as a channel or an O-grid, filled in with your sizes
 A template builds a complete set of blocks with patches from a few sizes that you type in:
 a box, a channel, O-grids or an axisymmetric wedge. The result is an ordinary mesh
 that you can then edit like any other.
+
+## non_orthogonality
+title: Non-orthogonality
+tip: The angle between a face and the line joining the centres of its two cells; best near 0°
+
+Where two cells meet, the line between their centres should cross their common face at a right
+angle. The non-orthogonality is how far the line leans away from that. At 0° the solver's
+gradients across the face are at their most accurate; above 70° most cases need extra
+correctors or become unstable, and above 90° checkMesh fails the mesh.
+
+It comes from sheared blocks, from curved edges that bend one side of a block only, and from
+neighbours of very different shape. Move the corners so that the block's edges meet nearer to
+right angles.
+
+## skewness
+title: Skewness
+tip: How far the line joining two cells misses the centre of their face; best near 0
+
+The solver takes the value on a face from the line between the centres of its two cells. The
+skewness is how far that line passes beside the centre of the face, measured against the size
+of the face there. checkMesh fails a mesh with a skewness over 4.
+
+It comes from cells whose sizes or directions change abruptly from one to the next, such as at
+a sharp bend with few cells.
+
+## aspect_ratio
+title: Aspect ratio
+tip: How much longer a cell is than it is thin
+
+A cube has an aspect ratio of 1. Long, thin cells are fine where the flow runs along them, as in a
+boundary layer, but slow the solver down elsewhere. checkMesh fails a mesh with an aspect ratio
+over 1000. In a two-dimensional case only the two solved directions count.
+
+Change it with the [[help::glossary::CELL_COUNT|cell counts]] and the
+[[help::glossary::GRADING|grading]] of the block.

@@ -271,3 +271,12 @@ needs: Names of letters, digits and `_`, and expressions that can be worked out.
 
 Opens the [[help::variables::WINDOW|Variables dialog]]: names with numbers or expressions,
 written at the top of the blockMeshDict and used in the fields that hold a number.
+
+## quality
+tip: Open or close the Mesh quality dialog: what checkMesh would report for this mesh
+needs: Blocks whose cells meet. A mesh of more than 5 million cells is worked out only when
+  you ask for it.
+
+Opens the [[help::mesh_quality::WINDOW|Mesh quality dialog]], or closes it when it is open:
+non-orthogonality, skewness, aspect ratio and volume of the cells blockMesh would make, and
+where the worst of them are.

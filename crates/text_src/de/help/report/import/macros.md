@@ -30,6 +30,13 @@ tip: Einbindungen sind zu tief verschachtelt
 Dateien binden Dateien ein, die Dateien einbinden, zu viele Ebenen tief, oder im Kreis.
 Prüfen Sie die Kette der `#include`s.
 
+## too_much_put_in
+tip: Die Variablen enthalten einander so oft, dass die Datei endlos wächst
+
+Eine Variable, die eine andere zweimal enthält, verdoppelt sie, und eine Kette solcher
+Variablen füllt bald den Speicher. Sehen Sie sich die Variable an, die die Meldung nennt, und
+woraus sie besteht.
+
 ## calc_failed
 tip: Ein Ausdruck in #calc oder #eval konnte nicht ausgerechnet werden
 

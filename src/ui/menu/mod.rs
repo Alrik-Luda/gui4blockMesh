@@ -63,52 +63,58 @@ pub fn show_menu_bar(
     is_selected: impl Fn(InputAction) -> bool,
 ) -> Option<InputAction> {
     let mut clicked = None;
+    let mut show = |ui: &mut egui::Ui, entries: &mut dyn Iterator<Item = &'static MenuEntry>| {
+        let mut previous_group = None;
+        for entry in entries {
+            let group = entry.action.menu_group();
+            if previous_group.is_some_and(|g| g != group) {
+                ui.separator();
+            }
+            previous_group = Some(group);
+            if show_item(ui, keymap, entry, &is_enabled, &is_selected) {
+                clicked = Some(entry.action);
+            }
+        }
+    };
     egui::MenuBar::new().ui(ui, |ui| {
         for title in MENU_TITLES {
+            let entries =
+                || (MENU_ENTRIES.iter()).filter(move |e| e.menu_path.0 == title && e.is_listed);
             ui.menu_button(text_src::label(title), |ui| {
-                let mut previous_group = None;
-                let mut shown_submenus: Vec<LabelId> = Vec::new();
-                for entry in MENU_ENTRIES
-                    .iter()
-                    .filter(|e| e.menu_path.0 == title && e.is_listed)
-                {
-                    let group = entry.action.menu_group();
-                    if let Some(submenu) = entry.submenu {
-                        if shown_submenus.contains(&submenu) {
-                            continue;
-                        }
-                        shown_submenus.push(submenu);
-                        if previous_group.is_some() {
-                            ui.separator();
-                        }
-                        previous_group = Some(u8::MAX);
-                        ui.menu_button(text_src::label(submenu), |ui| {
-                            let mut previous_sub_group = None;
-                            for sub in MENU_ENTRIES.iter().filter(|e| {
-                                e.menu_path.0 == title && e.submenu == Some(submenu) && e.is_listed
-                            }) {
-                                let sub_group = sub.action.menu_group();
-                                if previous_sub_group.is_some_and(|g| g != sub_group) {
-                                    ui.separator();
-                                }
-                                previous_sub_group = Some(sub_group);
-                                if show_item(ui, keymap, sub, &is_enabled, &is_selected) {
-                                    clicked = Some(sub.action);
-                                }
-                            }
-                        });
-                        continue;
-                    }
-                    if previous_group.is_some_and(|g| g != group) {
-                        ui.separator();
-                    }
-                    previous_group = Some(group);
-                    if show_item(ui, keymap, entry, &is_enabled, &is_selected) {
-                        clicked = Some(entry.action);
-                    }
-                }
+                show_menu(ui, entries, &mut show);
             });
         }
     });
     clicked
+}
+
+/// A menu's items in their order, each submenu in place of its first one, between lines.
+fn show_menu<I: Iterator<Item = &'static MenuEntry>>(
+    ui: &mut egui::Ui,
+    entries: impl Fn() -> I,
+    show: &mut dyn FnMut(&mut egui::Ui, &mut dyn Iterator<Item = &'static MenuEntry>),
+) {
+    let mut submenus: Vec<LabelId> = Vec::new();
+    let mut is_new = |submenu: LabelId| {
+        let is_new = !submenus.contains(&submenu);
+        submenus.push(submenu);
+        is_new
+    };
+    let shown: Vec<&'static MenuEntry> = entries()
+        .filter(|entry| entry.submenu.is_none_or(&mut is_new))
+        .collect();
+    // The items between two submenus are shown in one go.
+    let runs = shown.chunk_by(|a, b| a.submenu.is_none() && b.submenu.is_none());
+    for (i, run) in runs.enumerate() {
+        if i > 0 {
+            ui.separator();
+        }
+        let Some(submenu) = run[0].submenu else {
+            show(ui, &mut run.iter().copied());
+            continue;
+        };
+        ui.menu_button(text_src::label(submenu), |ui| {
+            show(ui, &mut entries().filter(|e| e.submenu == Some(submenu)));
+        });
+    }
 }

@@ -207,5 +207,5 @@ face {face} would close to a corner of {angle}°, under the limit of {limit}°
 
 ## stops_edit_because
 count: n
-one: {names} stops this edit: {reasons}. The limits for how far an area relation may reshape a face are under Preferences > Editing.
-other: {names} stop this edit: {reasons}. The limits for how far an area relation may reshape a face are under Preferences > Editing.
+one: {names} stops this edit: {reasons}. The dialog of the relation's step has the limits for how far it may reshape a face.
+other: {names} stop this edit: {reasons}. The dialogs of the relations' steps have the limits for how far they may reshape a face.

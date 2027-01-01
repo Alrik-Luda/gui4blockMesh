@@ -71,6 +71,54 @@ pub fn clip_segment_at_near_plane(a: DVec3, b: DVec3, near_plane: f64) -> Option
     }
 }
 
+/// Draws points and lines of the model's space into a pane.
+pub struct WorldPainter<'a> {
+    /// The painter of the pane, for marks around a point.
+    pub painter: &'a egui::Painter,
+    camera: &'a CameraState,
+    basis: camera::CameraBasis,
+    centre: DVec2,
+}
+
+impl<'a> WorldPainter<'a> {
+    /// Draws with `painter` into the pane at `rect` that `camera` looks through.
+    pub fn new(painter: &'a egui::Painter, camera: &'a CameraState, rect: egui::Rect) -> Self {
+        Self {
+            painter,
+            camera,
+            basis: camera.compute_basis(),
+            centre: rect_centre(rect),
+        }
+    }
+
+    /// Where a point shows; `None` behind the camera.
+    pub fn at(&self, world: DVec3) -> Option<egui::Pos2> {
+        self.on_screen(self.camera.world_to_view_in(&self.basis, world))
+    }
+
+    /// Draws the line from `a` to `b`, cut where it passes the camera.
+    pub fn line(&self, a: DVec3, b: DVec3, stroke: egui::Stroke) {
+        let [a, b] = [a, b].map(|p| self.camera.world_to_view_in(&self.basis, p));
+        let cut = clip_segment_at_near_plane(a, b, self.camera.near_plane());
+        if let Some((a, b)) = cut
+            && let (Some(a), Some(b)) = (self.on_screen(a), self.on_screen(b))
+        {
+            self.painter.line_segment([a, b], stroke);
+        }
+    }
+
+    /// Draws a ring of `radius` points around a point of the screen.
+    pub fn ring(&self, centre: egui::Pos2, radius: f32, stroke: egui::Stroke) {
+        self.painter.circle_stroke(centre, radius, stroke);
+    }
+
+    fn on_screen(&self, view: DVec3) -> Option<egui::Pos2> {
+        self.camera
+            .project_view_to_screen(view, self.centre, DEFAULT_FOCAL_LENGTH_PX)
+            .map(|s| egui::pos2(s.x as f32, s.y as f32))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

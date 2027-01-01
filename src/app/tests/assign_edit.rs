@@ -4,6 +4,9 @@
 use super::*;
 use crate::app::block_window::DirectionGrading;
 use crate::app::regions::RegionChoice;
+use crate::input::shortcuts::InputAction;
+use crate::selection::ElementKind;
+use crate::selection::SelectionFilter;
 use crate::viewport::panes::PaneId;
 use text_src::Message;
 
@@ -36,10 +39,7 @@ fn shift_p_assigns_the_picked_blocks_to_a_new_region_and_u_takes_them_out() {
         vec![key_press(egui::Key::P, egui::Modifiers::SHIFT)],
     );
     assert!(app.is_assign_window_open() && !app.is_assign_patch_open());
-    assert_eq!(
-        app.selection_filter,
-        SelectionFilter::Only(ElementKind::Block)
-    );
+    assert_eq!(app.pick.filter, SelectionFilter::Only(ElementKind::Block));
     app.select_explicitly(
         ElementKind::Block,
         &[crate::selection::element_key(&corners)],
@@ -60,7 +60,12 @@ fn shift_p_assigns_the_picked_blocks_to_a_new_region_and_u_takes_them_out() {
         "the window goes on with the new region"
     );
     assert_eq!(
-        app.history.labels().last().map(Message::resolve).as_deref(),
+        app.history
+            .edits
+            .labels()
+            .last()
+            .map(Message::resolve)
+            .as_deref(),
         Some("Assign blocks to fluid")
     );
     run_frame_with(
@@ -91,7 +96,7 @@ fn the_block_menu_belongs_to_assign_region_and_picks_the_clicked_block() {
         vec![key_press(egui::Key::P, egui::Modifiers::SHIFT)],
     );
     run_frames_from(&ctx, &mut app, 11, 2);
-    let rect = app.viewport_rect;
+    let rect = app.view.rect;
     let spot = (0..40)
         .flat_map(|i| (0..30).map(move |j| (i, j)))
         .map(|(i, j)| rect.min + egui::vec2(i as f32 * 30.0 + 15.0, j as f32 * 20.0 + 15.0))
@@ -126,31 +131,6 @@ fn the_block_menu_belongs_to_assign_region_and_picks_the_clicked_block() {
 }
 
 #[test]
-fn the_region_row_of_edit_block_sets_its_one_block() {
-    let ctx = egui::Context::default();
-    let mut app = app_with_open_fixture(&ctx);
-    let (id, corners) = the_block(&app);
-    app.select_explicitly(
-        ElementKind::Block,
-        &[crate::selection::element_key(&corners)],
-    );
-    app.handle_action(InputAction::EditElement, &ctx);
-    app.block_window.as_mut().expect("F2 on a block").region = " heater ".to_string();
-    app.apply_block_window();
-    assert_eq!(zone_of(&app, id).as_deref(), Some("heater"));
-    assert!(app.notice_text().unwrap().contains("region heater"));
-    app.handle_action(InputAction::EditBlock, &ctx);
-    assert_eq!(app.block_window.as_ref().unwrap().region, "heater");
-    app.block_window.as_mut().unwrap().region = "a;b".to_string();
-    app.apply_block_window();
-    assert!(
-        app.block_window.is_some(),
-        "a bad name keeps the window open"
-    );
-    assert_eq!(zone_of(&app, id).as_deref(), Some("heater"));
-}
-
-#[test]
 fn f2_on_an_edge_grades_it_in_its_block_and_flip_turns_it_round() {
     let ctx = egui::Context::default();
     let mut app = app_with_open_fixture(&ctx);
@@ -162,7 +142,8 @@ fn f2_on_an_edge_grades_it_in_its_block_and_flip_turns_it_round() {
     );
     app.handle_action(InputAction::EditElement, &ctx);
     let window = app
-        .edge_window
+        .windows
+        .edge
         .as_mut()
         .expect("F2 on an edge opens Edit edge");
     assert_eq!(
@@ -187,12 +168,17 @@ fn f2_on_an_edge_grades_it_in_its_block_and_flip_turns_it_round() {
         "only that edge"
     );
     assert_eq!(
-        app.history.labels().last().map(Message::resolve).as_deref(),
+        app.history
+            .edits
+            .labels()
+            .last()
+            .map(Message::resolve)
+            .as_deref(),
         Some("Edit edge")
     );
 
     app.handle_action(InputAction::EditEdge, &ctx);
-    let window = app.edge_window.as_mut().unwrap();
+    let window = app.windows.edge.as_mut().unwrap();
     assert_eq!(window.grading, Some(DirectionGrading::Ratio(4.0)));
     window.grading = window.grading.as_ref().map(DirectionGrading::reversed);
     app.apply_edge_window();
@@ -236,7 +222,7 @@ fn an_edge_in_no_block_has_a_shape_but_no_grading_and_f2_with_nothing_says_so() 
         &[crate::selection::element_key(&[line.0, line.1])],
     );
     app.handle_action(InputAction::EditElement, &ctx);
-    let window = app.edge_window.as_ref().expect("the shape can be edited");
+    let window = app.windows.edge.as_ref().expect("the shape can be edited");
     assert!(window.grading.is_none(), "no grading without a block");
 }
 
@@ -250,7 +236,7 @@ fn edge_grading_in_edit_block_sets_single_edges() {
         &[crate::selection::element_key(&corners)],
     );
     app.handle_action(InputAction::EditBlock, &ctx);
-    let window = app.block_window.as_mut().unwrap();
+    let window = app.windows.block.as_mut().unwrap();
     assert!(!window.is_edge_grading);
     window.gradings[1] = DirectionGrading::Ratio(2.0);
     window.set_edge_grading(true);
@@ -283,7 +269,8 @@ fn f2_on_a_face_edits_its_patch_and_the_counts_of_its_two_directions_in_one_step
     app.select_explicitly(ElementKind::Face, &[crate::selection::element_key(&top)]);
     app.handle_action(InputAction::EditElement, &ctx);
     let window = app
-        .face_window
+        .windows
+        .face
         .as_mut()
         .expect("F2 on a face opens Edit face");
     assert!(!window.is_internal);
@@ -305,7 +292,12 @@ fn f2_on_a_face_edits_its_patch_and_the_counts_of_its_two_directions_in_one_step
         "the face left its patch"
     );
     assert_eq!(
-        app.history.labels().last().map(Message::resolve).as_deref(),
+        app.history
+            .edits
+            .labels()
+            .last()
+            .map(Message::resolve)
+            .as_deref(),
         Some("Edit face")
     );
     tap_and_wait(&ctx, &mut app, 300, egui::Key::Z, egui::Modifiers::COMMAND);
@@ -327,12 +319,12 @@ fn a_shared_face_is_internal_and_the_regions_list_selects_a_regions_blocks() {
     app.select_explicitly(ElementKind::Face, &[crate::selection::element_key(&top)]);
     let at = free_spot(&app);
     press_with_cursor_at(&ctx, &mut app, 10, at, egui::Key::E, egui::Modifiers::NONE);
-    app.block_window = None;
+    app.windows.block = None;
     app.select_explicitly(ElementKind::Face, &[crate::selection::element_key(&top)]);
     app.handle_action(InputAction::EditFace, &ctx);
-    let window = app.face_window.as_ref().unwrap();
+    let window = app.windows.face.as_ref().unwrap();
     assert!(window.is_internal, "between the two blocks now");
-    app.face_window = None;
+    app.windows.face = None;
 
     assert!(app.set_region_of(&[id], Some("lower")));
     app.handle_action(InputAction::SelectNone, &ctx);
@@ -344,7 +336,7 @@ fn a_shared_face_is_internal_and_the_regions_list_selects_a_regions_blocks() {
         2,
         "Shift adds the blocks in no region"
     );
-    let rows = app.scene.region_rows(&app.view_options);
+    let rows = app.scene.region_rows(&app.view.options);
     let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
     assert_eq!(labels, ["lower", "default region"], "the region legend");
     assert_eq!(rows[0].detail, "1 block");
@@ -354,7 +346,7 @@ fn a_shared_face_is_internal_and_the_regions_list_selects_a_regions_blocks() {
     );
     assert_eq!(app.picked_block_ids(), vec![id]);
     app.handle_action(InputAction::ToggleRegionColours, &ctx);
-    assert!(app.view_options.colours_by_region);
+    assert!(app.view.options.colours_by_region);
     run_frames_from(&ctx, &mut app, 40, 2);
 }
 
@@ -380,7 +372,8 @@ fn a_right_click_on_a_face_offers_its_block_and_a_block_command_acts_on_the_bloc
     assert_eq!(menu.face, Some(face_id));
     assert_eq!(menu.blocks, vec![block_id]);
     assert!(
-        app.selection
+        app.pick
+            .selection
             .explicit(ElementKind::Face)
             .contains(&crate::selection::element_key(&face)),
         "the face clicked is picked, so the face commands act on it"
@@ -388,7 +381,7 @@ fn a_right_click_on_a_face_offers_its_block_and_a_block_command_acts_on_the_bloc
     // A block command from the menu picks the block first.
     app.pick_blocks(&menu.blocks);
     app.handle_action(InputAction::EditBlock, &ctx);
-    assert_eq!(app.block_window.as_ref().map(|w| w.block), Some(block_id));
+    assert_eq!(app.windows.block.as_ref().map(|w| w.block), Some(block_id));
 }
 
 #[test]
@@ -403,23 +396,23 @@ fn the_grading_preview_shows_the_edit_without_applying_it_and_goes_with_its_box(
     );
     app.handle_action(InputAction::EditElement, &ctx);
     app.sync_grading_preview(&ctx);
-    assert!(app.grading_preview.is_none(), "nothing edited yet");
-    app.block_window.as_mut().unwrap().counts[0] += 3;
+    assert!(app.preview.commands.is_none(), "nothing edited yet");
+    app.windows.block.as_mut().unwrap().counts[0] += 3;
     app.sync_grading_preview(&ctx);
-    assert!(app.grading_preview.is_some(), "the edit is previewed");
+    assert!(app.preview.commands.is_some(), "the edit is previewed");
     assert_eq!(
         app.document().unwrap().model.block(id).unwrap().cells,
         counts_before,
         "the model itself is untouched"
     );
-    app.shows_grading_preview = false;
+    app.preview.is_wanted = false;
     app.sync_grading_preview(&ctx);
-    assert!(app.grading_preview.is_none(), "the box cleared ends it");
-    app.shows_grading_preview = true;
+    assert!(app.preview.commands.is_none(), "the box cleared ends it");
+    app.preview.is_wanted = true;
     app.sync_grading_preview(&ctx);
-    app.block_window = None;
+    app.windows.block = None;
     app.sync_grading_preview(&ctx);
-    assert!(app.grading_preview.is_none(), "closing the window ends it");
+    assert!(app.preview.commands.is_none(), "closing the window ends it");
 }
 
 #[test]
@@ -451,8 +444,41 @@ fn the_side_panel_holds_one_dialog_at_a_time() {
         run_frames_from(&ctx, app, 21, 1);
     };
     open_both(&mut app);
-    assert!(app.block_window.is_some(), "the newest stays");
-    assert!(app.face_window.is_none(), "the one before it is closed");
+    assert!(app.windows.block.is_some(), "the newest stays");
+    assert!(app.windows.face.is_none(), "the one before it is closed");
+}
+
+#[test]
+fn the_variables_dialog_stays_beside_the_others() {
+    let ctx = egui::Context::default();
+    let mut app = app_with_open_fixture(&ctx);
+    app.handle_action(InputAction::Variables, &ctx);
+    run_frames_from(&ctx, &mut app, 20, 1);
+    assert!(app.variables.is_window_open);
+    let id = app
+        .document()
+        .unwrap()
+        .model
+        .iter_vertices()
+        .next()
+        .unwrap()
+        .0;
+    let up = app
+        .document()
+        .unwrap()
+        .model
+        .vertex(id)
+        .unwrap()
+        .world_position
+        + DVec3::Y * 1e-3;
+    app.apply_element_edit(crate::app::element_section::Edit::PointTo(id, up));
+    run_frames_from(&ctx, &mut app, 21, 1);
+    assert!(app.step_tree.open.is_some(), "the step's dialog opened");
+    assert!(app.variables.is_window_open, "and Variables is still there");
+    app.handle_action(InputAction::ReferenceGeometry, &ctx);
+    run_frames_from(&ctx, &mut app, 22, 2);
+    assert!(app.windows.reference.is_some() && app.variables.is_window_open);
+    assert!(app.step_tree.open.is_none(), "the others take turns");
 }
 
 #[test]
@@ -480,23 +506,23 @@ fn the_element_section_shows_the_picked_block_and_its_typed_length_and_cells_app
     // Cells go through the block editor: pending until Apply.
     run_frames_from(&ctx, &mut app, 40, 2);
     let cells = app.document().unwrap().model.block(id).unwrap().cells;
-    assert_eq!(app.block_window.as_ref().map(|w| w.block), Some(id));
-    app.block_window.as_mut().unwrap().counts[1] = cells[1] + 2;
-    app.is_editor_pending = true;
+    assert_eq!(app.windows.block.as_ref().map(|w| w.block), Some(id));
+    app.windows.block.as_mut().unwrap().counts[1] = cells[1] + 2;
+    app.section.is_pending = true;
     run_frames_from(&ctx, &mut app, 50, 2);
     assert_eq!(
         app.document().unwrap().model.block(id).unwrap().cells[1],
         cells[1],
         "nothing changes before Apply"
     );
-    assert!(app.is_editor_pending, "the edit stays pending");
+    assert!(app.section.is_pending, "the edit stays pending");
     app.apply_block_window();
     run_frames_from(&ctx, &mut app, 60, 2);
     assert_eq!(
         app.document().unwrap().model.block(id).unwrap().cells[1],
         cells[1] + 2
     );
-    assert!(!app.is_editor_pending, "applied");
+    assert!(!app.section.is_pending, "applied");
     // One undo per typed value.
     tap_and_wait(&ctx, &mut app, 70, egui::Key::Z, egui::Modifiers::COMMAND);
     tap_and_wait(&ctx, &mut app, 90, egui::Key::Z, egui::Modifiers::COMMAND);
@@ -515,11 +541,11 @@ fn move_to_origin_puts_the_edited_pivot_at_the_origin_and_moves_nothing_else() {
     );
     let before = app.document().unwrap().model.clone();
     app.transform
-        .set_pivot(glam::DVec3::new(1.0, 2.0, 3.0), &app.selection.clone());
+        .set_pivot(glam::DVec3::new(1.0, 2.0, 3.0), &app.pick.selection.clone());
     app.transform.is_pivot_editing = true;
     // What the button does.
     app.transform
-        .set_pivot(glam::DVec3::ZERO, &app.selection.clone());
+        .set_pivot(glam::DVec3::ZERO, &app.pick.selection.clone());
     run_frames_from(&ctx, &mut app, 20, 2);
     assert_eq!(app.resting_pivot(), Some(glam::DVec3::ZERO));
     assert_eq!(

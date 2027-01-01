@@ -1,16 +1,17 @@
 //! The Variables dialog with the step tree: new values and names go through all steps.
 
 use super::step_builds::assert_travels;
-use super::step_moves::type_in_tool;
 use super::step_tree::{
     active, app_with_tree, assert_steps_give_the_model, corners_of, draw_box, extrude,
-    type_coordinate, type_depth,
+    type_coordinate,
 };
 use super::variables::set_variables;
 use super::*;
 use crate::app::step_tree::Typed;
 use crate::app::variables_window::VariableEdit;
 use crate::editing::steps::StepOutcome;
+use crate::input::shortcuts::InputAction;
+use crate::selection::ElementKind;
 use crate::selection::element_key;
 use crate::ui::number_field::{FieldUnit, read};
 use mesh_model::{RelationKind, VertexId};
@@ -44,17 +45,17 @@ fn a_new_value_goes_through_all_steps_and_back_with_one_undo() {
     type_cells(&mut app, 9, 0, "n");
     let b = corners_of(&app, 9);
     extrude(&mut app, &[element_key(&[b[4], b[5], b[6], b[7]])]);
-    type_depth(&mut app, 10, "0.5 * L");
-    let steps = app.history.steps().steps();
+    app.type_depth(10, "0.5 * L");
+    let steps = app.history.edits.steps().steps();
     let upper = steps[10].made.blocks.keys().next().unwrap().clone();
     app.select_explicitly(ElementKind::Block, &[upper]);
-    type_in_tool(&mut app, MouseTool::Move, 1, "2 * L");
+    app.type_in_tool(MouseTool::Move, 1, "2 * L");
     app.select_explicitly(ElementKind::Line, &[element_key(&[b[0], b[3]])]);
     app.add_relation(RelationKind::FixedLength);
     app.set_typed_relation(0, "0.25 * L");
-    let n = app.history.steps().steps().len();
+    let n = app.history.edits.steps().steps().len();
     assert_eq!(active(&app).len(), n, "{:?}", app.notice_text());
-    let top = *app.history.steps().steps()[10]
+    let top = *app.history.edits.steps().steps()[10]
         .made
         .copies
         .values()
@@ -88,7 +89,7 @@ fn a_new_value_goes_through_all_steps_and_back_with_one_undo() {
     app.apply_variable_edit(VariableEdit::Name(1, "count".to_string()));
     assert_eq!(at(&app, top), before);
     assert_eq!(active(&app).len(), n);
-    let steps = app.history.steps();
+    let steps = app.history.edits.steps();
     assert_eq!(steps.first_use_of_variable("L"), None);
     assert_eq!(steps.first_use_of_variable("n"), None);
     assert_eq!(steps.first_use_of_variable("Length"), Some(1));
@@ -103,7 +104,7 @@ fn a_variable_a_step_uses_stays_and_a_value_that_does_not_fit_suppresses() {
     draw_box(&mut app);
     let b = corners_of(&app, 9);
     extrude(&mut app, &[element_key(&[b[4], b[5], b[6], b[7]])]);
-    type_depth(&mut app, 10, "L - 1");
+    app.type_depth(10, "L - 1");
     app.suppress_step(10, true);
     let variables = |app: &ViewportApp| {
         let model = &app.document().unwrap().model;
@@ -122,7 +123,7 @@ fn a_variable_a_step_uses_stays_and_a_value_that_does_not_fit_suppresses() {
     app.suppress_step(10, false);
     set_variables(&mut app, &[("L", "1")]);
     assert!(matches!(
-        app.history.steps().steps()[10].outcome,
+        app.history.edits.steps().steps()[10].outcome,
         StepOutcome::Refused(_)
     ));
     assert!(app.notice_text().unwrap().contains('1'));
@@ -139,12 +140,12 @@ fn a_plain_count_given_later_to_a_neighbour_does_not_win_over_the_variable() {
     let b = corners_of(&app, 9);
     extrude(&mut app, &[element_key(&[b[4], b[5], b[6], b[7]])]);
     let upper = {
-        let steps = app.history.steps().steps();
+        let steps = app.history.edits.steps().steps();
         let id = *steps[10].made.blocks.values().next().unwrap();
         app.document().unwrap().model.block(id).unwrap().vertices
     };
     app.open_block_window_on(upper);
-    let window = app.block_window.as_mut().unwrap();
+    let window = app.windows.block.as_mut().unwrap();
     window.counts = window.counts.map(|count| count + 3);
     app.apply_block_window();
     type_cells(&mut app, 9, 0, "n");
@@ -187,7 +188,7 @@ fn an_opened_file_follows_its_own_variables_under_the_steps() {
     set_variables(&mut app, &[("L", "3")]);
     assert_eq!(at(&app, id).x, 3.0, "without a step");
     app.select_explicitly(ElementKind::Point, &[vec![id]]);
-    type_in_tool(&mut app, MouseTool::Move, 1, "L");
+    app.type_in_tool(MouseTool::Move, 1, "L");
     set_variables(&mut app, &[("L", "4"), ("n", "8")]);
     assert_eq!(at(&app, id), DVec3::new(4.0, 4.0, 0.0));
     assert_eq!(cells(&app), [[8, 5, 5]]);

@@ -48,9 +48,6 @@ tip: A point you type or snap into place is anchored: relations never move it, o
 ## check_while_dragging
 tip: Off: the check runs when the drag ends (faster on big models)
 
-## typed_tool_values
-tip: On: a value typed in the move, rotate or scale dialog applies when you leave its field. Off: typed values wait until Apply, the next stop for Tab after the last field
-
 ## cells_of_new_block
 tip: Per direction, where no neighbouring block decides
 

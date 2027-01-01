@@ -20,7 +20,7 @@ points.
 Face {id} lost a line or point that was not redrawn.
 
 ## face_not_used_by_block
-Face {id} is projected or swept but no block uses it; it is left out.
+Face {id} is projected or swept but no block uses it; blockMesh does not get it.
 
 ## point_name_invalid
 The name of point {id} is not a valid unique word; its index is used instead.
@@ -90,6 +90,10 @@ connected to blocks using the other.
 Block {block} lies between two empty or wedge faces but has {n_cells} cells across them; a
 2D mesh needs exactly 1.
 
+## too_many_cells
+The blocks have {n_cells} cells; OpenFOAM cannot number the points of so many. Lower the cell
+counts.
+
 ## arc_point_on_line
 The arc of edge {name} has its point on the line of the edge; blockMesh stops ("lies on the
 line of edge"). Move the point off the line.
@@ -107,8 +111,39 @@ The arc of edge {name} turns by {angle_deg}°, a full turn or more.
 ## arc_axis_along_edge
 The arc of edge {name} has its axis along the edge, so blockMesh makes it a straight line.
 
+## curve_is_a_point
+All points of the curved edge {name} are in one place; blockMesh crashes on it.
+
 ## curve_points_coincide
 Two neighbouring points of the curved edge {name} coincide.
+
+## cyclic_cells_do_not_meet
+count: n
+one: One mesh point on the edges of `{name}` has no counterpart on `{partner_name}`, though the two are coupled. blockMesh accepts it, but checkMesh fails the mesh and solvers couple cells that do not lie opposite each other: give both sides the same cells, grading and curves.
+other: {n} mesh points on the edges of `{name}` have no counterpart on `{partner_name}`, though the two are coupled. blockMesh accepts it, but checkMesh fails the mesh and solvers couple cells that do not lie opposite each other: give both sides the same cells, grading and curves.
+
+## wedge_oblique
+The wedge patch `{patch}` is not close to a coordinate plane, and OpenFOAM 14 stops on it.
+Turn the mesh so that the wedge lies evenly on both sides of the xy, xz or yz plane.
+
+## wedge_in_coordinate_plane
+The wedge patch `{patch}` lies in a coordinate plane, and OpenFOAM 14 stops on it. The two
+wedge patches have to lie evenly on both sides of that plane, at half the wedge angle each.
+
+## face_of_many_blocks
+Blocks {blocks} all have the face between the points {points}. A face joins two blocks at most;
+blockMesh stops at a third, or makes a mesh checkMesh fails.
+
+## wedge_not_flat
+The wedge patch `{patch}` is not one plane. Its cells do not turn about the axis evenly then,
+and checkMesh fails the mesh.
+
+## merge_pair_apart
+`mergePatchPairs` merges `{first_patch}` with `{second_patch}`, but the two do not lie on
+each other: blockMesh leaves the blocks unconnected, or stops with a floating point error.
+
+## curve_of_no_block
+The curved edge {name} is on no block; blockMesh does not get it.
 
 ## curve_turns_back
 The curved edge {name} turns back on itself at one of its points; check their order.
@@ -166,8 +201,9 @@ The non-conformal couple `{name}` has a rotational transform with a zero axis.
 Block {block} is twisted: {n_negative} of its {n_measured} corners are left-handed.
 
 ## twisted_block_reported
-Block {block} is twisted: {n_negative} of its {n_measured} corners are left-handed.
-blockMesh will report it unless checkBlockFaceOrientation is off.
+count: n
+one: Block {block} is twisted: {n} of its faces points inwards. blockMesh stops at it unless checkBlockFaceOrientation is off.
+other: Block {block} is twisted: {n} of its faces point inwards. blockMesh stops at it unless checkBlockFaceOrientation is off.
 
 ## incompatible_transforms
 Patch `{own_name}` and its neighbour `{neighbour_name}` have incompatible transforms

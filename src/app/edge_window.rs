@@ -17,11 +17,13 @@
 //! Edit face for a face, else Edit edge for an edge.
 
 use crate::ui::help::HelpHover;
+use crate::ui::widgets::remark;
+use crate::viewport::scene::point_label;
 use glam::DVec3;
 use mesh_model::{LineShape, ModelCommand, VertexId};
 
 use super::ViewportApp;
-use super::block_window::{CountField, DirectionGrading, grading_ui};
+use super::block_window::{CountField, DirectionGrading, GradingFields};
 use super::edge_shape_fields::{EdgePlace, ShapeFields};
 use crate::editing::edge_shapes::{
     command_to_set_shape, commands_to_copy_to_matching, edge_shape, matching_edges,
@@ -33,7 +35,7 @@ use crate::selection::{ElementKind, element_key};
 use crate::viewport::camera::CameraState;
 use crate::viewport::screen_position;
 use diagnostics::Severity;
-use text_src::{Message, help, labels, report, status};
+use text_src::{Message, ReportId, help, labels, report, status};
 
 /// Width of the edge arrow, in pixels (its dark halo is wider).
 const EDGE_ARROW_WIDTH_PX: f32 = 2.5;
@@ -76,17 +78,52 @@ impl EdgeWindow {
     }
 }
 
+impl EdgeWindow {
+    /// The grading of the edge, with the buttons that turn it round and open its block. The
+    /// problems found, and whether the block was asked for.
+    fn show_grading(
+        &mut self,
+        ui: &mut egui::Ui,
+        cells: u32,
+        length: f64,
+        unit: &str,
+    ) -> (Vec<Message<ReportId>>, bool) {
+        let Some(grading) = &mut self.grading else {
+            return (Vec::new(), false);
+        };
+        let row = GradingFields {
+            salt: ("edit_edge", 0),
+            title: text_src::label(labels::edit_edge::EDGE),
+            count: CountField::Shown(cells),
+            grading,
+            wall_cell: &mut self.wall_cell,
+            length,
+            unit,
+        };
+        let problems = row.show(ui).into_iter().collect();
+        let is_block_asked = ui.horizontal(|ui| {
+            let flip = ui.small_button(text_src::label(labels::common::FLIP));
+            if flip.help(help::edit_edge::FLIP).clicked() {
+                *grading = grading.reversed();
+            }
+            let edit = ui.small_button(text_src::label(labels::edit_edge::EDIT_BLOCK));
+            edit.help(help::edit_edge::EDIT_BLOCK).clicked()
+        });
+        (problems, is_block_asked.inner)
+    }
+}
+
 impl ViewportApp {
     /// Mesh > Edit element… (`F2`): Edit block for a selected block, else Edit face for a
     /// selected face, else Edit edge for a selected edge; a note if none is selected.
     pub(super) fn edit_element(&mut self) {
         let has = |kind: ElementKind| {
-            !self.selection.explicit(kind).is_empty()
+            !self.pick.selection.explicit(kind).is_empty()
                 || self
                     .scene
                     .elements_of(kind)
                     .iter()
-                    .any(|key| self.selection.contains_all(key))
+                    .any(|key| self.pick.selection.contains_all(key))
         };
         if has(ElementKind::Block) {
             self.open_block_window();
@@ -95,7 +132,8 @@ impl ViewportApp {
         } else if has(ElementKind::Line) {
             self.open_edge_window();
         } else {
-            self.notices
+            self.messages
+                .notices
                 .post(Severity::Note, Message::new(report::edges::SELECT_TO_EDIT));
         }
     }
@@ -118,7 +156,7 @@ impl ViewportApp {
     pub(super) fn open_edge_window(&mut self) {
         let edges = self.selected_edges();
         let [(a, b)] = edges.as_slice() else {
-            self.notices.post(
+            self.messages.notices.post(
                 Severity::Note,
                 Message::new(report::edges::SELECT_ONE_EDGE).with_text(
                     "edges",
@@ -146,14 +184,15 @@ impl ViewportApp {
         let (Some(place), Some((_, _, shape))) =
             (self.edge_place(start, end), edge_shape(model, start, end))
         else {
-            self.notices
+            self.messages
+                .notices
                 .post(Severity::Note, Message::new(report::edges::NO_EDGE_BETWEEN));
             return;
         };
         let fields = ShapeFields::of(&place, &shape, self.metres_per_unit());
-        self.block_window = None;
-        self.face_window = None;
-        self.edge_window = Some(EdgeWindow {
+        self.windows.block = None;
+        self.windows.face = None;
+        self.windows.edge = Some(EdgeWindow {
             start,
             end,
             opening: grading.clone(),
@@ -169,10 +208,10 @@ impl ViewportApp {
     /// The edge editor in the Element section (see the module), with Apply and Cancel while
     /// something is pending. Closes by itself when the edge goes (an undo).
     pub(super) fn show_edge_editor(&mut self, ui: &mut egui::Ui) {
-        let is_pending = self.is_editor_pending;
+        let is_pending = self.section.is_pending;
         let unit = self.unit_label();
         let factor = self.metres_per_unit();
-        let Some(window) = &self.edge_window else {
+        let Some(window) = &self.windows.edge else {
             return;
         };
         let (start, end) = (window.start, window.end);
@@ -181,39 +220,29 @@ impl ViewportApp {
         };
         let model = &document.model;
         let Some((_, _, model_shape)) = edge_shape(model, start, end) else {
-            self.edge_window = None;
+            self.windows.edge = None;
             return;
         };
         let Some(place) = self.edge_place(start, end) else {
-            self.edge_window = None;
+            self.windows.edge = None;
             return;
         };
         let uses = blocks_on_edge(model, start, end);
         let cells = edge_grading(model, start, end).map(|(_, cells)| cells);
         let (Some(p), Some(q)) = (model.vertex(start), model.vertex(end)) else {
-            self.edge_window = None;
+            self.windows.edge = None;
             return;
         };
         let length = p.world_position.distance(q.world_position) / factor;
         let first_block = uses.first().map(|u| u.block);
         let n_matching = matching_edges(model, start, end).len();
-        let geometry: Vec<String> = model
-            .settings()
-            .geometry
-            .iter()
-            .map(|g| g.name.clone())
-            .collect();
+        let surfaces = model.settings().geometry.iter();
+        let geometry: Vec<String> = surfaces.map(|g| g.name.clone()).collect();
         let ends_text = Message::new(labels::edit_edge::FROM_TO)
-            .with(
-                "start",
-                crate::viewport::scene::point_label(start, p.name.as_deref()),
-            )
-            .with(
-                "end",
-                crate::viewport::scene::point_label(end, q.name.as_deref()),
-            )
+            .with("start", point_label(start, p.name.as_deref()))
+            .with("end", point_label(end, q.name.as_deref()))
             .resolve();
-        let Some(window) = &mut self.edge_window else {
+        let Some(window) = &mut self.windows.edge else {
             return;
         };
         // The fields follow a shape changed elsewhere while they are untouched.
@@ -228,63 +257,27 @@ impl ViewportApp {
         let (mut is_applied, mut is_cancelled, mut is_block_asked) = (false, false, false);
         ui.push_id("edit_edge_window", |ui| {
             crate::ui::help::window_area(ui, text_src::help::edit_edge::WINDOW);
-            ui.label(egui::RichText::new(&ends_text).small().weak())
-                .help(help::edit_edge::ARROW);
+            remark(ui, &ends_text).help(help::edit_edge::ARROW);
             problems.extend(window.shape.show(ui, &place, &geometry, &unit));
             if n_matching > 0 {
-                ui.checkbox(
-                    &mut window.copies_to_matching,
-                    Message::new(status::window::edit_edge::ALSO_MATCHING)
-                        .with("n_matching", n_matching)
-                        .resolve(),
-                );
+                let label = Message::new(status::window::edit_edge::ALSO_MATCHING)
+                    .with("n_matching", n_matching);
+                ui.checkbox(&mut window.copies_to_matching, label.resolve());
             }
             ui.separator();
-            match (&mut window.grading, cells) {
-                (Some(grading), Some(cells)) => {
-                    problems.extend(grading_ui(
-                        ui,
-                        ("edit_edge", 0),
-                        "edge",
-                        CountField::Shown(cells),
-                        grading,
-                        &mut window.wall_cell,
-                        length,
-                        &unit,
-                    ));
-                    ui.horizontal(|ui| {
-                        if ui
-                            .small_button(text_src::label(labels::common::FLIP))
-                            .help(help::edit_edge::FLIP)
-                            .clicked()
-                        {
-                            *grading = grading.reversed();
-                        }
-                        is_block_asked = ui
-                            .small_button(text_src::label(labels::edit_edge::EDIT_BLOCK))
-                            .help(help::edit_edge::EDIT_BLOCK)
-                            .clicked();
-                    });
-                    ui.label(
-                        egui::RichText::new(
-                            Message::new(status::window::edit_edge::USED_BY)
-                                .with_text(
-                                    "blocks",
-                                    Message::new(report::count::BLOCKS).with("n", uses.len()),
-                                )
-                                .resolve(),
-                        )
-                        .small()
-                        .weak(),
-                    );
+            match cells {
+                Some(cells) => {
+                    let (told, asked) = window.show_grading(ui, cells, length, &unit);
+                    problems.extend(told);
+                    is_block_asked = asked;
+                    let blocks = Message::new(report::count::BLOCKS).with("n", uses.len());
+                    let used = Message::new(status::window::edit_edge::USED_BY);
+                    remark(ui, used.with_text("blocks", blocks).resolve());
                 }
-                _ => {
-                    ui.label(
-                        egui::RichText::new(text_src::label(
-                            labels::edit_edge::THIS_EDGE_BELONGS_TO_NO,
-                        ))
-                        .small()
-                        .weak(),
+                None => {
+                    remark(
+                        ui,
+                        text_src::label(labels::edit_edge::THIS_EDGE_BELONGS_TO_NO),
                     );
                 }
             }
@@ -293,23 +286,20 @@ impl ViewportApp {
             }
         });
         for problem in problems {
-            self.notices.post(Severity::Warning, problem);
+            self.messages.notices.post(Severity::Warning, problem);
         }
         if is_cancelled {
-            self.edge_window = None;
+            self.windows.edge = None;
             return;
         }
         if is_block_asked && let Some(block) = first_block {
-            let vertices = self
-                .document
-                .as_ref()
-                .and_then(|d| d.model.block(block))
-                .map(|b| b.vertices);
             // The block becomes the picked element, so the Element section shows it.
-            self.edge_window = None;
-            self.is_editor_pending = false;
-            if let Some(vertices) = vertices {
-                self.select_explicitly(ElementKind::Block, &[element_key(&vertices)]);
+            let document = self.document.as_ref();
+            let corners = document.and_then(|d| d.model.block(block).map(|b| b.vertices));
+            self.windows.edge = None;
+            self.section.is_pending = false;
+            if let Some(corners) = corners {
+                self.select_explicitly(ElementKind::Block, &[element_key(&corners)]);
             }
             return;
         }
@@ -322,13 +312,13 @@ impl ViewportApp {
     /// asked, the shape on the matching edges, as one undo step ("Edit edge"); the window
     /// closes. A shape that cannot be read keeps the window open with a warning.
     pub(super) fn apply_edge_window(&mut self) {
-        let (Some(window), Some(document)) = (self.edge_window.clone(), &self.document) else {
+        let (Some(window), Some(document)) = (self.windows.edge.clone(), &self.document) else {
             return;
         };
         let shape = match window.shape.value() {
             Ok(shape) => shape,
             Err(problem) => {
-                self.notices.post(Severity::Warning, problem);
+                self.messages.notices.post(Severity::Warning, problem);
                 return;
             }
         };
@@ -364,16 +354,12 @@ impl ViewportApp {
                     .map(|(id, block)| ModelCommand::set_block(id, block)),
             );
         }
-        self.edge_window = None;
+        self.windows.edge = None;
         if commands.is_empty() {
             return;
         }
         let label = Message::new(status::step::EDIT_EDGE);
-        let is_done = if self.has_step_tree {
-            self.take_edited(label, steps)
-        } else {
-            self.apply_edit(label, commands)
-        };
+        let is_done = self.take_edited(label, steps);
         if is_done {
             let mut parts = Vec::new();
             if n_graded > 0 {
@@ -398,7 +384,7 @@ impl ViewportApp {
                 ));
             }
             if let Some(message) = diagnostics::joined_sentences(parts) {
-                self.notices.post(Severity::Note, message);
+                self.messages.notices.post(Severity::Note, message);
             }
         }
     }
@@ -412,7 +398,7 @@ impl ViewportApp {
         rect: egui::Rect,
         ink: egui::Color32,
     ) {
-        let (Some(window), Some(document)) = (&self.edge_window, &self.document) else {
+        let (Some(window), Some(document)) = (&self.windows.edge, &self.document) else {
             return;
         };
         let position = |id: VertexId| document.model.vertex(id).map(|v| v.world_position);

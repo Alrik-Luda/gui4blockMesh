@@ -12,10 +12,10 @@ tip: Cells of the new blocks along the extrusion; every block sharing that direc
 title: Extrude
 tip: The depth of the blocks just extruded and their cells along it
 
-Right after [[help::command::create::EXTRUDE]], the Extrude dialog shows the new
+After [[help::command::create::EXTRUDE]], the step's dialog shows the new
 [[help::glossary::BLOCK|blocks]]' depth and their [[help::glossary::CELL_COUNT|cells]] along
-the extrusion. A value applies as soon as you leave its field (or let go of a drag), each as
-a step of its own to undo: a new depth moves the outer faces along the extrusion, a new
-count goes on through every block that shares that direction. The dialog stays while the new
-outer faces stay picked, so a transform tool can move them as well, and closes when you pick
-something else, when an undo takes the extrusion back, or with its close button.
+the extrusion. It opens again with a click on the step in the
+[[help::step_tree::WINDOW|step tree]]. A value applies as soon as you leave its field, as a
+change of the step: a new depth moves the outer faces along the extrusion, a new count goes on
+through every block that shares that direction, and all later steps follow. The new outer
+faces are picked, so a transform tool can move them as well.

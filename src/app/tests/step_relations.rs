@@ -12,22 +12,24 @@ use crate::app::transform::Placement;
 use crate::editing::Axis;
 use crate::editing::step_relations::{Relate, RelationChange};
 use crate::editing::steps::{Origin, StepAction, StepOutcome};
+use crate::input::shortcuts::InputAction;
+use crate::selection::ElementKind;
 use crate::selection::element_key;
 use mesh_model::{LockAxes, LockedElement, Relation, RelationKind, VertexId};
 use project_storage::RelationConflictSetting;
 
 fn n_steps(app: &ViewportApp) -> usize {
-    app.history.steps().steps().len()
+    app.history.edits.steps().steps().len()
 }
 
 fn titles(app: &ViewportApp, from: usize) -> Vec<String> {
-    (app.history.steps().steps()[from..].iter())
+    (app.history.edits.steps().steps()[from..].iter())
         .map(|step| step.action.title().resolve())
         .collect()
 }
 
 fn relate(app: &ViewportApp, index: usize) -> Relate {
-    match &app.history.steps().steps()[index].action {
+    match &app.history.edits.steps().steps()[index].action {
         StepAction::Relate(relate) => relate.as_ref().clone(),
         other => panic!("{other:?}"),
     }
@@ -62,14 +64,14 @@ fn pick_edges(app: &mut ViewportApp, edges: &[[VertexId; 2]]) {
     let mut edges = edges.iter().map(|edge| element_key(edge));
     app.select_explicitly(ElementKind::Line, &[edges.next().unwrap()]);
     for edge in edges {
-        app.selection.add(ElementKind::Line, &edge);
+        app.pick.selection.add(ElementKind::Line, &edge);
     }
 }
 
 /// Moves `points` by `delta`, as a drag does.
 fn shift(app: &mut ViewportApp, points: &[VertexId], delta: DVec3) {
     pick_points(app, points);
-    app.move_selection_by(delta, Placement::Dragged, app.relation_policy());
+    app.move_selection_by(delta, Placement::Dragged);
 }
 
 /// A box of ten steps and its corners.
@@ -101,14 +103,14 @@ fn a_relation_acts_on_later_steps_and_suppressed_they_stay() {
     let length = |app: &ViewportApp| at(app, b[4]).distance(at(app, b[5]));
     assert!((length(&app) - 2.0).abs() < 1e-9);
     assert!(
-        !app.history.steps().steps()[11]
+        !app.history.edits.steps().steps()[11]
             .told
             .moved_corners
             .is_empty(),
         "the step says what went along"
     );
     assert_steps_give_the_model(&app);
-    let origins = app.history.steps().origins();
+    let origins = app.history.edits.steps().origins();
     assert_eq!(
         origins[11],
         [Origin::Step(10)].into(),
@@ -132,7 +134,7 @@ fn a_relation_acts_on_later_steps_and_suppressed_they_stay() {
     // Without the block its edge is missing, and with it the relation.
     back.suppress_step(9, true);
     assert!(matches!(
-        back.history.steps().steps()[10].outcome,
+        back.history.edits.steps().steps()[10].outcome,
         StepOutcome::Missing(_)
     ));
 }
@@ -210,7 +212,7 @@ fn relations_are_meant_by_what_they_join_not_by_their_place() {
     app.suppress_step(13, false);
     app.suppress_step(11, true);
     for index in [12, 13] {
-        let StepOutcome::Refused(reason) = &app.history.steps().steps()[index].outcome else {
+        let StepOutcome::Refused(reason) = &app.history.edits.steps().steps()[index].outcome else {
             panic!("refused");
         };
         assert!(reason.resolve().contains("not there"));
@@ -234,7 +236,7 @@ fn a_relation_an_edit_ends_is_removed_by_a_step_before_it() {
     pick_edges(&mut app, &[edge]);
     app.handle_action(InputAction::SetEdgeShape(straight), &ctx);
     assert!(relations(&app).is_empty());
-    let steps = app.history.steps().steps();
+    let steps = app.history.edits.steps().steps();
     let removal = steps.len() - 2;
     assert_eq!(steps[removal].action.title().resolve(), "Remove relation");
     assert!(steps[removal].is_automatic);
@@ -265,7 +267,7 @@ fn a_relation_in_the_way_refuses_or_is_broken_as_a_step() {
     pick_edges(&mut app, &[[b[0], b[1]]]);
     app.add_relation(RelationKind::AlongAxis(Axis::X));
     assert_eq!(n_steps(&app), 12, "{:?}", app.notice_text());
-    app.project_overrides.relation_conflicts = Some(RelationConflictSetting::BreakWithKey);
+    app.settings.overrides.relation_conflicts = Some(RelationConflictSetting::BreakWithKey);
     let before = at(&app, b[1]);
     shift(&mut app, &[b[1]], DVec3::Y * 0.25);
     assert_eq!(at(&app, b[1]), before);
@@ -282,7 +284,7 @@ fn a_relation_in_the_way_refuses_or_is_broken_as_a_step() {
     // With the relation back the move is refused again, whatever the preference says.
     app.suppress_step(12, true);
     assert!(matches!(
-        app.history.steps().steps()[13].outcome,
+        app.history.edits.steps().steps()[13].outcome,
         StepOutcome::Refused(_)
     ));
     app.suppress_step(12, false);
@@ -330,7 +332,7 @@ fn locks_and_anchors_add_up_hold_and_come_back() {
 
     // A block that is cut is locked in all its pieces.
     app.suppress_step(10, false);
-    let steps = app.history.steps().clone();
+    let steps = app.history.edits.steps().clone();
     let block = *steps.steps()[9].made.blocks.values().next().unwrap();
     app.take_lock(
         crate::editing::test_step("Lock"),
@@ -350,10 +352,10 @@ fn points_locked_to_a_plane_go_with_it() {
     app.take_reference_window();
     let name = (app.document().unwrap().model.settings().references[0].name).clone();
     pick_points(&mut app, &[b[4], b[5]]);
-    app.selection.toggle_reference(&name);
+    app.pick.selection.toggle_reference(&name);
     // Not onto the points below them.
     shift(&mut app, &[b[4], b[5]], DVec3::new(0.0, -0.5, 0.0));
-    app.selection.toggle_reference(&name);
+    app.pick.selection.toggle_reference(&name);
     app.handle_action(InputAction::LockToPlane, &ctx);
     assert_eq!(
         titles(&app, 12),
@@ -367,13 +369,13 @@ fn points_locked_to_a_plane_go_with_it() {
         "{plane}"
     );
     assert_eq!(relations(&app)[0].kind, RelationKind::OnPlane);
-    let origins = app.history.steps().origins();
+    let origins = app.history.edits.steps().origins();
     assert!(origins[12].contains(&Origin::Step(10)), "{origins:?}");
 
     // The plane moves: the points go with it.
-    app.selection.clear();
-    app.selection.toggle_reference(&name);
-    app.move_selection_by(DVec3::Z * -1.0, Placement::Dragged, app.relation_policy());
+    app.pick.selection.clear();
+    app.pick.selection.toggle_reference(&name);
+    app.move_selection_by(DVec3::Z * -1.0, Placement::Dragged);
     assert!(is_near(
         at(&app, b[4]),
         DVec3::new(0.0, -0.5, plane.z - 1.0)
@@ -382,7 +384,7 @@ fn points_locked_to_a_plane_go_with_it() {
     let mut back = assert_travels(&ctx, &mut app, "plane_lock_back");
     draw_dialogs(&ctx, &mut back, 10..14);
     // Another name for the plane goes on into the relation.
-    let mut own = match &back.history.steps().steps()[10].action {
+    let mut own = match &back.history.edits.steps().steps()[10].action {
         StepAction::Mark(mark) => mark.as_ref().clone(),
         other => panic!("{other:?}"),
     };
@@ -398,13 +400,13 @@ fn points_locked_to_a_plane_go_with_it() {
 fn a_relation_of_areas_keeps_its_own_limits() {
     let ctx = egui::Context::default();
     let (mut app, b) = with_box(&ctx, "area_steps");
-    app.project_overrides.max_face_aspect_ratio = Some(20);
+    app.settings.overrides.max_face_aspect_ratio = Some(20);
     app.select_explicitly(ElementKind::Face, &[element_key(&[b[4], b[5], b[6], b[7]])]);
     app.add_relation(RelationKind::FixedArea);
     let limits = relations(&app)[0].limits.expect("its own");
     assert_eq!(limits.max_aspect_ratio, 20.0);
     // The preference is for the next one: this one stays as it is.
-    app.project_overrides.max_face_aspect_ratio = Some(1_000_000);
+    app.settings.overrides.max_face_aspect_ratio = Some(1_000_000);
     let before = at(&app, b[5]);
     shift(&mut app, &[b[5]], DVec3::X * 50.0);
     assert_eq!(at(&app, b[5]), before, "{:?}", app.notice_text());
@@ -506,7 +508,7 @@ fn couples_are_steps_and_follow_the_names_of_their_patches() {
     app.assign_faces_to(&[vec![b[4], b[5], b[6], b[7]]], target("high"));
     run_frames_from(&ctx, &mut app, 20, 2);
     app.handle_action(InputAction::EditNonConformalCouples, &ctx);
-    let fields = &mut app.couples_window.as_mut().expect("open").fields;
+    let fields = &mut app.windows.couples.as_mut().expect("open").fields;
     fields.name = "slide".to_string();
     (fields.owner, fields.neighbour) = ("low".to_string(), "high".to_string());
     app.work_out_couple_transform();
@@ -516,11 +518,11 @@ fn couples_are_steps_and_follow_the_names_of_their_patches() {
         model.settings().non_conformal.couples.clone()
     };
     assert_eq!(couples(&app).len(), 1, "{:?}", app.notice_text());
-    assert!(app.couples_window.is_some(), "it stays for the next one");
-    app.couples_window.as_mut().unwrap().fields.name = "glide".to_string();
+    assert!(app.windows.couples.is_some(), "it stays for the next one");
+    app.windows.couples.as_mut().unwrap().fields.name = "glide".to_string();
     app.apply_couples_window();
     assert_eq!(titles(&app, 12), ["Add couple glide"], "one step");
-    let mut own = match &app.history.steps().steps()[10].action {
+    let mut own = match &app.history.edits.steps().steps()[10].action {
         StepAction::Mark(mark) => mark.as_ref().clone(),
         other => panic!("{other:?}"),
     };
@@ -551,4 +553,44 @@ fn couples_are_steps_and_follow_the_names_of_their_patches() {
     app.suppress_step(12, false);
     app.suppress_step(11, true);
     assert!(couples(&app).is_empty(), "a patch it needs is gone");
+}
+
+#[test]
+fn a_point_typed_in_the_step_that_makes_it_is_anchored() {
+    let ctx = egui::Context::default();
+    let mut app = app_with_tree(&ctx, "typed_point_anchored");
+    let anchored = |app: &ViewportApp| -> Vec<(DVec3, bool)> {
+        let model = &app.document().unwrap().model;
+        (model.iter_vertices())
+            .map(|(_, v)| (v.world_position, v.is_anchored))
+            .collect()
+    };
+    super::step_tree::vertex(&mut app, 9.0 * DVec3::X);
+    let b = super::step_tree::vertex(&mut app, 9.0 * DVec3::Y);
+    super::step_tree::vertex(&mut app, 9.0 * DVec3::Z);
+    assert!(anchored(&app).iter().all(|(_, is)| !is), "not typed yet");
+    type_coordinate(&mut app, 0, 0, 0, "3");
+    app.select_explicitly(ElementKind::Point, &[vec![b]]);
+    app.move_selection_by(DVec3::Y, Placement::Dragged);
+    // `Enter` on the place the point has by the move: it stays there.
+    type_coordinate(&mut app, 1, 0, 1, "10");
+    let _ = app
+        .settings
+        .session
+        .update_editing_preferences(|p| p.anchors_placed_points = false);
+    type_coordinate(&mut app, 2, 0, 2, "5");
+    let expected = [
+        (DVec3::new(3.0, 0.0, 0.0), true),
+        (DVec3::new(0.0, 10.0, 0.0), true),
+        (DVec3::new(0.0, 0.0, 5.0), false),
+    ];
+    assert_eq!(anchored(&app), expected);
+
+    // Only a dictionary with a block can be exported.
+    draw_box(&mut app);
+    let text = exported(&mut app);
+    let mut back = reopened(&ctx, "typed_point_anchored_back", &text);
+    assert_eq!(anchored(&back)[..3], expected);
+    assert_steps_give_the_model(&back);
+    assert_eq!(exported(&mut back), text);
 }

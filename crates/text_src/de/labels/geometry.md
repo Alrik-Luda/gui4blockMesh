@@ -9,7 +9,7 @@ Dieses Dictionary hat keine Geometrie.
 Geometrie wird gelesen…
 
 ## add_surface_file
-Oberflächendatei hinzufügen…
+Datei importieren…
 
 ## show_surfaces
 Oberflächen anzeigen
@@ -34,3 +34,21 @@ ASCII-STL
 
 ## binary_stl
 binäres STL
+
+## import_geometry
+Geometrie importieren
+
+## import
+Importieren
+
+## format
+Format
+
+## file_unit
+Einheit der Datei
+
+## size
+Größe
+
+## deviation
+Größte Abweichung

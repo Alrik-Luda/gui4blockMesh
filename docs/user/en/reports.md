@@ -1,6 +1,6 @@
 # Reports
 
-_Generated for gui4blockMesh 0.4.0_
+_Generated for gui4blockMesh 0.4.1_
 
 <!-- Generated from the help texts by a test (src/user_docs.rs); do not edit by hand.
 Rewrite with `GUI4BLOCKMESH_UPDATE_DOCS=1 cargo test -p gui4blockmesh user_docs`. -->
@@ -8,11 +8,6 @@ Rewrite with `GUI4BLOCKMESH_UPDATE_DOCS=1 cargo test -p gui4blockmesh user_docs`
 Every report that has an explanation: why it appears, what blockMesh or OpenFOAM would do, and how to fix it. The reports panel opens the same explanation for the report under the pointer.
 
 ## Blocks
-
-<a id="report-blocks-extrusion_changed"></a>
-### The extrusion changed since, so its depth can't be set any more
-
-The depth field only works right after [Extrude](reference.md#command-create-extrude) (`E`). Move the outer faces with the move tool instead.
 
 <a id="report-blocks-faces_not_closed"></a>
 ### The faces don't close a shell
@@ -177,6 +172,16 @@ A rotational transform needs an axis to turn about. Type an axis with a length i
 
 blockMesh builds the two sides of each couple as plain patches. To couple them, run createNonConformalCouples after blockMesh; it reads the dictionary written beside the blockMeshDict. The case's fields also need `#includeEtc "caseDicts/setConstraintTypes"`, so that the new patches get their conditions. See the [Non-conformal couples window](reference.md#couples-window).
 
+<a id="report-check-curve_is_a_point"></a>
+### A curved edge has no length
+
+The ends and all points of this curved edge are in the same place. Make it a line, or move its ends apart.
+
+<a id="report-check-curve_of_no_block"></a>
+### A curved edge belongs to no block
+
+blockMesh stops at a curved edge that is no edge of a block. So the export writes this one as a comment, which only this program reads, or leaves it out if comments are switched off. This happens when the blocks beside the edge were deleted, or while an edge is drawn before its block. Build the block that uses it, or delete the edge.
+
 <a id="report-check-curve_points_coincide"></a>
 ### Two neighbouring points of a curved edge lie on each other
 
@@ -186,6 +191,11 @@ A curve through the same place twice in a row has no direction there, which can 
 ### A curved edge doubles back on itself at one of its points
 
 The curve's points are probably in the wrong order, so it runs past a point and comes back. Cells along such an edge fold over. Check the order of the points in the [edge editor](reference.md#edit_edge-window), or spread them evenly along the curve.
+
+<a id="report-check-cyclic_cells_do_not_meet"></a>
+### The cells on the two sides of a cyclic pair do not lie opposite each other
+
+A `cyclic` pair couples the first cell face of one patch with the first of the other, and so on. So both sides need the same mesh points, only moved or turned: the same number of cells, the same grading and the same curves on matching edges. Edit the edges of one side in the [edge editor](reference.md#edit_edge-window), or make one side out of the other with [Linear](reference.md#command-mesh-linear_pattern).
 
 <a id="report-check-cyclic_face_count_mismatch"></a>
 ### Two cyclic patches have different numbers of mesh faces
@@ -229,7 +239,12 @@ Every boundary face belongs to one [patch](glossary.md#glossary-patch), and bloc
 <a id="report-check-face_not_used_by_block"></a>
 ### A projected or swept face belongs to no block
 
-A face is only written when a block uses it. This one carries a projection or sweep but has no block, so it is left out. Build the block it should bound, or delete the face.
+blockMesh only knows faces of blocks. This one carries a projection or sweep but has no block, so the export writes it as a comment, which only this program reads, or leaves it out if comments are switched off. Build the block it should bound, or delete the face.
+
+<a id="report-check-face_of_many_blocks"></a>
+### More than two blocks have the same face
+
+A face lies between two blocks, or on the outside of one. A third block on it overlaps one of the others. Take the block out that is one too many, or build it on another face.
 
 <a id="report-check-grading_ratio_invalid"></a>
 ### A grading has an expansion ratio of zero, less, or no number
@@ -277,6 +292,11 @@ Without a `method` entry, OpenFOAM 14 takes a mapped pair as conforming, face fo
 ### A mappedInternal patch samples at its own faces
 
 `mappedInternal` takes values from the cells at an offset from its faces. With no offset it samples where it already is, which is rarely meant. The normals point out of the mesh, so give a negative distance to sample inside. Set it in the [patch editor](reference.md#patch_editor-window).
+
+<a id="report-check-merge_pair_apart"></a>
+### Two patches that blockMesh should merge do not touch
+
+`mergePatchPairs` connects blocks whose faces lie on each other but have other cells. These two patches are too far apart or lie side by side. Move the blocks together, or take the pair out of the dictionary.
 
 <a id="report-check-merge_pair_unknown_patch"></a>
 ### mergePatchPairs names a patch that does not exist
@@ -360,15 +380,20 @@ A `sweep` face sweeps one pair of its edges toward the other, and its rotation f
 
 blockMesh needs every face of a `symmetryPlane` patch to lie in one plane, and stops with "not planar" otherwise; a patch on two sides of a domain is the usual cause. Split it into one patch per plane with the [Assign patch window](reference.md#patch_editor-assign_patch_window), or give it the type `symmetry`, which allows any shape.
 
+<a id="report-check-too_many_cells"></a>
+### The mesh has more points than OpenFOAM can number
+
+OpenFOAM numbers points and cells with 32 bits, up to 2147483647, and blockMesh counts the points of each block before it merges those that blocks share. Look for a mistyped [cell count](glossary.md#glossary-cell_count) in the block the report names, in the [block editor](reference.md#edit_block-window).
+
 <a id="report-check-twisted_block"></a>
 ### Some corners of a block are left-handed: the block is twisted
 
 A block's corners should all be right-handed. Here some are left-handed, usually because points were moved so far that the block folds over itself, and cells there can come out inverted. Move the points back, so that each face stays roughly flat and the block doesn't cross itself.
 
 <a id="report-check-twisted_block_reported"></a>
-### A block is twisted, and blockMesh will report it
+### A block is so twisted that blockMesh stops at it
 
-Some corners of the block are left-handed, as for a twisted block, and blockMesh checks for it unless `checkBlockFaceOrientation` is switched off. Move the points so that the block doesn't fold over itself, or turn it right side out with [Reorder vertices](reference.md#command-mesh-reorder_vertices) if its corners are simply in the wrong order.
+Some faces of the block point inwards: seen from them, all its other faces lie outside. blockMesh stops at such a block unless `checkBlockFaceOrientation` is switched off. Move the points so that the block doesn't fold over itself, or turn it right side out with [Reorder vertices](reference.md#command-mesh-reorder_vertices) if its corners are simply in the wrong order.
 
 <a id="report-check-two_dimensional_cells"></a>
 ### A block between two empty or wedge faces has more than one cell across
@@ -394,6 +419,21 @@ These faces end up in the dictionary's [default patch](glossary.md#glossary-defa
 ### A point belongs to no block
 
 blockMesh ignores points no block uses. It is harmless, but it may be left over from an edit. Delete it with [Delete](reference.md#command-edit-delete) (`Delete`) if it isn't needed.
+
+<a id="report-check-wedge_in_coordinate_plane"></a>
+### A wedge patch lies exactly in a coordinate plane
+
+The two `wedge` patches have to lie evenly on both sides of a coordinate plane. This one lies in it, as happens when a wedge is drawn from the plane instead of around it. Turn all blocks back about the axis by half the wedge angle with the Rotate tool.
+
+<a id="report-check-wedge_not_flat"></a>
+### A wedge patch is not one plane
+
+All faces of a `wedge` patch have to lie in one plane through the axis. Put the points that are off back onto it, for example by snapping them to a reference plane.
+
+<a id="report-check-wedge_oblique"></a>
+### A wedge patch is not close to a coordinate plane
+
+OpenFOAM works out the axis of an axisymmetric mesh from its `wedge` patches. Each has to be close to the xy, xz or yz plane, at a few degrees. Turn all blocks with the Rotate tool.
 
 <a id="report-check-zero_rotation_axis"></a>
 ### A coupled patch turns about an axis of length zero
@@ -739,6 +779,11 @@ Files include files that include files, too many levels down, or in a circle. Ch
 ### A file includes itself
 
 That would never end, so the include was skipped. Remove it.
+
+<a id="report-import-macros-too_much_put_in"></a>
+### The variables hold each other so often that the file grows without end
+
+A variable that holds another one twice doubles it, and a chain of such variables soon fills the memory. Look at the variable the message names and what it is made of.
 
 <a id="report-import-macros-undefined"></a>
 ### A macro word is not defined

@@ -60,30 +60,31 @@
 //! along its line instead of leaving it (handles are always the first to give way, from
 //! where the edit put them).
 
-use std::collections::{BTreeMap, BTreeSet};
+mod keepers;
+mod making;
+mod solving;
+
+use std::collections::BTreeSet;
 
 use diagnostics::Severity;
 use glam::DVec3;
 
-use mesh_model::model_scale;
-use mesh_model::relations::measure::{
-    Positions, face_limit_problem, fit_problem, shared_point, with_nearer_way, worst_residual,
-};
-use mesh_model::relations::solve::{Goal, Outcome, Problem, SOLVED_TOLERANCE, Unknown, solve};
-use mesh_model::relations::{AreaLimits, element_text, locked_coordinates, pinned_coordinates};
+use mesh_model::relations::locked_coordinates;
+use mesh_model::relations::measure::fit_problem;
 use mesh_model::{
-    Axis, BlockMeshModel, LineId, LineShape, LockAxes, LockedElement, ModelCommand, RelatedElement,
-    Relation, RelationKind, Settings, VertexId, arc_geometry, end_handle, handle_points,
-    interior_points, with_handle_moved,
+    Axis, BlockMeshModel, LineId, LineShape, LockedElement, ModelCommand, Relation, RelationKind,
+    Settings, VertexId,
 };
 
+pub use self::keepers::locked_element_text;
+pub use self::making::{
+    applicable_face_kinds, applicable_kinds, command_to_change_relations, commands_to_flip,
+    commands_to_set_anchored, mark_anchored, oriented_for_adding, relation_for,
+};
+use self::solving::solve_within_limits;
 use super::apply_to_scratch;
-use super::edge_shapes::arc_by_angle;
 use super::transform::commands_to_move;
-use text_src::{Message, ReportId, report, status};
-
-/// A point moved by less than this share of the model's size has not moved.
-const STILL_SHARE: f64 = 1e-14;
+use text_src::{Message, ReportId, report};
 
 /// What to do with an edit the relations do not allow.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -119,7 +120,7 @@ pub struct Refusal {
     /// turning is in the way, or a relation being added contradicts the others).
     pub can_break: bool,
     /// Why, when the relations could hold but only by reshaping a face past the
-    /// [`AreaLimits`] (empty otherwise).
+    /// [`AreaLimits`](mesh_model::relations::AreaLimits) (empty otherwise).
     pub reasons: Vec<Message<ReportId>>,
 }
 
@@ -157,516 +158,6 @@ pub fn describe(relation: &Relation, model: &BlockMeshModel) -> String {
     format!("{} {}", relation.kind.label(), relation.roles_text(model))
 }
 
-/// One thing a solve keeps: a relation (by its place in the settings), or a lock against
-/// turning on one edge of a locked element.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Keeper {
-    /// The relation at this index.
-    Relation(usize),
-    /// Seen along `axis`, the edge from `start` to `end` keeps the direction it had. Its
-    /// reference is the world; the edge follows.
-    Direction {
-        element: LockedElement,
-        start: VertexId,
-        end: VertexId,
-        axis: Axis,
-    },
-}
-
-/// What a keeper may move, part by part (see the module documentation).
-#[derive(Clone, Debug, Default)]
-struct Followers {
-    /// The handles of its follower edges that it reads: arc points, a tangent spline's pin.
-    handles: Vec<(LineId, usize)>,
-    /// Its follower points that are points of their own (a midpoint's point).
-    points: Vec<VertexId>,
-    /// The ends of its follower edges (the locked edge's, for a lock against turning).
-    ends: Vec<(VertexId, VertexId)>,
-}
-
-impl Followers {
-    /// Every point among them.
-    fn all_points(&self) -> BTreeSet<VertexId> {
-        self.points
-            .iter()
-            .copied()
-            .chain(self.ends.iter().flat_map(|(a, b)| [*a, *b]))
-            .collect()
-    }
-}
-
-/// The points of a related element: the point, or the edge's two ends.
-fn element_points(element: RelatedElement, model: &BlockMeshModel) -> Vec<VertexId> {
-    match element {
-        RelatedElement::Point(p) => vec![p],
-        RelatedElement::Edge(id) => model
-            .line(id)
-            .map_or_else(Vec::new, |line| vec![line.start, line.end]),
-    }
-}
-
-impl Keeper {
-    /// The points it reads.
-    fn points(self, model: &BlockMeshModel, relations: &[Relation]) -> Vec<VertexId> {
-        match self {
-            Keeper::Relation(index) => relations[index]
-                .elements()
-                .into_iter()
-                .flat_map(|element| element_points(element, model))
-                .collect(),
-            Keeper::Direction { start, end, .. } => vec![start, end],
-        }
-    }
-
-    /// The points of its reference, which it never moves (none for the world).
-    fn reference_points(
-        self,
-        model: &BlockMeshModel,
-        relations: &[Relation],
-    ) -> BTreeSet<VertexId> {
-        match self {
-            Keeper::Relation(index) => relations[index]
-                .references()
-                .into_iter()
-                .flat_map(|element| element_points(element, model))
-                .collect(),
-            Keeper::Direction { .. } => BTreeSet::new(),
-        }
-    }
-
-    /// The lines of its reference (their shapes stay too).
-    fn reference_lines(self, relations: &[Relation]) -> BTreeSet<LineId> {
-        match self {
-            Keeper::Relation(index) => relations[index]
-                .references()
-                .into_iter()
-                .filter_map(|element| match element {
-                    RelatedElement::Edge(id) => Some(id),
-                    RelatedElement::Point(_) => None,
-                })
-                .collect(),
-            Keeper::Direction { .. } => BTreeSet::new(),
-        }
-    }
-
-    /// What it may move: its followers, without the points it shares with its reference.
-    fn followers(self, model: &BlockMeshModel, relations: &[Relation]) -> Followers {
-        let Keeper::Relation(index) = self else {
-            let Keeper::Direction { start, end, .. } = self else {
-                unreachable!("two kinds of keeper")
-            };
-            return Followers {
-                ends: vec![(start, end)],
-                ..Followers::default()
-            };
-        };
-        let relation = &relations[index];
-        let references = self.reference_points(model, relations);
-        let mut found = Followers::default();
-        let mut follower_lines = BTreeSet::new();
-        for element in relation.followers() {
-            match element {
-                RelatedElement::Point(p) => {
-                    if !references.contains(&p) {
-                        found.points.push(p);
-                    }
-                }
-                RelatedElement::Edge(id) => {
-                    if let Some(line) = model.line(id) {
-                        found.ends.push((line.start, line.end));
-                        follower_lines.insert(id);
-                    }
-                }
-            }
-        }
-        found.handles = relation
-            .read_handles(model)
-            .into_iter()
-            .filter(|(id, _)| follower_lines.contains(id))
-            .collect();
-        found
-    }
-}
-
-/// What an edit moved: the driven points and the lines whose shape changed.
-#[derive(Clone, Debug, Default)]
-struct Driven {
-    /// Points the edit moved or made.
-    points: BTreeSet<VertexId>,
-    /// Lines whose shape or ends changed in any way (also by following a moved end).
-    changed_lines: BTreeSet<LineId>,
-}
-
-/// Compares the model before and after an edit.
-fn driven(before: &BlockMeshModel, after: &BlockMeshModel, scale: f64) -> Driven {
-    let mut found = Driven::default();
-    for (id, vertex) in after.iter_vertices() {
-        let moved = before.vertex(id).is_none_or(|old| {
-            old.world_position.distance(vertex.world_position) > STILL_SHARE * scale
-        });
-        if moved {
-            found.points.insert(id);
-        }
-    }
-    for (id, line) in after.iter_lines() {
-        let is_changed = before.line(id).is_none_or(|old| {
-            old.shape != line.shape || (old.start, old.end) != (line.start, line.end)
-        });
-        if is_changed {
-            found.changed_lines.insert(id);
-        }
-    }
-    found
-}
-
-/// What may not move in a solve, whatever follows: the driven points, the locked
-/// coordinates and the projected points.
-struct Held<'a> {
-    model: &'a BlockMeshModel,
-    driven: &'a Driven,
-    fixed: &'a BTreeMap<VertexId, [bool; 3]>,
-}
-
-impl Held<'_> {
-    /// The axes of `point` a solve may move (none for a driven or projected point).
-    fn free_axes(&self, point: VertexId) -> Vec<Axis> {
-        let is_projected = self
-            .model
-            .vertex(point)
-            .is_none_or(|v| !v.projection_geometry.is_empty());
-        if self.driven.points.contains(&point) || is_projected {
-            return Vec::new();
-        }
-        let flags = self.fixed.get(&point).copied().unwrap_or_default();
-        Axis::ALL
-            .into_iter()
-            .filter(|axis| !flags[axis.index()])
-            .collect()
-    }
-
-    /// True if no coordinate of `point` may move.
-    fn holds(&self, point: VertexId) -> bool {
-        self.free_axes(point).is_empty()
-    }
-}
-
-/// The relations, and the edges of locks against turning, that an edit touched, with all
-/// that hangs on them through followers that may move.
-fn keepers_in_play(
-    model: &BlockMeshModel,
-    before: &BlockMeshModel,
-    relations: &[Relation],
-    held: &Held,
-    forced: &[Relation],
-) -> Vec<Keeper> {
-    let driven = held.driven;
-    let mut all: Vec<Keeper> = (0..relations.len()).map(Keeper::Relation).collect();
-    for (element, axes) in &model.settings().locks {
-        for (start, end) in element.edge_ends(model) {
-            for axis in Axis::ALL {
-                if axes.rotation[axis.index()] {
-                    all.push(Keeper::Direction {
-                        element: *element,
-                        start,
-                        end,
-                        axis,
-                    });
-                }
-            }
-        }
-    }
-    let is_new = |index: usize| {
-        !before.settings().relations.contains(&relations[index])
-            || forced.contains(&relations[index])
-    };
-    let edges_of = |keeper: &Keeper| -> Vec<LineId> {
-        match keeper {
-            Keeper::Relation(index) => relations[*index].edges.clone(),
-            Keeper::Direction { .. } => Vec::new(),
-        }
-    };
-    let is_seed = |keeper: &Keeper| {
-        matches!(keeper, Keeper::Relation(index) if is_new(*index))
-            || keeper
-                .points(model, relations)
-                .iter()
-                .any(|p| driven.points.contains(p))
-            || edges_of(keeper)
-                .iter()
-                .any(|id| driven.changed_lines.contains(id))
-    };
-    let mut in_play: Vec<bool> = all.iter().map(is_seed).collect();
-    loop {
-        let mut moving_points = BTreeSet::new();
-        let mut moving_lines = BTreeSet::new();
-        for (keeper, _) in all.iter().zip(&in_play).filter(|(_, is_in)| **is_in) {
-            let followers = keeper.followers(model, relations);
-            moving_points.extend(
-                followers
-                    .all_points()
-                    .into_iter()
-                    .filter(|p| !held.holds(*p)),
-            );
-            moving_lines.extend(followers.handles.iter().map(|(id, _)| *id));
-        }
-        let mut has_grown = false;
-        for (keeper, is_in) in all.iter().zip(in_play.iter_mut()) {
-            if !*is_in
-                && (keeper
-                    .points(model, relations)
-                    .iter()
-                    .any(|p| moving_points.contains(p))
-                    || edges_of(keeper).iter().any(|id| moving_lines.contains(id)))
-            {
-                *is_in = true;
-                has_grown = true;
-            }
-        }
-        if !has_grown {
-            break;
-        }
-    }
-    all.into_iter()
-        .zip(in_play)
-        .filter(|(_, is_in)| *is_in)
-        .map(|(keeper, _)| keeper)
-        .collect()
-}
-
-/// The keepers in play in the order they are solved: stages, each a set of keepers that
-/// hold each other (a ring, or followers in common), upstream first. A keeper comes after
-/// every keeper whose followers are its reference.
-fn stages(
-    keepers: &[Keeper],
-    model: &BlockMeshModel,
-    relations: &[Relation],
-    held: &Held,
-) -> Vec<Vec<Keeper>> {
-    let n = keepers.len();
-    let followers: Vec<Followers> = keepers
-        .iter()
-        .map(|k| k.followers(model, relations))
-        .collect();
-    let moving: Vec<BTreeSet<VertexId>> = followers
-        .iter()
-        .map(|f| {
-            f.all_points()
-                .into_iter()
-                .filter(|p| !held.holds(*p))
-                .collect()
-        })
-        .collect();
-    let bent: Vec<BTreeSet<LineId>> = followers
-        .iter()
-        .map(|f| f.handles.iter().map(|(id, _)| *id).collect())
-        .collect();
-    let references: Vec<BTreeSet<VertexId>> = keepers
-        .iter()
-        .map(|k| k.reference_points(model, relations))
-        .collect();
-    let reference_lines: Vec<BTreeSet<LineId>> = keepers
-        .iter()
-        .map(|k| k.reference_lines(relations))
-        .collect();
-    // reach[i][j]: keeper i is solved no later than keeper j must see it.
-    let mut reach = vec![vec![false; n]; n];
-    for i in 0..n {
-        reach[i][i] = true;
-        for j in 0..n {
-            let feeds =
-                !moving[i].is_disjoint(&references[j]) || !bent[i].is_disjoint(&reference_lines[j]);
-            let shares = !moving[i].is_disjoint(&moving[j]) || !bent[i].is_disjoint(&bent[j]);
-            if feeds || shares {
-                reach[i][j] = true;
-            }
-            if shares {
-                reach[j][i] = true;
-            }
-        }
-    }
-    // Warshall's closure: who reaches whom through any chain.
-    for k in 0..n {
-        let through = reach[k].clone();
-        for row in reach.iter_mut().filter(|row| row[k]) {
-            for (cell, step) in row.iter_mut().zip(&through) {
-                *cell |= *step;
-            }
-        }
-    }
-    // A stage is a set that reaches itself both ways; stages with fewer keepers upstream
-    // of them go first (upstream of a stage means upstream of all it feeds, too).
-    let mut grouped: BTreeMap<(usize, usize), Vec<Keeper>> = BTreeMap::new();
-    for i in 0..n {
-        let first = (0..n)
-            .find(|j| reach[i][*j] && reach[*j][i])
-            .expect("a keeper reaches itself");
-        let upstream = (0..n).filter(|j| reach[*j][i] && !reach[i][*j]).count();
-        grouped
-            .entry((upstream, first))
-            .or_default()
-            .push(keepers[i]);
-    }
-    grouped.into_values().collect()
-}
-
-/// The unknowns of a stage, tier by tier (see the module documentation): each tier holds
-/// the one before it; tiers that add nothing are left out.
-fn tiers(
-    stage: &[Keeper],
-    model: &BlockMeshModel,
-    relations: &[Relation],
-    held: &Held,
-) -> Vec<Vec<Unknown>> {
-    let in_a_block: BTreeSet<VertexId> = model
-        .iter_blocks()
-        .flat_map(|(_, block)| block.vertices)
-        .collect();
-    // Points other relations and locks name: a reference shared with one of them stays,
-    // so moving it cannot break what this stage does not solve.
-    let in_stage: BTreeSet<usize> = stage
-        .iter()
-        .filter_map(|keeper| match keeper {
-            Keeper::Relation(index) => Some(*index),
-            Keeper::Direction { .. } => None,
-        })
-        .collect();
-    let named_elsewhere: BTreeSet<VertexId> = relations
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| !in_stage.contains(index))
-        .flat_map(|(_, relation)| relation.elements())
-        .flat_map(|element| element_points(element, model))
-        .chain(
-            model
-                .settings()
-                .locks
-                .keys()
-                .flat_map(|element| element.points(model)),
-        )
-        .collect();
-    let mut handles = BTreeSet::new();
-    let mut loose = BTreeSet::new();
-    let mut swinging = BTreeSet::new();
-    let mut every = BTreeSet::new();
-    let mut free_references = BTreeSet::new();
-    for keeper in stage {
-        let followers = keeper.followers(model, relations);
-        let references = keeper.reference_points(model, relations);
-        free_references.extend(
-            references
-                .iter()
-                .copied()
-                .filter(|p| !held.holds(*p) && !named_elsewhere.contains(p)),
-        );
-        handles.extend(followers.handles.iter().copied());
-        let movable = |p: &VertexId| !held.holds(*p) && !references.contains(p);
-        for point in followers.all_points().into_iter().filter(movable) {
-            every.insert(point);
-            if !in_a_block.contains(&point) {
-                loose.insert(point);
-            }
-        }
-        swinging.extend(followers.points.iter().copied().filter(movable));
-        for (a, b) in &followers.ends {
-            match (movable(a), movable(b)) {
-                (true, true) => swinging.insert(*a.max(b)),
-                (true, false) => swinging.insert(*a),
-                (false, true) => swinging.insert(*b),
-                (false, false) => false,
-            };
-        }
-    }
-    let of_points = |points: &BTreeSet<VertexId>| -> Vec<Unknown> {
-        points
-            .iter()
-            .flat_map(|p| {
-                held.free_axes(*p)
-                    .into_iter()
-                    .map(move |axis| Unknown::Point(*p, axis))
-            })
-            .collect()
-    };
-    let first: Vec<Unknown> = handles
-        .iter()
-        .flat_map(|(line, index)| Axis::ALL.map(|axis| Unknown::Handle(*line, *index, axis)))
-        .collect();
-    let mut found: Vec<Vec<Unknown>> = Vec::new();
-    let mut points = BTreeSet::new();
-    for extra in [BTreeSet::new(), loose, swinging, every, free_references] {
-        points.extend(extra);
-        let mut tier = first.clone();
-        tier.extend(of_points(&points));
-        if !tier.is_empty() && found.last().is_none_or(|last| last.len() != tier.len()) {
-            found.push(tier);
-        }
-    }
-    found
-}
-
-/// The keeper as the solver's goal (`before` gives a locked edge the direction it keeps).
-fn goal_of<'a>(
-    keeper: Keeper,
-    relations: &'a [Relation],
-    before: &BlockMeshModel,
-    after: &BlockMeshModel,
-) -> Goal<'a> {
-    match keeper {
-        Keeper::Relation(index) => Goal::Holds(&relations[index]),
-        Keeper::Direction {
-            start, end, axis, ..
-        } => {
-            let at =
-                |model: &BlockMeshModel, id: VertexId| model.vertex(id).map(|v| v.world_position);
-            let reference = at(before, start)
-                .zip(at(before, end))
-                .or_else(|| at(after, start).zip(at(after, end)))
-                .and_then(|(p, q)| (q - p).try_normalize())
-                .unwrap_or(DVec3::X);
-            Goal::KeepsDirection {
-                start,
-                end,
-                axis,
-                reference,
-            }
-        }
-    }
-}
-
-/// A keeper in words.
-fn keeper_text(keeper: Keeper, relations: &[Relation], model: &BlockMeshModel) -> String {
-    match keeper {
-        Keeper::Relation(index) => describe(&relations[index], model),
-        Keeper::Direction { element, axis, .. } => {
-            Message::new(status::relations::LOCK_AGAINST_TURNING)
-                .with("element", locked_element_text(element, model))
-                .with("axis", axis.label())
-                .resolve()
-        }
-    }
-}
-
-/// A locked element in words, such as `point v3` or `edge (v0 v1)`.
-pub fn locked_element_text(element: LockedElement, model: &BlockMeshModel) -> String {
-    let points = mesh_model::ids::point_list;
-    let message = match element {
-        LockedElement::Point(id) => Message::new(status::element::POINT).with("point", id),
-        LockedElement::Edge(id) => Message::new(status::element::EDGE).with(
-            "edge",
-            model
-                .line(id)
-                .map_or_else(|| id.to_string(), |line| points(&[line.start, line.end])),
-        ),
-        LockedElement::Face(id) => Message::new(status::element::FACE).with(
-            "points",
-            model
-                .face(id)
-                .map_or_else(|| id.to_string(), |face| points(&face.vertices)),
-        ),
-        LockedElement::Block(id) => Message::new(status::element::BLOCK_ID).with("block", id),
-    };
-    message.resolve()
-}
-
 /// Settles `commands` against the relations and locks of `model` (see the module
 /// documentation): the commands to run instead, with notes, or why not.
 ///
@@ -678,22 +169,7 @@ pub fn settle(
     commands: Vec<ModelCommand>,
     policy: ConflictPolicy,
 ) -> Result<SettledEdit, Refusal> {
-    settle_within(model, commands, policy, AreaLimits::default())
-}
-
-/// [`settle`], with the area relations reshaping faces no further than `limits` (the
-/// user's preferences).
-///
-/// # Errors
-/// A [`Refusal`] as for [`settle`], or when holding an area would reshape a face past the
-/// limits (breakable).
-pub fn settle_within(
-    model: &BlockMeshModel,
-    commands: Vec<ModelCommand>,
-    policy: ConflictPolicy,
-    limits: AreaLimits,
-) -> Result<SettledEdit, Refusal> {
-    settle_with(model, commands, policy, &[], limits)
+    settle_with(model, commands, policy, &[])
 }
 
 /// The commands that make the relations at `indices` hold again (Relations window >
@@ -705,9 +181,8 @@ pub fn settle_within(
 pub fn commands_to_solve(
     model: &BlockMeshModel,
     indices: &[usize],
-    limits: AreaLimits,
 ) -> Result<SettledEdit, Refusal> {
-    settle_with(model, Vec::new(), ConflictPolicy::Refuse, indices, limits)
+    settle_with(model, Vec::new(), ConflictPolicy::Refuse, indices)
 }
 
 /// [`settle`], with the relations at `forced` (indices into the settings after the edit)
@@ -718,9 +193,8 @@ fn settle_with(
     commands: Vec<ModelCommand>,
     policy: ConflictPolicy,
     forced: &[usize],
-    limits: AreaLimits,
 ) -> Result<SettledEdit, Refusal> {
-    let mut settled = settle_relations(model, commands, policy, forced, limits)?;
+    let mut settled = settle_relations(model, commands, policy, forced)?;
     let settings = model.settings();
     let sets_values = |command: &ModelCommand| !matches!(command, ModelCommand::SetLine { .. });
     if settings.point_expressions.is_empty() && settings.cell_expressions.is_empty()
@@ -743,162 +217,49 @@ fn settle_relations(
     commands: Vec<ModelCommand>,
     policy: ConflictPolicy,
     forced: &[usize],
-    limits: AreaLimits,
 ) -> Result<SettledEdit, Refusal> {
     let has_relations =
         |settings: &Settings| !settings.relations.is_empty() || !settings.locks.is_empty();
     let sets_settings =
         |command: &ModelCommand| matches!(command, ModelCommand::SetSettings { .. });
-    if !has_relations(model.settings()) && !commands.iter().any(sets_settings) {
-        return Ok(SettledEdit {
-            commands,
-            ..SettledEdit::default()
-        });
-    }
-    let mut after = model.clone();
-    if apply_to_scratch(&mut after, &commands).is_err() {
-        // The history runs them again and says what failed; nothing to keep here.
-        return Ok(SettledEdit {
-            commands,
-            ..SettledEdit::default()
-        });
-    }
-    if !has_relations(model.settings()) && !has_relations(after.settings()) {
-        return Ok(SettledEdit {
-            commands,
-            ..SettledEdit::default()
-        });
-    }
+    let is_free = !has_relations(model.settings()) && !commands.iter().any(sets_settings);
     let mut settled = SettledEdit {
         commands,
         ..SettledEdit::default()
     };
+    if is_free {
+        return Ok(settled);
+    }
+    let mut after = model.clone();
+    if apply_to_scratch(&mut after, &settled.commands).is_err() {
+        // The history runs them again and says what failed; nothing to keep here.
+        return Ok(settled);
+    }
+    if !has_relations(model.settings()) && !has_relations(after.settings()) {
+        return Ok(settled);
+    }
     put_locked_coordinates_back(model, &mut after, &mut settled);
     let mut relations = after.settings().relations.clone();
     let mut locks = after.settings().locks.clone();
-    let n_kept = relations.len();
-    let mut removed: Vec<Message<ReportId>> = Vec::new();
-    relations.retain(|relation| {
-        match straightened(relation, model, &after).or_else(|| fit_problem(relation, &after)) {
-            None => true,
-            Some(reason) => {
-                let seen_in = if fit_problem(relation, model).is_none() {
-                    model
-                } else {
-                    &after
-                };
-                removed.push(
-                    Message::new(report::relations::REMOVED_ITEM)
-                        .with("relation", describe(relation, seen_in))
-                        .with_text("reason", reason),
-                );
-                false
-            }
-        }
-    });
+    settled
+        .notes
+        .extend(remove_unfit(&mut relations, model, &after));
     locks.retain(|element, _| element.exists(&after));
-    if relations.len() < n_kept {
-        settled.notes.push((
-            Severity::Warning,
-            Message::new(report::relations::REMOVED_NO_LONGER_FIT)
-                .with("n", removed.len())
-                .with_text(
-                    "relations",
-                    text_src::joined(removed, report::common::LIST_SEMICOLON).expect("not empty"),
-                ),
-        ));
-    }
-    // A reference plane the edit moved or turned (or made) takes the points kept on it along.
-    let moved_planes: Vec<String> = after
-        .settings()
-        .references
-        .iter()
-        .filter(|plane| {
-            plane.is_plane() && !model.settings().references.iter().any(|old| old == *plane)
-        })
-        .map(|plane| plane.name.clone())
-        .collect();
-    let mut forced = forced.to_vec();
-    for (i, relation) in relations.iter().enumerate() {
-        if relation.kind == RelationKind::OnPlane
-            && relation
-                .plane
-                .as_ref()
-                .is_some_and(|plane| moved_planes.contains(plane))
-            && !forced.contains(&i)
-        {
-            forced.push(i);
-        }
-    }
-    // Forced relations, by value: breaking one for the area limits shifts the indices.
-    let forced: Vec<Relation> = forced
-        .iter()
-        .filter_map(|i| relations.get(*i).cloned())
-        .collect();
-    let (unsolved, n_commands) = (after.clone(), settled.commands.len());
-    let mut broken = Vec::new();
-    loop {
-        let indices: Vec<usize> = forced
-            .iter()
-            .filter_map(|relation| relations.iter().position(|r| r == relation))
-            .collect();
-        broken.extend(solve_relations(
-            model,
-            &mut after,
-            &mut relations,
-            policy,
-            &indices,
-            &mut settled,
-        )?);
-        // The areas held; were the faces reshaped too far for it?
-        let too_far: Vec<(usize, Message<ReportId>)> = relations
-            .iter()
-            .enumerate()
-            .filter_map(|(i, relation)| {
-                let limits = relation.limits.unwrap_or(limits);
-                face_limit_problem(relation, model, &after, limits).map(|reason| (i, reason))
-            })
-            .collect();
-        if too_far.is_empty() {
-            break;
-        }
-        // A relation being added is not broken to make way for itself.
-        let can_break = too_far
-            .iter()
-            .all(|(i, _)| model.settings().relations.contains(&relations[*i]));
-        if policy == ConflictPolicy::Refuse || !can_break {
-            return Err(Refusal {
-                in_the_way: too_far
-                    .iter()
-                    .map(|(i, _)| describe(&relations[*i], model))
-                    .collect(),
-                can_break,
-                reasons: too_far.into_iter().map(|(_, reason)| reason).collect(),
-            });
-        }
-        // Break them and solve again without them, from the edit as it was.
-        for (i, _) in too_far.iter().rev() {
-            broken.push(describe(&relations[*i], model));
-            relations.remove(*i);
-        }
-        after = unsolved.clone();
-        settled.commands.truncate(n_commands);
-        settled.moved_corners.clear();
-    }
-    if !broken.is_empty() {
-        settled.notes.push((
-            Severity::Warning,
-            Message::new(report::relations::BROKE_TO_EDIT)
-                .with_text(
-                    "relations",
-                    Message::new(report::count::RELATIONS).with("n", broken.len()),
-                )
-                .with_text(
-                    "names",
-                    text_src::joined_names(&broken, report::common::LIST_SEMICOLON)
-                        .expect("not empty"),
-                ),
-        ));
+    let forced = with_moved_planes(forced, &relations, model, &after);
+    let broken = solve_within_limits(
+        model,
+        &mut after,
+        &mut relations,
+        policy,
+        &forced,
+        &mut settled,
+    )?;
+    if let Some(names) = text_src::joined_names(&broken, report::common::LIST_SEMICOLON) {
+        let count = Message::new(report::count::RELATIONS).with("n", broken.len());
+        let note = Message::new(report::relations::BROKE_TO_EDIT)
+            .with_text("relations", count)
+            .with_text("names", names);
+        settled.notes.push((Severity::Warning, note));
     }
     if relations != after.settings().relations || locks != after.settings().locks {
         let mut settings = after.settings().clone();
@@ -907,6 +268,62 @@ fn settle_relations(
         settled.commands.push(ModelCommand::set_settings(settings));
     }
     Ok(settled)
+}
+
+/// Takes out the relations that no longer fit the model `after` the edit; the note says which
+/// and why.
+fn remove_unfit(
+    relations: &mut Vec<Relation>,
+    before: &BlockMeshModel,
+    after: &BlockMeshModel,
+) -> Option<(Severity, Message<ReportId>)> {
+    let mut removed: Vec<Message<ReportId>> = Vec::new();
+    relations.retain(|relation| {
+        let problem =
+            straightened(relation, before, after).or_else(|| fit_problem(relation, after));
+        let Some(reason) = problem else {
+            return true;
+        };
+        let was_fit = fit_problem(relation, before).is_none();
+        let seen_in = if was_fit { before } else { after };
+        removed.push(
+            Message::new(report::relations::REMOVED_ITEM)
+                .with("relation", describe(relation, seen_in))
+                .with_text("reason", reason),
+        );
+        false
+    });
+    let n = removed.len();
+    let names = text_src::joined(removed, report::common::LIST_SEMICOLON)?;
+    let note = Message::new(report::relations::REMOVED_NO_LONGER_FIT)
+        .with("n", n)
+        .with_text("relations", names);
+    Some((Severity::Warning, note))
+}
+
+/// The relations at `forced`, and those that keep points on a reference plane the edit moved,
+/// turned or made: it takes them along. By value, since breaking one shifts the indices.
+fn with_moved_planes(
+    forced: &[usize],
+    relations: &[Relation],
+    before: &BlockMeshModel,
+    after: &BlockMeshModel,
+) -> Vec<Relation> {
+    let old = &before.settings().references;
+    let moved: Vec<&String> = (after.settings().references.iter())
+        .filter(|plane| plane.is_plane() && !old.contains(plane))
+        .map(|plane| &plane.name)
+        .collect();
+    let is_moved = |relation: &Relation| {
+        relation.kind == RelationKind::OnPlane
+            && (relation.plane.as_ref()).is_some_and(|plane| moved.contains(&plane))
+    };
+    let also = (relations.iter().enumerate())
+        .filter(|(i, relation)| is_moved(relation) && !forced.contains(i))
+        .map(|(i, _)| i);
+    (forced.iter().copied().chain(also))
+        .filter_map(|i| relations.get(i).cloned())
+        .collect()
 }
 
 /// Why a tangent lost its footing: "edge (v0 v1) is straight now" if one of its edges was
@@ -970,466 +387,13 @@ fn put_locked_coordinates_back(
     }
 }
 
-/// Solves the relations the edit touched on `after`, stage by stage, and adds the moves to
-/// `settled`; with [`ConflictPolicy::Break`], removes relations in the way from `relations`
-/// (and starts over without them) and returns them in words.
-fn solve_relations(
-    before: &BlockMeshModel,
-    after: &mut BlockMeshModel,
-    relations: &mut Vec<Relation>,
-    policy: ConflictPolicy,
-    forced: &[usize],
-    settled: &mut SettledEdit,
-) -> Result<Vec<String>, Refusal> {
-    let scale = model_scale(after);
-    let driven = driven(before, after, scale);
-    let fixed = pinned_coordinates(after, &after.settings().locks);
-    // Forced relations, by value: breaking one shifts the indices of the rest.
-    let forced: Vec<Relation> = forced
-        .iter()
-        .filter_map(|i| relations.get(*i).cloned())
-        .collect();
-    let (start, n_commands) = (after.clone(), settled.commands.len());
-    let mut broken = Vec::new();
-    'over: loop {
-        *after = start.clone();
-        settled.commands.truncate(n_commands);
-        settled.moved_corners.clear();
-        let held = Held {
-            model: &start,
-            driven: &driven,
-            fixed: &fixed,
-        };
-        let keepers = keepers_in_play(&start, before, relations, &held, &forced);
-        for stage in stages(&keepers, &start, relations, &held) {
-            let in_the_way = match solve_stage(&stage, before, after, relations, &held, scale) {
-                Ok((moves, moved_corners)) => {
-                    let _ = apply_to_scratch(after, &moves);
-                    settled.commands.extend(moves);
-                    settled.moved_corners.extend(moved_corners);
-                    continue;
-                }
-                Err(in_the_way) => in_the_way,
-            };
-            let has_new_relation = keepers.iter().any(|k| match k {
-                Keeper::Relation(index) => {
-                    !before.settings().relations.contains(&relations[*index])
-                }
-                Keeper::Direction { .. } => false,
-            });
-            let worst_relation = in_the_way
-                .iter()
-                .filter_map(|(keeper, error)| match keeper {
-                    Keeper::Relation(index) => Some((*index, *error)),
-                    Keeper::Direction { .. } => None,
-                })
-                .max_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(index, _)| index);
-            let can_break = !has_new_relation
-                && in_the_way
-                    .iter()
-                    .all(|(keeper, _)| matches!(keeper, Keeper::Relation(_)));
-            match (policy, worst_relation) {
-                (ConflictPolicy::Break, Some(index)) if can_break => {
-                    broken.push(describe(&relations[index], before));
-                    relations.remove(index);
-                    continue 'over;
-                }
-                _ => {
-                    return Err(Refusal {
-                        in_the_way: in_the_way
-                            .iter()
-                            .map(|(keeper, _)| keeper_text(*keeper, relations, before))
-                            .collect(),
-                        can_break,
-                        reasons: Vec::new(),
-                    });
-                }
-            }
-        }
-        // Corners moved in more than one stage are told once, with their whole move.
-        let mut whole: BTreeMap<VertexId, f64> = BTreeMap::new();
-        for (id, _) in &settled.moved_corners {
-            if let (Some(from), Some(to)) = (start.point(*id), after.point(*id)) {
-                whole.insert(*id, from.distance(to));
-            }
-        }
-        settled.moved_corners = whole.into_iter().collect();
-        return Ok(broken);
-    }
-}
-
-/// What a solved stage does: its commands, and the block corners they move with how far.
-type StageMoves = (Vec<ModelCommand>, Vec<(VertexId, f64)>);
-
-/// Solves one stage on `model` (see the module documentation): nothing if its goals hold
-/// already, else the moves of the first tier that meets them, with the block corners they
-/// move and how far. `Err` with the keepers still in the way (and how far off) if no tier
-/// does.
-fn solve_stage(
-    stage: &[Keeper],
-    before: &BlockMeshModel,
-    model: &BlockMeshModel,
-    relations: &[Relation],
-    held: &Held,
-    scale: f64,
-) -> Result<StageMoves, Vec<(Keeper, f64)>> {
-    let goals: Vec<Goal> = stage
-        .iter()
-        .map(|k| goal_of(*k, relations, before, model))
-        .collect();
-    let errors: Vec<f64> = goals
-        .iter()
-        .map(|goal| goal.worst_residual(model, scale))
-        .collect();
-    if errors.iter().all(|e| *e <= SOLVED_TOLERANCE) {
-        return Ok((Vec::new(), Vec::new()));
-    }
-    let mut last_errors = errors;
-    for unknowns in tiers(stage, model, relations, held) {
-        let outcome = solve(
-            model,
-            &Problem {
-                goals: goals.clone(),
-                unknowns,
-                scale,
-            },
-        );
-        if outcome.is_solved {
-            let in_a_block: BTreeSet<VertexId> = model
-                .iter_blocks()
-                .flat_map(|(_, block)| block.vertices)
-                .collect();
-            let moved_corners = outcome
-                .points
-                .iter()
-                .filter(|(id, _)| in_a_block.contains(id))
-                .filter_map(|(id, at)| {
-                    let distance = model.point(*id)?.distance(*at);
-                    (distance > STILL_SHARE * scale).then_some((*id, distance))
-                })
-                .collect();
-            return Ok((commands_for_outcome(model, &outcome, scale), moved_corners));
-        }
-        last_errors = outcome.goal_errors;
-    }
-    Err(stage
-        .iter()
-        .copied()
-        .zip(last_errors)
-        .filter(|(_, error)| *error > SOLVED_TOLERANCE)
-        .collect())
-}
-
-/// The commands that put the solved positions into the model: each moved point with its
-/// curves following (as a move does), then the bent handles, each curve in the form it had.
-fn commands_for_outcome(
-    model: &BlockMeshModel,
-    outcome: &Outcome,
-    scale: f64,
-) -> Vec<ModelCommand> {
-    let mut scratch = model.clone();
-    let mut commands = Vec::new();
-    for (id, at) in &outcome.points {
-        let Some(now) = scratch.vertex(*id).map(|v| v.world_position) else {
-            continue;
-        };
-        if now == *at {
-            continue;
-        }
-        // Coordinates the solve did not move go in untouched: the move is built per axis,
-        // so a zero there stays an exact zero.
-        let moved = commands_to_move(&scratch, &BTreeSet::from([*id]), *at - now);
-        let _ = apply_to_scratch(&mut scratch, &moved);
-        commands.extend(moved);
-    }
-    for ((id, index), at) in &outcome.handles {
-        let Some(line) = scratch.line(*id).cloned() else {
-            continue;
-        };
-        let (Some(start), Some(end)) = (
-            scratch.vertex(line.start).map(|v| v.world_position),
-            scratch.vertex(line.end).map(|v| v.world_position),
-        ) else {
-            continue;
-        };
-        if handle_points(start, end, &line.shape)
-            .get(*index)
-            .is_some_and(|now| now.distance(*at) <= STILL_SHARE * scale)
-        {
-            continue;
-        }
-        let through = with_handle_moved(&line.shape, *index, *at);
-        let shape = match line.shape {
-            // An arc given by angle and axis stays one, the same curve.
-            LineShape::ArcAngleAxis { .. } => arc_by_angle(start, end, &through).unwrap_or(through),
-            _ => through,
-        };
-        if shape != line.shape {
-            let command = ModelCommand::set_line(*id, mesh_model::Line { shape, ..line });
-            let _ = command.apply(&mut scratch);
-            commands.push(command);
-        }
-    }
-    commands
-}
-
-/// `relation` the way round it can be added to `model`: as picked if it can be met; swapped
-/// once ([`Relation::swapped`]) if it cannot, or if a follower is anchored or locked, and
-/// the swapped one can, with a note naming who stays; as picked otherwise (adding it then
-/// says why not, or meets it as picked).
-pub fn oriented_for_adding(
-    model: &BlockMeshModel,
-    relation: Relation,
-) -> (Relation, Option<Message<ReportId>>) {
-    let can_add = |relation: &Relation| {
-        let add =
-            command_to_change_relations(model, |relations, _| relations.push(relation.clone()));
-        settle(model, vec![add], ConflictPolicy::Refuse).is_ok()
-    };
-    // A follower that cannot move at all (anchored or locked) makes the better reference:
-    // swap first then, though the reference could turn to meet it.
-    let pinned = pinned_coordinates(model, &model.settings().locks);
-    let is_follower_pinned = relation.followers().into_iter().any(|element| {
-        let points = element_points(element, model);
-        !points.is_empty()
-            && points
-                .iter()
-                .all(|p| pinned.get(p).is_some_and(|axes| axes.iter().all(|a| *a)))
-    });
-    if !is_follower_pinned && can_add(&relation) {
-        return (relation, None);
-    }
-    let Some(swapped) = relation.swapped().filter(|swapped| can_add(swapped)) else {
-        return (relation, None);
-    };
-    let first = |elements: Vec<RelatedElement>| {
-        elements
-            .last()
-            .map_or_else(String::new, |element| element_text(*element, model))
-    };
-    let note = Message::new(report::relations::SWAPPED_ROLES)
-        .with("reference", first(swapped.references()))
-        .with("follower", first(relation.references()));
-    (swapped, Some(note))
-}
-
-/// The relation of `kind` between the picked `points` and `edges` (each in pick order,
-/// `points_first` if a point was picked before any edge) as it would be added: the first
-/// pick is the reference, the rest follow. A fixed length or radius takes the
-/// edge's current one, a mirror plane goes through the middle of what it mirrors, and of
-/// three picked edges the one the other two are most nearly mirrored about becomes the
-/// mirror (the other two keep their order). `None` if it does not fit them.
-pub fn relation_for(
-    model: &BlockMeshModel,
-    kind: RelationKind,
-    points: &[VertexId],
-    edges: &[LineId],
-    points_first: bool,
-) -> Option<Relation> {
-    if kind == RelationKind::SymmetricAboutEdge && edges.len() == 3 {
-        let scale = model_scale(model);
-        return (0..3)
-            .filter_map(|m| {
-                let mut ordered = edges.to_vec();
-                let mirror = ordered.remove(m);
-                ordered.insert(0, mirror);
-                let relation = with_nearer_way(Relation::new(kind, ordered, Vec::new()), model);
-                fit_problem(&relation, model).is_none().then_some(relation)
-            })
-            .min_by(|a, b| {
-                worst_residual(a, model, scale).total_cmp(&worst_residual(b, model, scale))
-            });
-    }
-    let mut relation =
-        Relation::new(kind, edges.to_vec(), points.to_vec()).with_points_first(points_first);
-    let edge = edges.first().and_then(|id| model.line(*id));
-    let position = |id: VertexId| model.vertex(id).map(|v| v.world_position);
-    relation.value = match (kind, edge) {
-        (RelationKind::FixedLength, Some(line)) => {
-            position(line.start)?.distance(position(line.end)?)
-        }
-        (RelationKind::FixedRadius, Some(line)) => {
-            arc_geometry(position(line.start)?, position(line.end)?, &line.shape)?.radius
-        }
-        // Dimensions start at what the model measures now.
-        (RelationKind::Distance, _) => {
-            position(*points.first()?)?.distance(position(*points.get(1)?)?)
-        }
-        (RelationKind::DistanceAlong(axis), _) => {
-            (position(*points.get(1)?)? - position(*points.first()?)?)[axis.index()]
-        }
-        (RelationKind::Angle, _) => mesh_model::relations::measure::angle_between_edges(
-            model,
-            *edges.first()?,
-            *edges.get(1)?,
-        )?,
-        // Ratios and areas, like dimensions, start at what the model measures now.
-        (RelationKind::LengthRatio, _) => {
-            let length = |id: &LineId| mesh_model::relations::measure::edge_length(model, *id);
-            length(edges.get(1)?)? / length(edges.first()?)?
-        }
-        (RelationKind::FixedArea, _) => {
-            mesh_model::relations::measure::face_area(model, points.get(..4)?)?
-        }
-        (RelationKind::AreaRatio, _) => {
-            let area =
-                |corners: &[VertexId]| mesh_model::relations::measure::face_area(model, corners);
-            area(points.get(4..8)?)? / area(points.get(..4)?)?
-        }
-        (RelationKind::SymmetricAboutPlane(axis), _) => {
-            let mirrored: Vec<VertexId> = if points.is_empty() {
-                edges
-                    .iter()
-                    .filter_map(|id| model.line(*id))
-                    .flat_map(|line| [line.start, line.end])
-                    .collect()
-            } else {
-                points.to_vec()
-            };
-            let coordinates: Vec<f64> = mirrored
-                .iter()
-                .filter_map(|id| position(*id).map(|p| p[axis.index()]))
-                .collect();
-            coordinates.iter().sum::<f64>() / coordinates.len().max(1) as f64
-        }
-        _ => 0.0,
-    };
-    let relation = with_nearer_way(relation, model);
-    fit_problem(&relation, model).is_none().then_some(relation)
-}
-
-/// The kinds of relation the picked `points` and `edges` can have, in menu order (the area
-/// kinds take faces, [`applicable_face_kinds`]).
-pub fn applicable_kinds(
-    model: &BlockMeshModel,
-    points: &[VertexId],
-    edges: &[LineId],
-) -> Vec<RelationKind> {
-    RelationKind::ALL
-        .into_iter()
-        .filter(|kind| !kind.takes_faces())
-        .filter(|kind| relation_for(model, *kind, points, edges, false).is_some())
-        .collect()
-}
-
-/// The area kinds the picked faces can have (each face its four corners in loop order, in
-/// pick order), in menu order.
-pub fn applicable_face_kinds(model: &BlockMeshModel, faces: &[[VertexId; 4]]) -> Vec<RelationKind> {
-    let corners: Vec<VertexId> = faces.iter().flatten().copied().collect();
-    RelationKind::ALL
-        .into_iter()
-        .filter(|kind| kind.takes_faces())
-        .filter(|kind| relation_for(model, *kind, &corners, &[], false).is_some())
-        .collect()
-}
-
-/// The commands that hold the relation at `index` the other of its two ways ([`Relation::flipped`]),
-/// `None` if it has only one. A tangent's follower edge is first put on the other
-/// side of the shared point, where no solve would take it (the nearest place not behind the
-/// point is the point itself): a spline's pin, or a straight edge's far end, mirrored
-/// through the point; an arc swapped for the rest of its circle. The edit then settles the
-/// flipped relation as usual.
-pub fn commands_to_flip(model: &BlockMeshModel, index: usize) -> Option<Vec<ModelCommand>> {
-    let relation = model.settings().relations.get(index)?;
-    let flipped = relation.flipped()?;
-    let mut commands = Vec::new();
-    if let (RelationKind::Tangent, [one, follower]) = (relation.kind, &relation.edges[..]) {
-        let shared = shared_point(model, *one, *follower)?;
-        let line = model.line(*follower)?.clone();
-        let at = |id: VertexId| model.vertex(id).map(|v| v.world_position);
-        let (start, end, pivot) = (at(line.start)?, at(line.end)?, at(shared)?);
-        let mirror = |p: DVec3| 2.0 * pivot - p;
-        let is_start = line.start == shared;
-        let shape = match (&line.shape, end_handle(&line.shape, is_start)) {
-            (shape, Some(pin)) => Some(with_handle_moved(
-                shape,
-                pin,
-                mirror(interior_points(shape)?[pin]),
-            )),
-            (LineShape::Straight, None) => {
-                let far = if is_start { line.end } else { line.start };
-                let far_at = at(far)?;
-                commands.extend(commands_to_move(
-                    model,
-                    &BTreeSet::from([far]),
-                    mirror(far_at) - far_at,
-                ));
-                None
-            }
-            (shape, None) => {
-                let arc = arc_geometry(start, end, shape)?;
-                let through =
-                    LineShape::ArcThroughPoint(2.0 * arc.centre - arc.point_at(start, 0.5));
-                Some(match shape {
-                    LineShape::ArcAngleAxis { .. } => {
-                        arc_by_angle(start, end, &through).unwrap_or(through)
-                    }
-                    _ => through,
-                })
-            }
-        };
-        if let Some(shape) = shape {
-            commands.push(ModelCommand::set_line(
-                *follower,
-                mesh_model::Line { shape, ..line },
-            ));
-        }
-    }
-    commands.push(command_to_change_relations(model, |relations, _| {
-        relations[index] = flipped;
-    }));
-    Some(commands)
-}
-
-/// Marks the points among `points` that `commands` set as anchored, in those same commands
-/// (so one undo step covers the move and the anchor).
-pub fn mark_anchored(commands: &mut [ModelCommand], points: &BTreeSet<VertexId>) {
-    for command in commands {
-        if let ModelCommand::SetVertex { id, vertex, .. } = command
-            && points.contains(id)
-        {
-            vertex.is_anchored = true;
-        }
-    }
-}
-
-/// The commands that anchor (`is_anchored`) or release `points`, those whose state differs.
-pub fn commands_to_set_anchored(
-    model: &BlockMeshModel,
-    points: &BTreeSet<VertexId>,
-    is_anchored: bool,
-) -> Vec<ModelCommand> {
-    points
-        .iter()
-        .filter_map(|id| {
-            let vertex = model.vertex(*id).filter(|v| v.is_anchored != is_anchored)?;
-            Some(ModelCommand::set_vertex(
-                *id,
-                mesh_model::Vertex {
-                    is_anchored,
-                    ..vertex.clone()
-                },
-            ))
-        })
-        .collect()
-}
-
-/// The command that gives `model` the relations and locks `change` makes of its own.
-pub fn command_to_change_relations(
-    model: &BlockMeshModel,
-    change: impl FnOnce(&mut Vec<Relation>, &mut BTreeMap<LockedElement, LockAxes>),
-) -> ModelCommand {
-    let mut settings = model.settings().clone();
-    change(&mut settings.relations, &mut settings.locks);
-    ModelCommand::set_settings(settings)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use dialects::Dialect;
     use mesh_model::end_handle;
+    use mesh_model::relations::LockAxes;
+    use mesh_model::{arc_geometry, model_scale, with_handle_moved};
 
     /// A 2 × 1 × 1 box, points 0 to 7 as in the blockMesh hex.
     fn box_model() -> BlockMeshModel {
@@ -1624,14 +588,24 @@ mod tests {
 
     #[test]
     fn curved_kinds_keep_a_tangent_and_straight_ends_it() {
-        use crate::editing::edge_shapes::{ShapeKind, converted};
+        use crate::editing::edge_shapes::{Conversion, ShapeKind, converted};
         let (mut model, side) = tangent_box();
         let line = model.line(side).unwrap().clone();
         let (start, end) = (
             model.vertex(line.start).unwrap().world_position,
             model.vertex(line.end).unwrap().world_position,
         );
-        let arc = converted(start, end, &line.shape, ShapeKind::Arc, 1, DVec3::X, &[]);
+        let arc = converted(
+            start,
+            end,
+            &line.shape,
+            DVec3::X,
+            Conversion {
+                kind: ShapeKind::Arc,
+                n_points: 1,
+                geometry: &[],
+            },
+        );
         let settled = settle(&model, reshape(&model, side, arc), ConflictPolicy::Refuse).unwrap();
         run(&mut model, settled.commands);
         assert_eq!(model.settings().relations.len(), 1, "kept on the arc");
@@ -2480,6 +1454,24 @@ mod tests {
         assert!((area_of(&after, [0, 1, 2, 3]) - 2.0).abs() < 1e-6);
     }
 
+    /// `model`, its first relation with these limits for its faces.
+    fn with_limits(
+        model: &BlockMeshModel,
+        max_aspect_ratio: f64,
+        min_corner_angle_deg: f64,
+    ) -> BlockMeshModel {
+        let mut model = model.clone();
+        let limits = mesh_model::AreaLimits {
+            max_aspect_ratio,
+            min_corner_angle_deg,
+        };
+        let command = command_to_change_relations(&model, |relations, _| {
+            relations[0].limits = Some(limits);
+        });
+        run(&mut model, vec![command]);
+        model
+    }
+
     #[test]
     fn an_area_that_would_squash_its_face_refuses_the_edit_and_says_why() {
         let model = fixed_area_box();
@@ -2490,13 +1482,10 @@ mod tests {
         let text = refusal.text().to_string();
         assert!(text.starts_with("Fixed area (v0 v1 v2 v3) stops"), "{text}");
         assert!(text.contains("face (v0 v1 v2 v3) would"), "{text}");
-        assert!(text.contains("Preferences > Editing"), "{text}");
+        assert!(text.contains("limits for how far"), "{text}");
         // Looser limits let it through.
-        let loose = AreaLimits {
-            max_aspect_ratio: 1e9,
-            min_corner_angle_deg: 0.0,
-        };
-        assert!(settle_within(&model, commands.clone(), ConflictPolicy::Refuse, loose).is_ok());
+        let loose = with_limits(&model, 1e9, 0.0);
+        assert!(settle(&loose, commands.clone(), ConflictPolicy::Refuse).is_ok());
         // Breaking removes the area and makes the edit as asked.
         let settled = settle(&model, commands, ConflictPolicy::Break).unwrap();
         let mut after = model.clone();
@@ -2515,14 +1504,11 @@ mod tests {
             mesh_model::relations::measure::face_shape(model, &corners(model, [0, 1, 2, 3]))
                 .unwrap()
         };
-        let strict = AreaLimits {
-            max_aspect_ratio: 1.5,
-            min_corner_angle_deg: 10.0,
-        };
+        let model = with_limits(&model, 1.5, 10.0);
         assert!(shape(&model).0 > 1.5, "the box's bottom is 2:1 already");
         // A move along the face's own line changes nothing about its shape.
         let commands = move_point(&model, 4, DVec3::new(0.0, 0.0, 1.0));
-        assert!(settle_within(&model, commands, ConflictPolicy::Refuse, strict).is_ok());
+        assert!(settle(&model, commands, ConflictPolicy::Refuse).is_ok());
     }
 
     #[test]

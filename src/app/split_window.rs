@@ -8,18 +8,19 @@
 //! is off while Merge coincident points is on (Preferences > Editing), since the next move
 //! would weld the interface shut again.
 
+use crate::input::shortcuts::ReplicateKind;
 use crate::ui::help::HelpHover;
 use glam::DVec3;
 
 use super::ViewportApp;
 use super::replicate_window::{
-    DirectionChoice, PLANE_HALF_SHARE, ReplicateHandle, ReplicateMode, direction_row, vector_fields,
+    DirectionChoice, PLANE_HALF_SHARE, ReplicateHandle, direction_row, vector_fields,
 };
 use crate::editing::patches::PairKind;
 use crate::editing::regions::region_name_problem;
 use crate::editing::split::{block_keys, block_outlines, commands_to_split, plan_split};
 use crate::reports::severity_colour;
-use crate::selection::{ElementKind, Selection};
+use crate::selection::ElementKind;
 use crate::viewport::camera::CameraState;
 use crate::viewport::scene::SELECTION_COLOUR;
 use crate::viewport::screen_position;
@@ -49,7 +50,7 @@ impl ViewportApp {
             return;
         }
         if self.merges_coincident_points() {
-            self.notices.post(
+            self.messages.notices.post(
                 Severity::Note,
                 Message::new(report::split::MERGING_BLOCKS_SPLIT),
             );
@@ -61,7 +62,7 @@ impl ViewportApp {
                 .map_or(DVec3::ZERO, |(min, max)| (min + max) / 2.0)
         });
         self.close_tool_windows();
-        self.split_window = Some(SplitWindow {
+        self.windows.split = Some(SplitWindow {
             point,
             direction: DirectionChoice::Axis(0),
             grabbed: None,
@@ -72,7 +73,7 @@ impl ViewportApp {
 
     /// The Split window.
     pub(super) fn show_split_window(&mut self, ctx: &egui::Context, dock: Option<&mut egui::Ui>) {
-        let Some(mut window) = self.split_window.clone() else {
+        let Some(mut window) = self.windows.split.clone() else {
             return;
         };
         let Some(document) = &self.document else {
@@ -91,114 +92,108 @@ impl ViewportApp {
         let name_problem = region_name_problem(&window.name);
         let is_merging = self.merges_coincident_points();
         let (mut is_open, mut is_applied, mut is_cancelled) = (true, false, false);
-        super::side_panel::dialog_frame(
-            ctx,
-            dock,
+        super::side_panel::Dialog::new(
+            "split_window",
             text_src::label(labels::split::SPLIT),
-            egui::Id::new("split_window"),
-            &mut is_open,
-            egui::Align2::RIGHT_BOTTOM,
-            |ui| {
-                crate::ui::help::window_area(ui, text_src::help::split::WINDOW);
-                ui.label(
-                    egui::RichText::new(text_src::label(
-                        labels::split::SPLITS_ALONG_PLANE_INTO_TWO,
-                    ))
+            text_src::help::split::WINDOW,
+        )
+        .show(ctx, dock, &mut is_open, |ui| {
+            ui.label(
+                egui::RichText::new(text_src::label(labels::split::SPLITS_ALONG_PLANE_INTO_TWO))
                     .small()
                     .weak(),
-                );
-                direction_row(
-                    ui,
-                    text_src::label(labels::split::PLANE_NORMAL),
-                    &mut window.direction,
-                    None,
-                );
-                ui.horizontal(|ui| {
-                    ui.label(text_src::label(labels::split::PLANE_THROUGH));
-                    if ui
-                        .add_enabled(
-                            pivot.is_some(),
-                            egui::Button::new(text_src::label(labels::common::AT_PIVOT)),
-                        )
-                        .help(help::split::PLANE_HANDLE)
-                        .clicked()
-                        && let Some(pivot) = pivot
-                    {
-                        window.point = pivot;
-                    }
-                });
-                vector_fields(ui, &mut window.point, factor, &unit);
-                ui.horizontal(|ui| {
-                    ui.label(text_src::label(labels::split::PATCHES));
-                    ui.add(egui::TextEdit::singleline(&mut window.name).desired_width(120.0));
-                    ui.label(
-                        egui::RichText::new(format!("{0}_a, {0}_b", window.name))
-                            .small()
-                            .weak(),
-                    );
-                });
-                ui.horizontal(|ui| {
-                    ui.label(text_src::label(labels::split::INTERFACE));
-                    egui::ComboBox::from_id_salt("split_pair_kind")
-                        .selected_text(window.pair.label())
-                        .show_ui(ui, |ui| {
-                            for kind in PairKind::ALL {
-                                ui.selectable_value(&mut window.pair, kind, kind.label())
-                                    .help(kind.hint_id());
-                            }
-                        })
-                        .response
-                        .help(window.pair.hint_id());
-                });
-                let warning = severity_colour(ui.visuals(), Severity::Warning);
-                let status = if is_merging {
-                    Some(Message::new(report::split::TURN_OFF_MERGING))
-                } else if let Some(problem) = &name_problem {
-                    Some(problem.clone())
-                } else if !refused.is_empty() {
-                    Some(Message::new(report::split::BLOCKS_CROSSED).with_text(
-                        "blocks",
-                        Message::new(report::count::BLOCKS_ARE).with("n", refused.len()),
-                    ))
-                } else {
-                    None
-                };
-                match &status {
-                    Some(text) => {
-                        ui.label(egui::RichText::new(text.resolve()).small().color(warning));
-                    }
-                    None => {
-                        ui.label(
-                            egui::RichText::new(
-                                Message::new(status::window::split::CUTS)
-                                    .with_text(
-                                        "blocks",
-                                        Message::new(report::count::BLOCKS)
-                                            .with("n", plan.blocks.len()),
-                                    )
-                                    .resolve(),
-                            )
-                            .small()
-                            .weak(),
-                        );
-                    }
+            );
+            direction_row(
+                ui,
+                text_src::label(labels::split::PLANE_NORMAL),
+                &mut window.direction,
+                None,
+            );
+            ui.horizontal(|ui| {
+                ui.label(text_src::label(labels::split::PLANE_THROUGH));
+                if ui
+                    .add_enabled(
+                        pivot.is_some(),
+                        egui::Button::new(text_src::label(labels::common::AT_PIVOT)),
+                    )
+                    .help(help::split::PLANE_HANDLE)
+                    .clicked()
+                    && let Some(pivot) = pivot
+                {
+                    window.point = pivot;
                 }
-                ui.horizontal(|ui| {
-                    is_applied = ui
-                        .add_enabled(
-                            status.is_none(),
-                            egui::Button::new(text_src::label(labels::common::APPLY)),
+            });
+            vector_fields(ui, &mut window.point, factor, &unit);
+            ui.horizontal(|ui| {
+                ui.label(text_src::label(labels::split::PATCHES));
+                ui.add(egui::TextEdit::singleline(&mut window.name).desired_width(120.0));
+                ui.label(
+                    egui::RichText::new(format!("{0}_a, {0}_b", window.name))
+                        .small()
+                        .weak(),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label(text_src::label(labels::split::INTERFACE));
+                egui::ComboBox::from_id_salt("split_pair_kind")
+                    .selected_text(window.pair.label())
+                    .show_ui(ui, |ui| {
+                        for kind in PairKind::ALL {
+                            ui.selectable_value(&mut window.pair, kind, kind.label())
+                                .help(kind.hint_id());
+                        }
+                    })
+                    .response
+                    .help(window.pair.hint_id());
+            });
+            let warning = severity_colour(ui.visuals(), Severity::Warning);
+            let status = if is_merging {
+                Some(Message::new(report::split::TURN_OFF_MERGING))
+            } else if let Some(problem) = &name_problem {
+                Some(problem.clone())
+            } else if !refused.is_empty() {
+                Some(Message::new(report::split::BLOCKS_CROSSED).with_text(
+                    "blocks",
+                    Message::new(report::count::BLOCKS_ARE).with("n", refused.len()),
+                ))
+            } else {
+                None
+            };
+            match &status {
+                Some(text) => {
+                    ui.label(egui::RichText::new(text.resolve()).small().color(warning));
+                }
+                None => {
+                    ui.label(
+                        egui::RichText::new(
+                            Message::new(status::window::split::CUTS)
+                                .with_text(
+                                    "blocks",
+                                    Message::new(report::count::BLOCKS)
+                                        .with("n", plan.blocks.len()),
+                                )
+                                .resolve(),
                         )
-                        .clicked();
-                    is_cancelled = ui.button(text_src::label(labels::common::CANCEL)).clicked();
-                });
-            },
-        );
+                        .small()
+                        .weak(),
+                    );
+                }
+            }
+            ui.horizontal(|ui| {
+                is_applied = ui
+                    .add_enabled(
+                        status.is_none(),
+                        egui::Button::new(text_src::label(labels::common::APPLY)),
+                    )
+                    .clicked();
+                is_cancelled = ui.button(text_src::label(labels::common::CANCEL)).clicked();
+            });
+        });
         if !is_open || is_cancelled {
-            self.split_window = None;
+            self.windows.split = None;
             return;
         }
-        self.split_window = Some(window);
+        self.windows.split = Some(window);
         if is_applied {
             self.apply_split_window();
         }
@@ -206,7 +201,7 @@ impl ViewportApp {
 
     /// Applies the Split window as one undo step; refused blocks are selected instead.
     pub(super) fn apply_split_window(&mut self) {
-        let (Some(window), Some(document)) = (self.split_window.clone(), &self.document) else {
+        let (Some(window), Some(document)) = (self.windows.split.clone(), &self.document) else {
             return;
         };
         if self.merges_coincident_points() {
@@ -225,10 +220,9 @@ impl ViewportApp {
             Ok(split) => split,
             Err(problem) => {
                 let keys = block_keys(model, &problem.blocks);
-                self.notices.post(
+                self.messages.notices.post(
                     Severity::Warning,
-                    Message::new(report::split::NOT_SPLIT)
-                        .with_text("problem", problem.message.clone()),
+                    Message::new(report::split::NOT_SPLIT).with_text("problem", problem.message),
                 );
                 if !keys.is_empty() {
                     self.select_explicitly(ElementKind::Block, &keys);
@@ -236,15 +230,9 @@ impl ViewportApp {
                 return;
             }
         };
-        self.split_window = None;
-        let selection = Selection::default();
-        let is_done = if self.has_step_tree {
-            self.take_step(window.step())
-        } else {
-            self.apply_edit_selecting(Message::new(status::step::SPLIT), split.commands, selection)
-        };
-        if is_done {
-            self.notices.post(
+        self.windows.split = None;
+        if self.take_step(window.step()) {
+            self.messages.notices.post(
                 Severity::Note,
                 Message::new(report::split::SPLIT_DONE)
                     .with_text(
@@ -270,14 +258,11 @@ impl ViewportApp {
         rect: egui::Rect,
         visuals: &egui::Visuals,
     ) {
-        let (Some(window), Some(document)) = (&self.split_window, &self.document) else {
+        let (Some(window), Some(document)) = (&self.windows.split, &self.document) else {
             return;
         };
         let model = &document.model;
-        let size = self
-            .scene
-            .bounds()
-            .map_or(1.0, |(min, max)| (max - min).length().max(1e-6));
+        let size = self.scene.size();
         let normal = window.direction.vector();
         self.draw_plane(
             painter,
@@ -315,6 +300,6 @@ impl ViewportApp {
             }
         }
         self.draw_guide_handles(painter, camera, rect);
-        let _ = ReplicateMode::Mirror;
+        let _ = ReplicateKind::Mirror;
     }
 }
